@@ -39,5 +39,21 @@ Open **Registry ▸ Recipes ▸ Trade Platform**. You can add/remove sections an
 edit item values. Only the game's three trade categories (Scrap, Astronium, Fault Finder)
 are shown; extra rows are fine, but the game doesn't support new categories.
 
+Open **Registry ▸ Recipes ▸ Printers** to edit what each of the four printers
+(Backpack, Small/T1, Medium/T2, Large/T3) can build:
+
+- Each printer is a row on the left; its craftable items are rows on the right. Use
+  **Edit** on a row to change its `ConstructionRecipe` ingredients (counts, add/remove).
+  Recipe edits stage the item's `ItemType` asset into the mod, like the trade editor.
+- **+ Add Item** puts a vanilla craftable into the printer. This is written to the mod's
+  `metadata.json` under `integrator.item_list_entries` (the documented mod-integrator
+  route), so no base printer asset is edited. Rows added this way show an **✕** button to
+  remove them again; vanilla rows can't be removed because the integrator only adds items.
+
+Printer keys used in `metadata.json`:
+`/Game/Items/BackpackRail`, `/Game/Components_Small/Printer_Breadboards_T1`,
+`/Game/Components_Medium/Printer_Breadboards_T2`, `/Game/Components_Large/Printer_Breadboards_T3`
+(each with `"PrinterComponent.Blueprints"`).
+
 ## Issues / support
 Contact **jamee6232** on Discord, or email **clennersupport@gmail.com**.

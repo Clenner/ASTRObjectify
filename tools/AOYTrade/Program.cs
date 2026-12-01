@@ -13,6 +13,13 @@
 //   remove-row <f> <sec> <item>                              delete a trade row
 //   add-section <f> <key_ref>                                append an empty trade section
 //   remove-section <f> <key_ref>                             delete a trade section
+//   recipe <f> <ExportName> get                              print ConstructionRecipe ingredients
+//   recipe <f> <ExportName> set-count <i> <n>                set one ingredient count
+//   recipe <f> <ExportName> add <ref> <n>                    append an ingredient
+//   recipe <f> <ExportName> remove <i>                       delete an ingredient
+//   imports <file.uasset>                                    print the import map
+//   refpaths <f> <ExportName> <PropPath>                     resolve an object-ref array
+//   printer <f> <ExportName.PropPath> [content_root]         resolve a printer's craftables + recipes
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
 // (matched by object ref, then int value) or an array.
@@ -392,6 +399,389 @@ if (command is "add-row" or "remove-row")
     return 0;
 }
 
+if (command == "refpaths")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade refpaths <file.uasset> <ExportName> <PropPath>");
+        return 2;
+    }
+    var steps = ParsePath($"{args[2]}.{args[3]}");
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[3]}");
+        return 2;
+    }
+    var arr = Navigate(asset, steps, out string? refErr) as ArrayPropertyData;
+    if (arr == null)
+    {
+        Console.Error.WriteLine(refErr ?? $"No array property: {args[3]}");
+        return 4;
+    }
+    var resolved = new List<object>();
+    for (int i = 0; i < arr.Value.Length; i++)
+    {
+        if (arr.Value[i] is not ObjectPropertyData op)
+            continue;
+        int refv = op.Value.Index;
+        resolved.Add(new
+        {
+            index = i,
+            item_ref = refv,
+            item_name = ImportName(asset, refv),
+            object_path = ImportObjectPath(asset, refv),
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, export = args[2], prop = args[3], items = resolved }));
+    return 0;
+}
+
+if (command == "printer")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade printer <file.uasset> <ExportName.PropPath>");
+        return 2;
+    }
+    var steps = ParsePath(args[2]);
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    var bpArr = Navigate(asset, steps, out string? bpErr) as ArrayPropertyData;
+    if (bpArr == null)
+    {
+        Console.Error.WriteLine(bpErr ?? $"No array property: {args[2]}");
+        return 4;
+    }
+    string? contentRoot = args.Length >= 4 ? Path.GetFullPath(args[3]) : FindContentRoot(path);
+    if (contentRoot == null)
+    {
+        Console.Error.WriteLine("Could not locate the Astro/Content root for this asset.");
+        return 1;
+    }
+    var cache = new Dictionary<string, UAsset?>(StringComparer.OrdinalIgnoreCase);
+    UAsset? LoadCached(string file)
+    {
+        if (cache.TryGetValue(file, out var hit))
+            return hit;
+        UAsset? loaded = null;
+        if (File.Exists(file))
+        {
+            try { loaded = new UAsset(file, EngineVersion.VER_UE4_27); } catch { loaded = null; }
+        }
+        cache[file] = loaded;
+        return loaded;
+    }
+    string MapObjectPath(string objPath)
+    {
+        string rel = objPath.StartsWith("/Game/") ? objPath.Substring(6) : objPath.TrimStart('/');
+        var parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (parts.Count == 0) return "";
+        string leaf = parts[^1];
+        string baseName = leaf.StartsWith("Default__") ? leaf.Substring(9) : leaf;
+        List<string> dir;
+        if (parts.Count >= 2 && (parts[^2] == leaf || parts[^2] == baseName))
+            dir = parts.Take(parts.Count - 2).ToList();
+        else
+            dir = parts.Take(parts.Count - 1).ToList();
+        return Path.Combine([contentRoot, .. dir, baseName + ".uasset"]);
+    }
+    List<object> ReadRecipe(UAsset itemAsset, out string exportName)
+    {
+        exportName = "";
+        var list = new List<object>();
+        foreach (var exp in itemAsset.Exports)
+        {
+            if (exp is not NormalExport ne || ne.Data == null) continue;
+            foreach (var prop in ne.Data)
+            {
+                if (prop is not StructPropertyData recipe || prop.Name.ToString() != "ConstructionRecipe") continue;
+                if (exportName.Length == 0)
+                    exportName = exp.ObjectName.ToString();
+                foreach (var inner in recipe.Value)
+                {
+                    if (inner is not ArrayPropertyData ingArray || inner.Name.ToString() != "Ingredients") continue;
+                    for (int i = 0; i < ingArray.Value.Length; i++)
+                    {
+                        if (ingArray.Value[i] is not StructPropertyData ing) continue;
+                        int refv = 0; float cnt = 0;
+                        foreach (var p in ing.Value)
+                        {
+                            if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData io) refv = io.Value.Index;
+                            else if (p.Name.ToString() == "Count" && p is FloatPropertyData fc) cnt = fc.Value;
+                        }
+                        list.Add(new { index = i, item_ref = refv, item_name = ImportName(itemAsset, refv), count = cnt });
+                    }
+                }
+            }
+        }
+        return list;
+    }
+    var results = new List<object>();
+    for (int i = 0; i < bpArr.Value.Length; i++)
+    {
+        if (bpArr.Value[i] is not ObjectPropertyData op)
+            continue;
+        int bpRef = op.Value.Index;
+        string bpName = ImportName(asset, bpRef);
+        string bpPath = ImportObjectPath(asset, bpRef);
+        string bpFile = MapObjectPath(bpPath);
+        UAsset? bpAsset = LoadCached(bpFile);
+        string itemName = bpName;
+        string itemPath = bpPath;
+        int itemRef = bpRef;
+        UAsset? recipeAsset = null;
+        string recipeFile = "";
+        if (bpAsset != null)
+        {
+            // Prefer the blueprint's Item.ItemType; fall back to a recipe on the blueprint itself.
+            bool foundItemType = false;
+            foreach (var exp in bpAsset.Exports)
+            {
+                if (exp is not NormalExport ne || ne.Data == null) continue;
+                foreach (var p in ne.Data)
+                {
+                    if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData io)
+                    {
+                        itemRef = io.Value.Index;
+                        itemName = ImportName(bpAsset, itemRef);
+                        itemPath = ImportObjectPath(bpAsset, itemRef);
+                        foundItemType = true;
+                        break;
+                    }
+                }
+                if (foundItemType) break;
+            }
+            bool hasRecipe = bpAsset.Exports.OfType<NormalExport>()
+                .Any(ne => ne.Data != null && ne.Data.Any(p => p.Name.ToString() == "ConstructionRecipe"));
+            if (hasRecipe)
+            {
+                recipeAsset = bpAsset;
+                recipeFile = bpFile;
+            }
+        }
+        if (recipeAsset == null && itemPath.Length > 0)
+        {
+            string f = MapObjectPath(itemPath);
+            recipeAsset = LoadCached(f);
+            recipeFile = f;
+        }
+        string recipeExport = "";
+        var ingredients = recipeAsset != null ? ReadRecipe(recipeAsset, out recipeExport) : new List<object>();
+        string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+        string recipeRel = recipeFile.Length > 0 ? Path.GetRelativePath(gameRoot, recipeFile).Replace('\\', '/') : "";
+        results.Add(new
+        {
+            index = i,
+            blueprint_ref = bpRef,
+            blueprint_name = bpName,
+            blueprint_path = bpPath,
+            item_ref = itemRef,
+            item_name = itemName,
+            item_path = itemPath,
+            recipe_file = recipeRel,
+            recipe_export = recipeExport,
+            ingredients,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, export = steps[0].name, prop = args[2], items = results }));
+    return 0;
+}
+
+if (command == "imports")
+{
+    var list = new List<object>();
+    for (int i = 0; i < asset.Imports.Count; i++)
+    {
+        int refv = -i - 1;
+        var imp = asset.Imports[i];
+        list.Add(new
+        {
+            item_ref = refv,
+            item_name = ImportName(asset, refv),
+            object_path = ImportObjectPath(asset, refv),
+            class_package = imp.ClassPackage?.ToString() ?? "",
+            class_name = imp.ClassName?.ToString() ?? "",
+            outer_index = imp.OuterIndex.Index,
+            package_name = imp.PackageName?.ToString() ?? "",
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, imports = list }));
+    return 0;
+}
+
+if (command == "recipe")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade recipe <file.uasset> <ExportName> <get|set-count|add|remove> [...]");
+        return 2;
+    }
+    var steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad export path: {args[2]}");
+        return 2;
+    }
+    var ingArr = Navigate(asset, steps, out string? navError) as ArrayPropertyData;
+    if (ingArr == null)
+    {
+        Console.Error.WriteLine(navError ?? "No ConstructionRecipe.Ingredients array found.");
+        return 4;
+    }
+    string sub = args[3];
+
+    if (sub == "get")
+    {
+        var list = new List<object>();
+        for (int i = 0; i < ingArr.Value.Length; i++)
+        {
+            if (ingArr.Value[i] is not StructPropertyData ing)
+                continue;
+            int refv = 0;
+            float cnt = 0;
+            foreach (var p in ing.Value)
+            {
+                if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData io) refv = io.Value.Index;
+                else if (p.Name.ToString() == "Count" && p is FloatPropertyData fc) cnt = fc.Value;
+            }
+            list.Add(new
+            {
+                index = i,
+                item_ref = refv,
+                item_name = ImportName(asset, refv),
+                count = cnt,
+            });
+        }
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, export = args[2], ingredients = list }));
+        return 0;
+    }
+
+    if (sub == "set-count")
+    {
+        if (args.Length < 6 || !int.TryParse(args[4], out int idx) || idx < 0 || idx >= ingArr.Value.Length
+            || !float.TryParse(args[5], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float newCnt))
+        {
+            Console.Error.WriteLine("Usage: AOYTrade recipe <f> <ExportName> set-count <index> <count>");
+            return 2;
+        }
+        if (ingArr.Value[idx] is not StructPropertyData ing)
+        {
+            Console.Error.WriteLine("Ingredient isn't a struct; cannot set count.");
+            return 4;
+        }
+        bool set = false;
+        foreach (var p in ing.Value)
+            if (p.Name.ToString() == "Count" && p is FloatPropertyData fc) { fc.Value = newCnt; set = true; break; }
+        if (!set)
+        {
+            Console.Error.WriteLine("Ingredient has no Count field.");
+            return 4;
+        }
+        try
+        {
+            asset.Write(path);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+            return 1;
+        }
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, command, export = args[2], index = idx, count = newCnt }));
+        return 0;
+    }
+
+    if (sub == "add")
+    {
+        if (args.Length < 6 || !int.TryParse(args[4], out int newRef)
+            || !float.TryParse(args[5], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float newCount))
+        {
+            Console.Error.WriteLine("Usage: AOYTrade recipe <f> <ExportName> add <item_ref> <count>");
+            return 2;
+        }
+        if (newRef >= 0)
+        {
+            Console.Error.WriteLine("Ingredient item_ref must reference an import (negative).");
+            return 4;
+        }
+        StructPropertyData? template = null;
+        foreach (var el in ingArr.Value)
+            if (el is StructPropertyData st) { template = st; break; }
+        if (template == null)
+        {
+            Console.Error.WriteLine("Cannot add an ingredient: no existing ingredient to use as a template.");
+            return 4;
+        }
+        // Clone the template row (FAQ: copy an ItemRecipeIngredient row then adjust fields).
+        var copy = (StructPropertyData)template.Clone();
+        copy.Name = template.Name;
+        copy.StructType = template.StructType;
+        bool fieldsReset = false;
+        foreach (var p in copy.Value)
+        {
+            if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData cop)
+            {
+                cop.Value = new FPackageIndex(newRef);
+                fieldsReset = true;
+            }
+            else if (p.Name.ToString() == "Count" && p is FloatPropertyData ccf)
+            {
+                ccf.Value = newCount;
+                fieldsReset = true;
+            }
+        }
+        if (!fieldsReset)
+        {
+            Console.Error.WriteLine("Template ingredient lacks ItemType/Count; cannot add.");
+            return 4;
+        }
+        var dst = new PropertyData[ingArr.Value.Length + 1];
+        Array.Copy(ingArr.Value, dst, ingArr.Value.Length);
+        dst[dst.Length - 1] = copy;
+        ingArr.Value = dst;
+        try
+        {
+            asset.Write(path);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+            return 4;
+        }
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, command, export = args[2], item_ref = newRef, count = newCount }));
+        return 0;
+    }
+
+    if (sub == "remove")
+    {
+        if (args.Length < 5 || !int.TryParse(args[4], out int ridx) || ridx < 0 || ridx >= ingArr.Value.Length)
+        {
+            Console.Error.WriteLine("Usage: AOYTrade recipe <f> <ExportName> remove <index>");
+            return 2;
+        }
+        var dst = new PropertyData[ingArr.Value.Length - 1];
+        for (int si = 0, di = 0; si < ingArr.Value.Length; si++)
+            if (si != ridx) dst[di++] = ingArr.Value[si];
+        ingArr.Value = dst;
+        try
+        {
+            asset.Write(path);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+            return 4;
+        }
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, command, export = args[2], index = ridx }));
+        return 0;
+    }
+
+    Console.Error.WriteLine($"Unknown recipe subcommand: {sub}");
+    return 2;
+}
+
 if (command is "get" or "set")
 {
     if (args.Length < 3 || (command == "set" && args.Length < 4))
@@ -652,6 +1042,39 @@ string ImportName(UAsset asset, int importRef)
         return name;
     }
     return "";
+}
+
+string ImportObjectPath(UAsset asset, int importRef)
+{
+    int idx = -importRef - 1;
+    if (0 > idx || idx >= asset.Imports.Count)
+        return "";
+    var imp = asset.Imports[idx];
+    var outer = imp.OuterIndex;
+    string prefix = "";
+    if (outer != null && outer.Index < 0)
+    {
+        string p = ImportObjectPath(asset, outer.Index);
+        if (p.Length > 0)
+            prefix = p + "/";
+    }
+    string name = imp.ObjectName.ToString();
+    if (name.EndsWith("_C"))
+        name = name[..^2];
+    // Strip the lead package name (e.g. /Game) is already part of outer; return full.
+    return prefix + name;
+}
+
+string? FindContentRoot(string assetPath)
+{
+    var dir = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(assetPath)) ?? "");
+    while (dir != null)
+    {
+        if (dir.Name.Equals("Content", StringComparison.OrdinalIgnoreCase))
+            return dir.FullName;
+        dir = dir.Parent;
+    }
+    return null;
 }
 
 List<(string name, string? key)>? ParsePath(string spec)

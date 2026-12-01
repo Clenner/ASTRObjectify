@@ -498,9 +498,11 @@ def update_mod_metadata(workspace_path: str | Path,
 
 
 MASTER_ITEM_LIST = "/Game/Items/ItemTypes/MasterItemList"
+PRINTER_BACKPACK = "/Game/Items/BackpackRail"
 PRINTER_T1_SMALL = "/Game/Components_Small/Printer_Breadboards_T1"
 PRINTER_T2_MEDIUM = "/Game/Components_Medium/Printer_Breadboards_T2"
-_MANAGED_INTEGRATOR_TARGETS = (MASTER_ITEM_LIST, PRINTER_T1_SMALL, PRINTER_T2_MEDIUM)
+PRINTER_T3_LARGE = "/Game/Components_Large/Printer_Breadboards_T3"
+INTEGRATOR_LIST_PROP = "PrinterComponent.Blueprints"
 
 
 def _asset_ref_from_file(package_dir: Path, file: Path) -> str | None:
@@ -656,7 +658,7 @@ def rebuild_integrator(workspace_path: str | Path,
     if not package.is_dir():
         raise FileNotFoundError(f"Package folder not found: {package}")
     item_types, blueprints = scan_mod_assets(package)
-    entries = build_integrator_entries(item_types, blueprints)
+    managed = build_integrator_entries(item_types, blueprints)
 
     metadata_path = package / "metadata.json"
     metadata: dict = {}
@@ -675,9 +677,19 @@ def rebuild_integrator(workspace_path: str | Path,
     item_entries = integrator.get("item_list_entries")
     if not isinstance(item_entries, dict):
         item_entries = {}
-    for target in _MANAGED_INTEGRATOR_TARGETS:
-        item_entries.pop(target, None)
-    item_entries.update(entries)
+    # Union the auto-scanned entries with anything the user set by hand (e.g. the
+    # printer editor's additions), so neither overwrites the other.
+    for target, props in managed.items():
+        existing = item_entries.get(target)
+        if not isinstance(existing, dict):
+            existing = {}
+        for prop, refs in props.items():
+            current = existing.get(prop)
+            if not isinstance(current, list):
+                current = []
+            existing[prop] = sorted(
+                {ref for ref in current if isinstance(ref, str)} | set(refs))
+        item_entries[target] = existing
     integrator["item_list_entries"] = item_entries
     metadata["integrator"] = integrator
     metadata.update({
@@ -1113,6 +1125,243 @@ def find_trade_value_table(root: str | Path | None = None) -> str | None:
         if Path(rel).stem == TRADE_VALUE_TABLE_LEAF:
             return rel
     return None
+
+
+PRINTER_TARGETS: dict[str, dict[str, str]] = {
+    "Backpack Printer": {
+        "metadata_key": PRINTER_BACKPACK,
+        "asset": "Astro/Content/Items/BackpackRail.uasset",
+        "prop": "Printer_GEN_VARIABLE.Blueprints",
+    },
+    "Small Printer (T1)": {
+        "metadata_key": PRINTER_T1_SMALL,
+        "asset": "Astro/Content/Components_Small/Printer_Breadboards_T1.uasset",
+        "prop": "Printer_GEN_VARIABLE.Blueprints",
+    },
+    "Medium Printer (T2)": {
+        "metadata_key": PRINTER_T2_MEDIUM,
+        "asset": "Astro/Content/Components_Medium/Printer_Breadboards_T2.uasset",
+        "prop": "Printer_GEN_VARIABLE.Blueprints",
+    },
+    "Large Printer (T3)": {
+        "metadata_key": PRINTER_T3_LARGE,
+        "asset": "Astro/Content/Components_Large/Printer_Breadboards_T3.uasset",
+        "prop": "Printer_GEN_VARIABLE.Blueprints",
+    },
+}
+
+PRINTER_INGREDIENT_SKIP = ("ItemCatalogData", "ResearchSubjectDefinition")
+
+
+def _aoytrade_json(op: str, *op_args: str | int | float | Path,
+                   timeout: int = 300) -> dict:
+    """Run a read-only AOYTrade command and return its JSON output."""
+    tool = _find_aoytrade()
+    if tool is None:
+        raise OSError(
+            "AOYTrade helper not available - install dotnet and rerun the installer "
+            "to build local/AOYTrade."
+        )
+    cmd = ["dotnet", str(tool), op, *(str(a) for a in op_args)]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"AOYTrade helper failed: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()
+        message = detail[-1] if detail else f"AOYTrade {op} failed"
+        if result.returncode == 4:
+            raise ValueError(message)
+        raise OSError(f"AOYTrade {op} failed: {message}")
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise OSError(f"AOYTrade {op} returned invalid JSON.") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def printer_game_asset(printer: str, root: str | Path | None = None) -> Path:
+    try:
+        rel = PRINTER_TARGETS[printer]["asset"]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    return (get_extracted_game_path(root) / Path(rel)).resolve()
+
+
+def read_printer_recipes(printer: str, root: str | Path | None = None) -> list[dict]:
+    """Read a printer's craftable blueprints and their ConstructionRecipe costs."""
+    try:
+        target = PRINTER_TARGETS[printer]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    extracted = get_extracted_game_path(root)
+    asset = (extracted / Path(target["asset"])).resolve()
+    content = (extracted / "Astro" / "Content").resolve()
+    data = _aoytrade_json("printer", asset, target["prop"], content)
+    return data.get("items", [])
+
+
+def _mod_metadata_path(workspace_path: str | Path,
+                       root: str | Path | None = None) -> Path:
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder")
+    if not package_name:
+        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
+    return workspace / package_name / "metadata.json"
+
+
+def _load_package_metadata(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read mod metadata: {path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Mod metadata must contain a JSON object: {path}")
+    return data
+
+
+def read_printer_additions(workspace_path: str | Path, printer: str,
+                           root: str | Path | None = None) -> list[str]:
+    """Object refs this mod injects into a printer via the integrator."""
+    try:
+        target = PRINTER_TARGETS[printer]["metadata_key"]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    data = _load_package_metadata(_mod_metadata_path(workspace_path, root))
+    integrator = data.get("integrator")
+    entries = integrator.get("item_list_entries") if isinstance(integrator, dict) else None
+    prop = entries.get(target) if isinstance(entries, dict) else None
+    refs = prop.get(INTEGRATOR_LIST_PROP) if isinstance(prop, dict) else None
+    if not isinstance(refs, list):
+        return []
+    return [ref for ref in refs if isinstance(ref, str) and ref.startswith("/Game/")]
+
+
+def set_printer_additions(workspace_path: str | Path, printer: str, refs,
+                          root: str | Path | None = None) -> list[str]:
+    """Replace this mod's integrator additions for a printer; returns what was stored."""
+    try:
+        target = PRINTER_TARGETS[printer]["metadata_key"]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    path = _mod_metadata_path(workspace_path, root)
+    data = _load_package_metadata(path)
+    if not data:
+        metafile = read_mod_metafile(workspace_path, root)
+        data = {
+            "schema_version": 2,
+            "name": metafile.get("mod_name"),
+            "mod_id": metafile.get("mod_name"),
+            "version": metafile.get("version"),
+            "sync": "serverclient",
+        }
+    integrator = data.get("integrator")
+    if not isinstance(integrator, dict):
+        integrator = {}
+    entries = integrator.get("item_list_entries")
+    if not isinstance(entries, dict):
+        entries = {}
+    prop = entries.get(target)
+    if not isinstance(prop, dict):
+        prop = {}
+    cleaned = sorted({ref for ref in refs
+                      if isinstance(ref, str) and ref.startswith("/Game/")})
+    if cleaned:
+        prop[INTEGRATOR_LIST_PROP] = cleaned
+    else:
+        prop.pop(INTEGRATOR_LIST_PROP, None)
+    if prop:
+        entries[target] = prop
+    else:
+        entries.pop(target, None)
+    if entries:
+        integrator["item_list_entries"] = entries
+    else:
+        integrator.pop("item_list_entries", None)
+    if integrator:
+        data["integrator"] = integrator
+    else:
+        data.pop("integrator", None)
+    _write_json(path, data)
+    return cleaned
+
+
+def read_recipe_imports(asset_path: str | Path) -> list[dict]:
+    """List the item-type imports available to a recipe file."""
+    asset = Path(asset_path).expanduser().resolve()
+    data = _aoytrade_json("imports", asset)
+    own_name = asset.stem
+    seen: set[str] = set()
+    imports: list[dict] = []
+    for entry in data.get("imports", []):
+        name = str(entry.get("item_name") or "")
+        path = str(entry.get("object_path") or "")
+        if not name or name.startswith("/") or not path.startswith("/Game/Items/"):
+            continue
+        if name == own_name or name == own_name + "_IT":
+            continue
+        if name.startswith("Default__") or name.endswith("_0") or name.endswith("_BP"):
+            continue
+        if any(skip in name for skip in PRINTER_INGREDIENT_SKIP):
+            continue
+        parts = path.split("/")
+        if len(parts) != 7:
+            continue
+        if parts[1] != "Game" or parts[2] != "Items" or parts[3] != "ItemTypes":
+            continue
+        if parts[4] in ("CatalogCategories", "Components"):
+            continue
+        if not (parts[5] == parts[6] == name):
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        imports.append(entry)
+    return imports
+
+
+def read_asset_recipe(asset_path: str | Path, export: str) -> list[dict]:
+    """Read the current ConstructionRecipe ingredients from an asset."""
+    return _aoytrade_json("recipe", Path(asset_path).expanduser().resolve(),
+                          export, "get").get("ingredients", [])
+
+
+def set_recipe_count(asset_path: str | Path, export: str, index: int, count: float) -> None:
+    _uassetapi_mutate("recipe", asset_path, export, "set-count", int(index), float(count))
+
+
+def add_recipe_ingredient(asset_path: str | Path, export: str, item_ref: int,
+                          count: float) -> None:
+    _uassetapi_mutate("recipe", asset_path, export, "add", int(item_ref), float(count))
+
+
+def remove_recipe_ingredient(asset_path: str | Path, export: str, index: int) -> None:
+    _uassetapi_mutate("recipe", asset_path, export, "remove", int(index))
+
+
+def mod_game_asset(workspace_path: str | Path, game_rel: str | Path,
+                   root: str | Path | None = None) -> Path:
+    """Return where a game-relative asset lives inside a mod's package folder."""
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder")
+    if not package_name:
+        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
+    return workspace / package_name / Path(game_rel)
+
+
+def stage_game_asset(workspace_path: str | Path, game_rel: str | Path,
+                     root: str | Path | None = None) -> Path:
+    """Copy a game asset into the mod (mirrored path) when it is not staged yet."""
+    target = mod_game_asset(workspace_path, game_rel, root)
+    if not target.is_file():
+        override_asset_from_game(workspace_path, game_rel, root, mirror=True)
+    if not target.is_file():
+        raise FileNotFoundError(f"Could not stage asset into the mod: {game_rel}")
+    return target
 
 
 def find_unreal_cmd() -> Path | None:

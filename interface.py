@@ -11,6 +11,7 @@ try:
         QComboBox,
         QDialog,
         QDialogButtonBox,
+        QDoubleSpinBox,
         QFileDialog,
         QFormLayout,
         QGridLayout,
@@ -78,6 +79,8 @@ class AOYWindow(QMainWindow):
         recipes_menu = self.registry_menu.addMenu("Recipes")
         trade_action = recipes_menu.addAction("Trade Platform")
         trade_action.triggered.connect(self.edit_trade_platform)
+        printer_action = recipes_menu.addAction("Printers")
+        printer_action.triggered.connect(self.edit_printer_recipes)
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
@@ -850,6 +853,388 @@ class AOYWindow(QMainWindow):
                 return
             self._refresh_workspace()
             QMessageBox.information(dialog, "Trade Values", f"Saved {len(changes)} trade value(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def edit_printer_recipes(self) -> None:
+        if self.active_mod is None:
+            return
+        try:
+            extracted = core.get_extracted_game_path()
+        except OSError:
+            extracted = None
+        if extracted is None or not extracted.is_dir():
+            QMessageBox.warning(
+                self, "Game Files Missing",
+                "Extracted game files were not found in local/. Run the installer first.")
+            return
+
+        printers = list(core.PRINTER_TARGETS)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            all_items = {name: core.read_printer_recipes(name) for name in printers}
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        # Union of every craftable blueprint the game printers know about.
+        catalog: dict[str, dict] = {}
+        for name in printers:
+            for entry in all_items[name]:
+                path = entry.get("blueprint_path") or ""
+                if path and path not in catalog:
+                    catalog[path] = entry
+
+        try:
+            additions = {name: core.read_printer_additions(self.active_mod, name)
+                         for name in printers}
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Mod Metadata", str(exc))
+            return
+
+        def build_items(printer: str) -> list[dict]:
+            items = [dict(entry, mod=False) for entry in all_items[printer]]
+            present = {entry.get("blueprint_path") for entry in items}
+            for ref in additions[printer]:
+                if ref in present:
+                    continue
+                source = catalog.get(ref)
+                entry = dict(source) if source else {
+                    "item_name": ref.rsplit("/", 1)[-1],
+                    "blueprint_name": ref.rsplit("/", 1)[-1],
+                    "recipe_file": "",
+                    "recipe_export": "",
+                    "ingredients": [],
+                }
+                entry["blueprint_path"] = ref
+                entry["mod"] = True
+                items.append(entry)
+            return items
+
+        open_state = {name: build_items(name) for name in printers}
+        recipe_edits: dict[tuple[str, str], list] = {}
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Printer Recipes")
+        dialog.setMinimumSize(720, 520)
+        layout = QVBoxLayout(dialog)
+        body = QHBoxLayout()
+        layout.addLayout(body, 1)
+        button_column = QVBoxLayout()
+        body.addLayout(button_column)
+        pages = QStackedWidget()
+        body.addWidget(pages, 1)
+
+        def effective_ingredients(item: dict) -> list:
+            key = (item.get("recipe_file") or "", item.get("recipe_export") or "")
+            if key in recipe_edits:
+                return recipe_edits[key]
+            return item.get("ingredients", [])
+
+        def recipe_summary(item: dict) -> str:
+            if not item.get("recipe_file") or not item.get("recipe_export"):
+                return "—"
+            ingredients = effective_ingredients(item)
+            if not ingredients:
+                return "(no ingredients)"
+            return ", ".join(
+                f"{float(g['count']):g}× {g['item_name']}" for g in ingredients)
+
+        def refresh_page(printer: str) -> None:
+            index = printers.index(printer)
+            old = pages.widget(index)
+            new = build_page(printer)
+            pages.insertWidget(index, new)
+            if old is not None:
+                pages.removeWidget(old)
+                old.deleteLater()
+            pages.setCurrentIndex(index)
+            for name, btn in selector_buttons.items():
+                btn.setChecked(name == printer)
+
+        def build_page(printer: str) -> QWidget:
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            items = open_state[printer]
+            added = sum(1 for entry in items if entry.get("mod"))
+            label = f"{len(items)} craftable item(s)"
+            if added:
+                label += f" — {added} added by this mod"
+            page_layout.addWidget(QLabel(label + ":"))
+            table = QTableWidget(len(items), 4)
+            table.setHorizontalHeaderLabels(["Item", "Recipe", "", ""])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+            for column, width in ((2, 70), (3, 44)):
+                table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
+                table.setColumnWidth(column, width)
+            table.verticalHeader().setVisible(False)
+            table.setEditTriggers(QTableWidget.NoEditTriggers)
+            for row, item in enumerate(items):
+                name_cell = QTableWidgetItem(item.get("item_name") or "?")
+                name_cell.setFlags(name_cell.flags() & ~Qt.ItemIsEditable)
+                name_cell.setToolTip(item.get("blueprint_path") or item.get("item_path") or "")
+                if item.get("mod"):
+                    name_cell.setToolTip("Added by this mod:\n" + name_cell.toolTip())
+                table.setItem(row, 0, name_cell)
+                summary_cell = QTableWidgetItem(recipe_summary(item))
+                summary_cell.setFlags(summary_cell.flags() & ~Qt.ItemIsEditable)
+                table.setItem(row, 1, summary_cell)
+                has_recipe = bool(item.get("recipe_file") and item.get("recipe_export"))
+                edit_btn = QPushButton("Edit")
+                edit_btn.setEnabled(has_recipe)
+                edit_btn.clicked.connect(
+                    lambda _checked=False, it=item, p=printer: edit_recipe(p, it))
+                table.setCellWidget(row, 2, edit_btn)
+                remove_btn = QPushButton("✕")
+                if item.get("mod"):
+                    remove_btn.setToolTip("Remove this item from the printer")
+                    remove_btn.clicked.connect(
+                        lambda _checked=False, it=item, p=printer: remove_item(p, it))
+                else:
+                    remove_btn.setEnabled(False)
+                    remove_btn.setToolTip(
+                        "Vanilla items can't be removed; the integrator only adds items.")
+                table.setCellWidget(row, 3, remove_btn)
+            page_layout.addWidget(table, 1)
+            row_layout = QHBoxLayout()
+            add_btn = QPushButton("＋ Add Item")
+            add_btn.setMinimumSize(120, 36)
+            add_btn.clicked.connect(
+                lambda _checked=False, p=printer: add_item(p))
+            row_layout.addWidget(add_btn, alignment=Qt.AlignLeft)
+            row_layout.addStretch(1)
+            page_layout.addLayout(row_layout)
+            return page
+
+        def edit_recipe(printer: str, item: dict) -> None:
+            recipe_file = item.get("recipe_file") or ""
+            export = item.get("recipe_export") or ""
+            if not recipe_file or not export:
+                QMessageBox.information(dialog, "No Recipe",
+                                        "This item has no construction recipe.")
+                return
+            recipe_path = extracted / Path(recipe_file)
+            try:
+                available = core.read_recipe_imports(recipe_path)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Item Imports", str(exc))
+                return
+            current = [dict(g) for g in effective_ingredients(item)]
+            used_refs = {g["item_ref"] for g in current}
+
+            form = QDialog(dialog)
+            form.setWindowTitle(f"Recipe — {item.get('item_name') or ''}")
+            form.setMinimumSize(560, 440)
+            form_layout = QVBoxLayout(form)
+            form_layout.addWidget(QLabel(
+                "Ingredient counts (add or remove rows as needed):"))
+            table = QTableWidget(0, 3)
+            table.setHorizontalHeaderLabels(["Ingredient", "Count", ""])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, 110)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+            table.setColumnWidth(2, 44)
+            table.verticalHeader().setVisible(False)
+            form_layout.addWidget(table, 1)
+
+            def add_ingredient_row(name: str, ref: int, count: float) -> None:
+                row = table.rowCount()
+                table.insertRow(row)
+                cell = QTableWidgetItem(name)
+                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                cell.setData(Qt.UserRole, ref)
+                table.setItem(row, 0, cell)
+                spin = QDoubleSpinBox()
+                spin.setDecimals(2)
+                spin.setRange(0, 9999)
+                spin.setValue(float(count))
+                table.setCellWidget(row, 1, spin)
+                remove_btn = QPushButton("✕")
+                remove_btn.clicked.connect(
+                    lambda _checked=False, b=remove_btn: remove_row(b))
+                table.setCellWidget(row, 2, remove_btn)
+
+            def remove_row(button: QPushButton) -> None:
+                for row in range(table.rowCount()):
+                    if table.cellWidget(row, 2) is button:
+                        table.removeRow(row)
+                        return
+
+            for ingredient in current:
+                add_ingredient_row(ingredient.get("item_name") or "?",
+                                   ingredient.get("item_ref", 0),
+                                   ingredient.get("count", 1))
+
+            add_row = QHBoxLayout()
+            picker = QComboBox()
+            choices = [entry for entry in available
+                       if entry.get("item_ref") not in used_refs]
+            for entry in sorted(choices, key=lambda e: e.get("item_name", "").casefold()):
+                picker.addItem(entry.get("item_name") or "?", entry.get("item_ref"))
+            add_row.addWidget(picker, 1)
+
+            def on_add_ingredient() -> None:
+                ref = picker.currentData()
+                if ref is None:
+                    return
+                add_ingredient_row(picker.currentText(), int(ref), 1.0)
+                picker.removeItem(picker.currentIndex())
+
+            add_btn = QPushButton("＋ Add Ingredient")
+            add_btn.clicked.connect(on_add_ingredient)
+            add_row.addWidget(add_btn)
+            form_layout.addLayout(add_row)
+            form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            form_layout.addWidget(form_buttons)
+            form_buttons.accepted.connect(form.accept)
+            form_buttons.rejected.connect(form.reject)
+            if form.exec() != QDialog.Accepted:
+                return
+            desired = []
+            for row in range(table.rowCount()):
+                cell = table.item(row, 0)
+                spin = table.cellWidget(row, 1)
+                if cell is None or spin is None:
+                    continue
+                desired.append({
+                    "item_ref": cell.data(Qt.UserRole),
+                    "item_name": cell.text(),
+                    "count": float(spin.value()),
+                })
+            recipe_edits[(recipe_file, export)] = desired
+            refresh_page(printer)
+
+        def add_item(printer: str) -> None:
+            present = {entry.get("blueprint_path") for entry in open_state[printer]}
+            candidates = [entry for path, entry in catalog.items()
+                          if path not in present]
+            if not candidates:
+                QMessageBox.information(
+                    dialog, "Add Item",
+                    "Every known craftable item is already in this printer.")
+                return
+            form = QDialog(dialog)
+            form.setWindowTitle(f"Add Item — {printer}")
+            form.setMinimumWidth(360)
+            form_layout = QFormLayout(form)
+            picker = QComboBox()
+            for entry in sorted(candidates, key=lambda e: (e.get("item_name") or "").casefold()):
+                name = entry.get("item_name") or entry.get("blueprint_name") or "?"
+                picker.addItem(name, entry)
+            form_layout.addRow("Item:", picker)
+            form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            form_layout.addRow(form_buttons)
+            form_buttons.accepted.connect(form.accept)
+            form_buttons.rejected.connect(form.reject)
+            if form.exec() != QDialog.Accepted:
+                return
+            choice = picker.currentData()
+            if not choice:
+                return
+            entry = dict(choice)
+            entry["mod"] = True
+            entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
+            open_state[printer].append(entry)
+            refresh_page(printer)
+
+        def remove_item(printer: str, item: dict) -> None:
+            if not item.get("mod"):
+                return
+            for index, entry in enumerate(open_state[printer]):
+                if entry is item:
+                    del open_state[printer][index]
+                    break
+            refresh_page(printer)
+
+        selector_buttons: dict[str, QPushButton] = {}
+
+        def select_printer(printer: str) -> None:
+            pages.setCurrentIndex(printers.index(printer))
+            for name, btn in selector_buttons.items():
+                btn.setChecked(name == printer)
+
+        for printer in printers:
+            btn = QPushButton(printer)
+            btn.setCheckable(True)
+            btn.setMinimumSize(130, 44)
+            button_column.addWidget(btn)
+            selector_buttons[printer] = btn
+            btn.clicked.connect(
+                lambda _checked=False, name=printer: select_printer(name))
+        button_column.addStretch(1)
+
+        for printer in printers:
+            pages.addWidget(build_page(printer))
+        select_printer(printers[0])
+
+        def apply_recipe_diff(path: Path, export: str, desired: list) -> None:
+            current = core.read_asset_recipe(path, export)
+            desired_by_ref = {d["item_ref"]: d for d in desired}
+            for index, old in enumerate(current):
+                new = desired_by_ref.get(old["item_ref"])
+                if new is not None and abs(float(old["count"]) - float(new["count"])) > 1e-6:
+                    core.set_recipe_count(path, export, index, float(new["count"]))
+            current_refs = {old["item_ref"] for old in current}
+            for new in desired:
+                if new["item_ref"] not in current_refs:
+                    core.add_recipe_ingredient(path, export, int(new["item_ref"]),
+                                               float(new["count"]))
+            for index in sorted(
+                    (i for i, old in enumerate(current)
+                     if old["item_ref"] not in desired_by_ref), reverse=True):
+                core.remove_recipe_ingredient(path, export, index)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        def on_save() -> None:
+            staged: set[str] = set()
+            errors: list[str] = []
+
+            def staged_path(game_rel: str) -> Path:
+                if game_rel not in staged:
+                    core.stage_game_asset(self.active_mod, game_rel)
+                    staged.add(game_rel)
+                return core.mod_game_asset(self.active_mod, game_rel)
+
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for (game_rel, export), desired in recipe_edits.items():
+                    try:
+                        path = staged_path(game_rel)
+                        apply_recipe_diff(path, export, desired)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{Path(game_rel).name}: {exc}")
+                for printer in printers:
+                    desired_refs = sorted(
+                        entry["blueprint_path"] for entry in open_state[printer]
+                        if entry.get("mod") and entry.get("blueprint_path"))
+                    if desired_refs == sorted(additions[printer]):
+                        continue
+                    try:
+                        core.set_printer_additions(self.active_mod, printer, desired_refs)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{printer}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+
+            if errors:
+                QMessageBox.critical(
+                    dialog, "Could Not Save Printer Recipes",
+                    "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Printer Recipes",
+                f"Saved {len(recipe_edits)} recipe(s) and updated the mod's printer items.")
             dialog.accept()
 
         buttons.accepted.connect(on_save)
