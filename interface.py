@@ -96,6 +96,8 @@ class AOYWindow(QMainWindow):
             QPushButton:pressed { background-color: #0b1427; }
             QPushButton:checked { background-color: #1b2e52; border: 2px solid #4d6fb5; }
             QPushButton#recent { padding: 6px 12px; font-size: 13px; }
+            QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
+            QPushButton#rowbtn:disabled { color: #6b7280; border-color: #2a3040; }
             QMenuBar { background-color: #222733; color: #eef1f7; }
             QMenuBar::item { background-color: #222733; padding: 4px 10px; border: 1px solid #303746; }
             QMenuBar::item:selected { background-color: #303746; }
@@ -1060,6 +1062,7 @@ class AOYWindow(QMainWindow):
                 table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
                 table.setColumnWidth(column, width)
             table.verticalHeader().setVisible(False)
+            table.verticalHeader().setDefaultSectionSize(32)
             table.setEditTriggers(QTableWidget.NoEditTriggers)
             for row, item in enumerate(items):
                 name_cell = QTableWidgetItem(item.get("item_name") or "?")
@@ -1073,11 +1076,13 @@ class AOYWindow(QMainWindow):
                 table.setItem(row, 1, summary_cell)
                 has_recipe = bool(item.get("recipe_file") and item.get("recipe_export"))
                 edit_btn = QPushButton("Edit")
+                edit_btn.setObjectName("rowbtn")
                 edit_btn.setEnabled(has_recipe)
                 edit_btn.clicked.connect(
                     lambda _checked=False, it=item, p=printer: edit_recipe(p, it))
                 table.setCellWidget(row, 2, edit_btn)
                 remove_btn = QPushButton("✕")
+                remove_btn.setObjectName("rowbtn")
                 if item.get("mod"):
                     remove_btn.setToolTip("Remove this item from the printer")
                     remove_btn.clicked.connect(
@@ -1128,6 +1133,7 @@ class AOYWindow(QMainWindow):
             table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
             table.setColumnWidth(2, 44)
             table.verticalHeader().setVisible(False)
+            table.verticalHeader().setDefaultSectionSize(32)
             form_layout.addWidget(table, 1)
 
             def add_ingredient_row(name: str, ref: int, count: float) -> None:
@@ -1143,6 +1149,7 @@ class AOYWindow(QMainWindow):
                 spin.setValue(float(count))
                 table.setCellWidget(row, 1, spin)
                 remove_btn = QPushButton("✕")
+                remove_btn.setObjectName("rowbtn")
                 remove_btn.clicked.connect(
                     lambda _checked=False, b=remove_btn: remove_row(b))
                 table.setCellWidget(row, 2, remove_btn)
