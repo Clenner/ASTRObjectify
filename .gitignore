@@ -2,3 +2,11 @@
 /Workspaces/
 tools/**/bin/
 tools/**/obj/
+
+# Local JDK sandbox (Temurin 21 experiment artifacts)
+/temurin21/
+/temurin21.zip
+/jdk21.zip
+/jdk21_new.zip
+/setup_jdk*.ps1
+/add_jdk_path.ps1

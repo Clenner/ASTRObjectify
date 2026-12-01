@@ -3,11 +3,19 @@
 // Commands:
 //   verify <file.uasset>                                     load + VerifyBinaryEquality, print JSON summary
 //   dump <file.uasset>                                       print table rows as JSON
+//   sections <file.uasset>                                  print trade sections as JSON
+//   resolve <file.uasset> <name>                             print the import ref for a name
+//   get <f> <ExportName.Prop[key]...>                        read one property as JSON (generic)
+//   set <f> <ExportName.Prop[key]...> <json-value>           replace one existing leaf value (generic)
 //   set-value <f> <sec> <item> <v>                           set one trade value
 //   set-values <f> [<sec> <item> <v>]...                     set many (single load+save)
 //   add-row <f> <sec> <item> <v>                             append a trade row
 //   remove-row <f> <sec> <item>                              delete a trade row
+//   add-section <f> <key_ref>                                append an empty trade section
+//   remove-section <f> <key_ref>                             delete a trade section
 // Refs are import indices as integers (e.g. -43); values are floats.
+// Path syntax: dot-separated property names; [n] indexes into a map
+// (matched by object ref, then int value) or an array.
 using UAssetAPI;
 using UAssetAPI.ExportTypes;
 using UAssetAPI.PropertyTypes.Objects;
@@ -384,6 +392,89 @@ if (command is "add-row" or "remove-row")
     return 0;
 }
 
+if (command is "get" or "set")
+{
+    if (args.Length < 3 || (command == "set" && args.Length < 4))
+    {
+        Console.Error.WriteLine($"Usage: AOYTrade {command} <file.uasset> <ExportName.Prop[key]...> [json-value]");
+        return 2;
+    }
+    var steps = ParsePath(args[2]);
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    var target = Navigate(asset, steps, out string? navError);
+    if (target is not PropertyData leaf)
+    {
+        Console.Error.WriteLine(navError ?? $"No such property: {args[2]}");
+        return 4;
+    }
+    if (command == "get")
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path,
+            path = args[2],
+            node = DumpProp(leaf, 0),
+        }));
+        return 0;
+    }
+    object? newVal;
+    try
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(args[3]);
+        var el = doc.RootElement;
+        newVal = el.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.Number => el.TryGetInt32(out int iv) ? (object)iv : el.GetDouble(),
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.False => false,
+            _ => null,
+        };
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        newVal = null;
+    }
+    bool isFloat = leaf is FloatPropertyData;
+    bool isInt = leaf is IntPropertyData;
+    bool isBool = leaf is BoolPropertyData;
+    if (!isFloat && !isInt && !isBool)
+    {
+        Console.Error.WriteLine($"Cannot set values of type {leaf.GetType().Name}; only float, int and bool leaves are supported.");
+        return 4;
+    }
+    if (newVal == null)
+    {
+        Console.Error.WriteLine("Value must be a JSON number or boolean.");
+        return 4;
+    }
+    try
+    {
+        if (leaf is FloatPropertyData fp) fp.Value = Convert.ToSingle(newVal, System.Globalization.CultureInfo.InvariantCulture);
+        else if (leaf is IntPropertyData ip) ip.Value = Convert.ToInt32(newVal, System.Globalization.CultureInfo.InvariantCulture);
+        else ((BoolPropertyData)leaf).Value = Convert.ToBoolean(newVal, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is OverflowException)
+    {
+        Console.Error.WriteLine($"Value does not fit {leaf.GetType().Name}.");
+        return 4;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, path = args[2] }));
+    return 0;
+}
+
 if (command is "set-value" or "set-values")
 {
     var triplets = new List<(int sec, int item, float val)>();
@@ -561,6 +652,81 @@ string ImportName(UAsset asset, int importRef)
         return name;
     }
     return "";
+}
+
+List<(string name, string? key)>? ParsePath(string spec)
+{
+    var steps = new List<(string name, string? key)>();
+    foreach (var part in spec.Split('.', StringSplitOptions.RemoveEmptyEntries))
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(part, @"^([A-Za-z0-9_]+)(?:\[(-?\d+|'[^']+')\])?$");
+        if (!m.Success)
+            return null;
+        string? key = m.Groups[2].Success ? m.Groups[2].Value.Trim('\'') : null;
+        steps.Add((m.Groups[1].Value, key));
+    }
+    return steps.Count > 0 ? steps : null;
+}
+
+object? Navigate(UAsset asset, List<(string name, string? key)> steps, out string? error)
+{
+    error = null;
+    Export? exp = null;
+    foreach (var e in asset.Exports)
+    {
+        if (e.ObjectName.ToString() == steps[0].name) { exp = e; break; }
+    }
+    if (exp == null) { error = $"No such export: {steps[0].name}"; return null; }
+    object current = exp;
+    for (int si = 1; si < steps.Count; si++)
+    {
+        var (name, key) = steps[si];
+        PropertyData? child = null;
+        if (current is NormalExport ne && ne.Data != null)
+        {
+            foreach (var p in ne.Data)
+                if (p.Name.ToString() == name) { child = p; break; }
+        }
+        else if (current is StructPropertyData st)
+        {
+            foreach (var p in st.Value)
+                if (p.Name.ToString() == name) { child = p; break; }
+        }
+        else { error = $"Cannot step into '{name}': parent is not a struct."; return null; }
+        if (child == null) { error = $"No such property: {name}"; return null; }
+        current = child;
+        if (key != null)
+        {
+            if (current is MapPropertyData map)
+            {
+                object? hit = null;
+                if (int.TryParse(key, out int n))
+                {
+                    foreach (var kv in map.Value)
+                    {
+                        if (kv.Key is ObjectPropertyData ok && ok.Value.Index == n) { hit = kv.Value; break; }
+                        if (hit == null && kv.Key is IntPropertyData ip && ip.Value == n) { hit = kv.Value; break; }
+                    }
+                }
+                else
+                {
+                    foreach (var kv in map.Value)
+                    {
+                        if (kv.Key is NamePropertyData np && np.Value.ToString() == key) { hit = kv.Value; break; }
+                    }
+                }
+                if (hit == null) { error = $"No such map entry: [{key}]"; return null; }
+                current = hit;
+            }
+            else if (current is ArrayPropertyData arr && int.TryParse(key, out int idx)
+                     && idx >= 0 && idx < arr.Value.Length)
+            {
+                current = arr.Value[idx];
+            }
+            else { error = $"Cannot index [{key}]: not an array or map."; return null; }
+        }
+    }
+    return current;
 }
 
 (KeyValuePair<PropertyData, PropertyData>? row, string? error) FirstRowTemplate(MapPropertyData tradeMap)
