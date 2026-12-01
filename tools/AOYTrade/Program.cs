@@ -21,6 +21,7 @@
 //   imports <file.uasset>                                    print the import map
 //   refpaths <f> <ExportName> <PropPath>                     resolve an object-ref array
 //   printer <f> <ExportName.PropPath> [content_root]         resolve a printer's craftables + recipes
+//   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
 // (matched by object ref, then int value) or an array.
@@ -38,6 +39,43 @@ if (args.Length < 2)
 
 string command = args[0];
 string path = Path.GetFullPath(args[1]);
+
+if (command == "scan-bools")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade scan-bools <root-dir> <boolProp> [boolProp...]");
+        return 2;
+    }
+    if (!Directory.Exists(path))
+    {
+        Console.Error.WriteLine($"Not a directory: {path}");
+        return 1;
+    }
+    var wantedProps = new HashSet<string>(args.Skip(2), StringComparer.Ordinal);
+    var boolHits = new List<object>();
+    foreach (var file in Directory.EnumerateFiles(path, "*.uasset", SearchOption.AllDirectories))
+    {
+        UAsset scanned;
+        try { scanned = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+        var found = new List<string>();
+        foreach (var exp in scanned.Exports)
+        {
+            if (exp is not NormalExport ne || ne.Data == null) continue;
+            foreach (var prop in ne.Data)
+            {
+                if (prop is BoolPropertyData && wantedProps.Contains(prop.Name.ToString()))
+                    found.Add(prop.Name.ToString());
+            }
+        }
+        if (found.Count > 0)
+            boolHits.Add(new { file, props = found.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToArray() });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = path, hits = boolHits }));
+    return 0;
+}
+
 if (!File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");

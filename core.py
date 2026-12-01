@@ -1248,6 +1248,32 @@ def _t1_packaged_items(root: str | Path | None = None) -> list[dict]:
     return found
 
 
+PSEUDO_RESOURCE_BOOL_PROPS = ("IsPower", "IsOxygen")
+
+
+def _pseudo_resource_items(root: str | Path | None = None) -> set[str]:
+    """Item names that are resource *types* rather than physical items.
+
+    The game marks these with an IsPower/IsOxygen bool on their item-type asset
+    (Power, Oxygen, Stored_Oxygen). They are not tradeable objects, so the bulk
+    add skips them to avoid blank/useless trade rows.
+    """
+    extracted = get_extracted_game_path(root)
+    base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
+    if not base.is_dir():
+        return set()
+    try:
+        data = _aoytrade_json("scan-bools", base, *PSEUDO_RESOURCE_BOOL_PROPS)
+    except (ValueError, OSError):
+        return set()
+    names: set[str] = set()
+    for hit in data.get("hits", []):
+        file = str(hit.get("file") or "")
+        if file:
+            names.add(Path(file).stem.casefold())
+    return names
+
+
 def resource_trade_items(root: str | Path | None = None) -> list[dict]:
     """Resource/craftable items plus items whose packaged form is a T1 package.
 
@@ -1255,6 +1281,7 @@ def resource_trade_items(root: str | Path | None = None) -> list[dict]:
     ScrapConversionTable value. Items without a scrap value default to 0.5.
     """
     extracted = get_extracted_game_path(root)
+    pseudo = _pseudo_resource_items(root)
     scrap = _scrap_conversion_values(root)
     scrap_by_name: dict[str, tuple[str, float]] = {}
     for _path, (scrap_name, scrap_value) in scrap.items():
@@ -1264,6 +1291,8 @@ def resource_trade_items(root: str | Path | None = None) -> list[dict]:
     def add(name: str, path: str) -> None:
         key = name.casefold()
         if not name or not path or key in items or name.startswith("Default__"):
+            return
+        if key in pseudo:
             return
         hit = scrap.get(path) or scrap_by_name.get(key)
         value = round(hit[1] * 2.0, 6) if hit else 0.5
@@ -1363,6 +1392,36 @@ def read_printer_recipes(printer: str, root: str | Path | None = None) -> list[d
     content = (extracted / "Astro" / "Content").resolve()
     data = _aoytrade_json("printer", asset, target["prop"], content)
     return data.get("items", [])
+
+
+def effective_printer_recipes(printer: str, workspace_path: str | Path | None = None,
+                              root: str | Path | None = None) -> list[dict]:
+    """Printer recipes as the mod will ship them.
+
+    Starts from the game's printer asset, then overlays any recipe asset the mod
+    has staged, so ingredient edits saved earlier show up again on reopen.
+    """
+    items = read_printer_recipes(printer, root)
+    if workspace_path is None:
+        return items
+    for item in items:
+        game_rel = item.get("recipe_file") or ""
+        export = item.get("recipe_export") or ""
+        if not game_rel or not export:
+            continue
+        try:
+            staged = mod_game_asset(workspace_path, game_rel, root)
+        except (FileNotFoundError, OSError, ValueError):
+            continue
+        if not staged.is_file() or staged.is_symlink():
+            continue
+        try:
+            ingredients = read_asset_recipe(staged, export)
+        except (ValueError, OSError):
+            continue
+        if ingredients:
+            item["ingredients"] = ingredients
+    return items
 
 
 def _mod_metadata_path(workspace_path: str | Path,

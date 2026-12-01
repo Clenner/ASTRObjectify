@@ -959,7 +959,8 @@ class AOYWindow(QMainWindow):
         printers = list(core.PRINTER_TARGETS)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            all_items = {name: core.read_printer_recipes(name) for name in printers}
+            all_items = {name: core.effective_printer_recipes(name, self.active_mod)
+                         for name in printers}
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
             return
