@@ -1012,6 +1012,50 @@ def remove_trade_section(uasset_path: str | Path, section_index: int) -> list[di
                                before)
 
 
+def add_trade_rows_bulk(uasset_path: str | Path, section_index: int,
+                        rows: Sequence[dict]) -> list[dict]:
+    """Append many trades at once (one load+save), importing missing items.
+
+    Each row is {"name": ..., "path": "/Game/.../Name/Name", "value": float}.
+    Rows already present in the section are skipped.
+    """
+    import tempfile
+    asset = Path(uasset_path).expanduser().resolve()
+    uexp_path = asset.with_suffix(".uexp")
+    if asset.suffix.lower() != ".uasset" or not uexp_path.is_file():
+        raise ValueError(f"Trade table needs its .uasset + .uexp pair: {asset}")
+    sections = read_trade_sections(asset)
+    if not 0 <= section_index < len(sections):
+        raise ValueError(f"No such trade section: {section_index}")
+    section = sections[section_index]
+    existing = {row["leaf"] for row in section["rows"]}
+    prepared: list[dict] = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        path = str(row.get("path") or "")
+        value = row.get("value", 0.5)
+        if not name or not path or name in existing:
+            continue
+        if not isinstance(value, (int, float)) or not 0 <= float(value) <= 1000000:
+            continue
+        existing.add(name)
+        prepared.append({"path": path, "value": float(value)})
+    if not prepared:
+        return sections
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(prepared, fh)
+        rows_file = Path(fh.name)
+    try:
+        result = _aoytrade_json("add-rows", asset, section["key_ref"], rows_file)
+    finally:
+        rows_file.unlink(missing_ok=True)
+    added = int(result.get("added_count", 0))
+    expected = [s["count"] + (added if i == section_index else 0)
+                for i, s in enumerate(sections)]
+    return _verify_trade_write(asset, expected)
+
+
 def _verify_trade_write(asset: Path, expected_counts: list[int],
                         must_keep: set[tuple[int, float]] | None = None) -> list[dict]:
     check = read_trade_sections(asset)
@@ -1125,6 +1169,126 @@ def find_trade_value_table(root: str | Path | None = None) -> str | None:
         if Path(rel).stem == TRADE_VALUE_TABLE_LEAF:
             return rel
     return None
+
+
+RESOURCE_TRADE_CATEGORIES = ("Minables", "Intermediates", "Composites", "Gases")
+
+
+def _scrap_conversion_values(root: str | Path | None = None) -> dict[str, tuple[str, float]]:
+    """Map item object path -> (item name, scrap value) from ScrapConversionTable."""
+    extracted = get_extracted_game_path(root)
+    asset = (extracted / "Astro" / "Content" / "Globals"
+             / "ScrapConversionTable.uasset")
+    if not asset.is_file():
+        return {}
+    imports = _aoytrade_json("imports", asset).get("imports", [])
+
+    def resolve(ref):
+        try:
+            index = -int(ref) - 1
+        except (TypeError, ValueError):
+            return {}
+        return imports[index] if 0 <= index < len(imports) else {}
+
+    values: dict[str, tuple[str, float]] = {}
+    for row in _aoytrade_json("dump", asset).get("rows", []):
+        prop = row.get("prop") or {}
+        if prop.get("name") != "ScrapConversionTable":
+            continue
+        for entry in prop.get("entries", []):
+            info = resolve(entry.get("key", {}).get("value"))
+            name = info.get("item_name") or ""
+            path = info.get("object_path") or ""
+            try:
+                value = float(entry.get("value", {}).get("value"))
+            except (TypeError, ValueError):
+                continue
+            if name and path and not name.startswith("Default__"):
+                values[path] = (name, value)
+    return values
+
+
+def _t1_packaged_items(root: str | Path | None = None) -> list[dict]:
+    """Items whose packaged form is a T1 package (from the package catalog).
+
+    Uses the catalog's own imports, so each item's object path is exactly the
+    one the game references.
+    """
+    extracted = get_extracted_game_path(root)
+    asset = (extracted / "Astro" / "Content" / "Items" / "Packages"
+             / "DeployableItemPackageCatalog.uasset")
+    if not asset.is_file():
+        return []
+    imports = _aoytrade_json("imports", asset).get("imports", [])
+
+    def resolve(ref):
+        try:
+            index = -int(ref) - 1
+        except (TypeError, ValueError):
+            return {}
+        return imports[index] if 0 <= index < len(imports) else {}
+
+    found: list[dict] = []
+    seen: set[str] = set()
+    for row in _aoytrade_json("dump", asset).get("rows", []):
+        prop = row.get("prop") or {}
+        if prop.get("name") != "OverrideCustomPackagesForItems":
+            continue
+        for entry in prop.get("entries", []):
+            item = resolve(entry.get("key", {}).get("value"))
+            package = resolve(entry.get("value", {}).get("value"))
+            name = item.get("item_name") or ""
+            path = item.get("object_path") or ""
+            package_name = package.get("item_name") or ""
+            if (name and path and not name.startswith("Default__")
+                    and package_name.startswith("PackagedItem_T1")
+                    and path not in seen):
+                seen.add(path)
+                found.append({"name": name, "path": path})
+    return found
+
+
+def resource_trade_items(root: str | Path | None = None) -> list[dict]:
+    """Resource/craftable items plus items whose packaged form is a T1 package.
+
+    Trade values mirror the game's Scrap section: 2x the item's
+    ScrapConversionTable value. Items without a scrap value default to 0.5.
+    """
+    extracted = get_extracted_game_path(root)
+    scrap = _scrap_conversion_values(root)
+    scrap_by_name: dict[str, tuple[str, float]] = {}
+    for _path, (scrap_name, scrap_value) in scrap.items():
+        scrap_by_name.setdefault(scrap_name.casefold(), (scrap_name, scrap_value))
+    items: dict[str, dict] = {}
+
+    def add(name: str, path: str) -> None:
+        key = name.casefold()
+        if not name or not path or key in items or name.startswith("Default__"):
+            return
+        hit = scrap.get(path) or scrap_by_name.get(key)
+        value = round(hit[1] * 2.0, 6) if hit else 0.5
+        items[key] = {"name": name, "path": path, "value": value,
+                      "scrap": hit[1] if hit else None}
+
+    base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
+    for category in RESOURCE_TRADE_CATEGORIES:
+        folder = base / category
+        if not folder.is_dir():
+            continue
+        for file in sorted(folder.glob("*.uasset")):
+            if file.is_symlink() or not file.is_file():
+                continue
+            add(file.stem,
+                f"/Game/Items/ItemTypes/{category}/{file.stem}/{file.stem}")
+
+    for path, (name, _scrap_value) in scrap.items():
+        if "/Game/Items/ItemTypes/" in path:
+            add(name, path)
+
+    for entry in _t1_packaged_items(root):
+        add(entry["name"], entry["path"])
+
+    return sorted(items.values(), key=lambda entry: entry["name"].casefold())
 
 
 PRINTER_TARGETS: dict[str, dict[str, str]] = {

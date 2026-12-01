@@ -650,6 +650,10 @@ class AOYWindow(QMainWindow):
             add_btn.setMinimumSize(120, 36)
             add_btn.clicked.connect(lambda _checked=False, p=pos: add_trade(p))
             tab_row.addWidget(add_btn, alignment=Qt.AlignLeft)
+            res_btn = QPushButton("+ Add All Resources")
+            res_btn.setMinimumSize(150, 36)
+            res_btn.clicked.connect(lambda _checked=False, p=pos: add_all_resources(p))
+            tab_row.addWidget(res_btn, alignment=Qt.AlignLeft)
             tab_row.addStretch(1)
             page_layout.addLayout(tab_row)
             tab_state.append(state)
@@ -702,7 +706,77 @@ class AOYWindow(QMainWindow):
             if label in live_labels:
                 pages.setCurrentIndex(live_labels.index(label))
 
+        def stage_target() -> Path:
+            """Stage the game table into this mod once, then return the live target."""
+            nonlocal table, stage_into_mod
+            if stage_into_mod is not None:
+                game_rel = core.find_trade_value_table()
+                if game_rel is None:
+                    raise ValueError("Trade table not found in the extracted game files.")
+                core.override_asset_from_game(stage_into_mod, game_rel, mirror=True)
+                staged = self._mod_trade_table()
+                if staged is None:
+                    raise ValueError("Could not stage the trade table into this mod.")
+                table = staged
+                stage_into_mod = None
+            return table
+
+        resource_catalog: list[dict] | None = None
+
+        def add_all_resources(pos: int) -> None:
+            nonlocal resource_catalog
+            if not 0 <= pos < len(live_labels):
+                return
+            label = live_labels[pos]
+            if resource_catalog is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    resource_catalog = core.resource_trade_items()
+                except (ValueError, OSError) as exc:
+                    QMessageBox.critical(dialog, "Could Not Read Items", str(exc))
+                    return
+                finally:
+                    QApplication.restoreOverrideCursor()
+            if not resource_catalog:
+                QMessageBox.information(dialog, "Add Resources",
+                                        "No resource items were found in the game files.")
+                return
+            try:
+                current = core.read_trade_sections(table)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
+                return
+            if not 0 <= pos < len(current):
+                return
+            existing = {(row.get("leaf") or "").casefold() for row in current[pos]["rows"]}
+            pending = [entry for entry in resource_catalog
+                       if entry["name"].casefold() not in existing]
+            if not pending:
+                QMessageBox.information(dialog, "Add Resources",
+                                        f"Every resource item is already in {label}.")
+                return
+            if QMessageBox.question(
+                    dialog, "Add Resources",
+                    f"Add {len(pending)} resource item(s) to {label}?\n\n"
+                    "Values follow the game's scrap balance (2x scrap value)."
+            ) != QMessageBox.Yes:
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                target = stage_target()
+                core.add_trade_rows_bulk(target, pos, pending)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Add Resources", str(exc))
+                return
+            finally:
+                QApplication.restoreOverrideCursor()
+            self._refresh_workspace()
+            refresh_tabs(label)
+            QMessageBox.information(dialog, "Add Resources",
+                                    f"Added {len(pending)} resource item(s) to {label}.")
+
         def add_trade(pos: int) -> None:
+            nonlocal resource_catalog
             try:
                 current = core.read_trade_sections(table)
             except (ValueError, OSError) as exc:
@@ -711,11 +785,33 @@ class AOYWindow(QMainWindow):
             if not 0 <= pos < len(current):
                 return
             owned = {row["ref"] for row in current[pos]["rows"]}
-            candidates = []
+            section_names = {(row.get("leaf") or row["display"]).casefold()
+                             for row in current[pos]["rows"]}
+            candidates: list[tuple[str, int | None, str | None]] = []
+            seen: set[str] = set()
             for sec in current:
                 for row in sec["rows"]:
-                    if row["ref"] not in owned and row["ref"] not in [c[0] for c in candidates]:
-                        candidates.append((row["ref"], row["display"]))
+                    if row["ref"] in owned:
+                        continue
+                    key = (row.get("leaf") or row["display"]).casefold()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((row["display"], row["ref"], None))
+            if resource_catalog is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    resource_catalog = core.resource_trade_items()
+                except (ValueError, OSError):
+                    resource_catalog = []
+                finally:
+                    QApplication.restoreOverrideCursor()
+            for entry in resource_catalog:
+                key = entry["name"].casefold()
+                if key in seen or key in section_names:
+                    continue
+                seen.add(key)
+                candidates.append((entry["name"], None, entry["path"]))
             if not candidates:
                 QMessageBox.information(dialog, "Add Trade", "Every known item is already in this section.")
                 return
@@ -724,8 +820,8 @@ class AOYWindow(QMainWindow):
             form.setMinimumWidth(340)
             form_layout = QFormLayout(form)
             picker = QComboBox()
-            for ref, display in sorted(candidates, key=lambda c: c[1].casefold()):
-                picker.addItem(display, ref)
+            for display, ref, path in sorted(candidates, key=lambda c: c[0].casefold()):
+                picker.addItem(display, (ref, path, display))
             form_layout.addRow("Item:", picker)
             form_in = QSpinBox()
             form_in.setRange(0, 9)
@@ -741,13 +837,19 @@ class AOYWindow(QMainWindow):
             form_buttons.rejected.connect(form.reject)
             if form.exec() != QDialog.Accepted:
                 return
+            ref, path, name = picker.currentData()
+            value = form_in.value() / form_out.value()
             try:
-                core.add_trade_row(table, pos,
-                                   picker.currentData(),
-                                   form_in.value() / form_out.value())
+                target = stage_target()
+                if ref is not None:
+                    core.add_trade_row(target, pos, ref, value)
+                else:
+                    core.add_trade_rows_bulk(target, pos, [{
+                        "name": name, "path": path, "value": value}])
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Add Trade", str(exc))
                 return
+            self._refresh_workspace()
             refresh_tabs(live_labels[pos])
 
         for pos, (label, section) in enumerate(zip(live_labels, live_sections)):
@@ -783,20 +885,11 @@ class AOYWindow(QMainWindow):
             except (OSError, ValueError) as exc:
                 QMessageBox.critical(dialog, "Could Not Load Preset", str(exc))
                 return
-            target = table
-            if stage_into_mod is not None:
-                try:
-                    game_rel = core.find_trade_value_table()
-                    if game_rel is None:
-                        raise ValueError("Recipe table not found in the extracted game files.")
-                    core.override_asset_from_game(stage_into_mod, game_rel, mirror=True)
-                    staged = self._mod_trade_table()
-                    if staged is None:
-                        raise ValueError("Could not stage the recipe table into this mod.")
-                    target = staged
-                except (ValueError, OSError) as exc:
-                    QMessageBox.critical(dialog, "Could Not Stage Recipe Table", str(exc))
-                    return
+            try:
+                target = stage_target()
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Stage Trade Table", str(exc))
+                return
             try:
                 core.import_trade_preset(target, preset)
             except (ValueError, OSError) as exc:
@@ -832,20 +925,11 @@ class AOYWindow(QMainWindow):
             if not changes:
                 dialog.accept()
                 return
-            target = table
-            if stage_into_mod is not None:
-                try:
-                    game_rel = core.find_trade_value_table()
-                    if game_rel is None:
-                        raise ValueError("Recipe table not found in the extracted game files.")
-                    core.override_asset_from_game(stage_into_mod, game_rel, mirror=True)
-                    staged = self._mod_trade_table()
-                    if staged is None:
-                        raise ValueError("Could not stage the recipe table into this mod.")
-                    target = staged
-                except (ValueError, OSError) as exc:
-                    QMessageBox.critical(dialog, "Could Not Stage Recipe Table", str(exc))
-                    return
+            try:
+                target = stage_target()
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Stage Trade Table", str(exc))
+                return
             try:
                 core.write_trade_values(target, changes)
             except (ValueError, OSError) as exc:

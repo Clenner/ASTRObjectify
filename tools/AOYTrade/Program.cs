@@ -10,6 +10,7 @@
 //   set-value <f> <sec> <item> <v>                           set one trade value
 //   set-values <f> [<sec> <item> <v>]...                     set many (single load+save)
 //   add-row <f> <sec> <item> <v>                             append a trade row
+//   add-rows <f> <sec> <rows.json>                           append many trade rows (adds imports)
 //   remove-row <f> <sec> <item>                              delete a trade row
 //   add-section <f> <key_ref>                                append an empty trade section
 //   remove-section <f> <key_ref>                             delete a trade section
@@ -395,6 +396,160 @@ if (command is "add-row" or "remove-row")
         section_ref = sectionRef,
         item_ref = itemRef,
         value,
+    }));
+    return 0;
+}
+
+if (command == "add-rows")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade add-rows <file.uasset> <section_ref> <rows.json>");
+        return 2;
+    }
+    if (!int.TryParse(args[2], out int bulkSectionRef))
+    {
+        Console.Error.WriteLine("section_ref must be an integer (e.g. -43).");
+        return 2;
+    }
+    string rowsFile = args[3];
+    if (!File.Exists(rowsFile))
+    {
+        Console.Error.WriteLine($"Rows file not found: {rowsFile}");
+        return 2;
+    }
+    var tradeMap = FindTradeMap(asset);
+    if (tradeMap == null)
+    {
+        Console.Error.WriteLine("No trade map found in this asset.");
+        return 4;
+    }
+    MapPropertyData? bulkInner = null;
+    foreach (var kv in tradeMap.Value)
+    {
+        if (kv.Key is ObjectPropertyData ok && ok.Value.Index == bulkSectionRef)
+        {
+            bulkInner = InnerRows(kv.Value);
+            break;
+        }
+    }
+    if (bulkInner == null)
+    {
+        Console.Error.WriteLine($"No such trade section: {bulkSectionRef}");
+        return 4;
+    }
+    var bulkTemplate = FirstRowTemplate(tradeMap);
+    if (bulkTemplate.row == null)
+    {
+        Console.Error.WriteLine(bulkTemplate.error ?? "No existing trade row to use as a template.");
+        return 4;
+    }
+
+    var already = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var kv in bulkInner.Value)
+        if (kv.Key is ObjectPropertyData ok)
+            already.Add(ImportName(asset, ok.Value.Index));
+
+    var added = new List<object>();
+    var skipped = new List<string>();
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(rowsFile));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad rows JSON: {ex.Message}");
+        return 2;
+    }
+    using (doc)
+    {
+        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            Console.Error.WriteLine("Rows JSON must be an array of { path, value } objects.");
+            return 2;
+        }
+        foreach (var spec in doc.RootElement.EnumerateArray())
+        {
+            string objectPath = spec.TryGetProperty("path", out var pv) ? (pv.GetString() ?? "") : "";
+            float value = spec.TryGetProperty("value", out var vv) ? (float)vv.GetDouble() : 0.5f;
+            value = Math.Clamp(value, 0f, 1000000f);
+            var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (bits.Length < 3 || !objectPath.StartsWith("/"))
+            {
+                skipped.Add(objectPath + " (bad object path)");
+                continue;
+            }
+            string objName = bits[^1];
+            string pkgPath = bits.Length >= 2 && bits[^2] == objName
+                ? "/" + string.Join("/", bits[..^1])
+                : objectPath;
+
+            FPackageIndex packageRef = new FPackageIndex(0);
+            bool havePackage = false;
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkgPath)
+                {
+                    packageRef = new FPackageIndex(-i - 1);
+                    havePackage = true;
+                    break;
+                }
+            }
+            if (!havePackage)
+                packageRef = asset.AddImport(new Import("/Script/CoreUObject", "Package", new FPackageIndex(0), pkgPath, false, asset));
+
+            FPackageIndex objectRef = new FPackageIndex(0);
+            bool haveObject = false;
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ObjectName.ToString() == objName
+                    && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                    && imp.OuterIndex.Index == packageRef.Index)
+                {
+                    objectRef = new FPackageIndex(-i - 1);
+                    haveObject = true;
+                    break;
+                }
+            }
+            if (!haveObject)
+                objectRef = asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, objName, false, asset));
+
+            if (already.Contains(objName))
+            {
+                skipped.Add(objName + " (already in section)");
+                continue;
+            }
+            var key = (ObjectPropertyData)bulkTemplate.row.Value.Key.Clone();
+            key.Value = new FPackageIndex(objectRef.Index);
+            var val = (FloatPropertyData)bulkTemplate.row.Value.Value.Clone();
+            val.Value = value;
+            bulkInner.Value.Add(key, val);
+            already.Add(objName);
+            added.Add(new { name = objName, path = objectPath, item_ref = objectRef.Index, value });
+        }
+    }
+
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        command,
+        section_ref = bulkSectionRef,
+        added_count = added.Count,
+        skipped_count = skipped.Count,
+        added,
+        skipped,
     }));
     return 0;
 }
