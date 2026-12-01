@@ -139,7 +139,7 @@ if not errorlevel 1 (
     if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
         echo Building AOYTrade UAssetAPI helper...
         dotnet publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
-        if errorlevel 1 echo WARNING: AOYTrade build failed; AOY will use the built-in reader.
+        if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
     )
 )
 

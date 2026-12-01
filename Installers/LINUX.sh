@@ -181,7 +181,7 @@ if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks >/dev/null 2>&1; then
     if [ -f "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" ]; then
         echo "Building AOYTrade UAssetAPI helper..."
         if ! dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -o "$ROOT_DIR/local/AOYTrade" --nologo -v q; then
-            echo "WARNING: AOYTrade build failed; AOY will use the built-in reader."
+            echo "WARNING: AOYTrade build failed; trade editing will be unavailable."
         fi
     fi
 fi

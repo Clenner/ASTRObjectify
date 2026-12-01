@@ -1053,6 +1053,54 @@ def write_trade_values(uasset_path: str | Path, changes: dict) -> list[dict]:
     return after_rows
 
 
+def export_trade_preset(uasset_path: str | Path, name: str = "Preset") -> dict:
+    """Dump a trade table as a portable, name-based preset dict.
+
+    Presets store section/item names (not raw import refs) so they can be
+    applied to any mod. Returns {"name":..., "sections": {label: {leaf: value}}}.
+    """
+    sections = read_trade_sections(uasset_path)
+    out: dict = {"name": name.strip() or "Preset", "sections": {}}
+    for section in sections:
+        row_map: dict[str, float] = {}
+        for row in section["rows"]:
+            row_map[row["leaf"]] = row["value"]
+        out["sections"][section["label"]] = row_map
+    return out
+
+
+def import_trade_preset(uasset_path: str | Path, preset: dict) -> list[dict]:
+    """Apply a name-based preset dict to a trade table.
+
+    Only matches sections/items the target table already has (by display
+    label and item leaf/display name); unknown ones are skipped, not added.
+    Returns the resulting rows.
+    """
+    asset = Path(uasset_path).expanduser().resolve()
+    sections = read_trade_sections(asset)
+    wanted = preset.get("sections") or {}
+    changes: dict = {}
+    applied = 0
+    for section in sections:
+        spec = wanted.get(section["label"])
+        if not isinstance(spec, dict):
+            continue
+        for row in section["rows"]:
+            if row["leaf"] in spec:
+                val = spec[row["leaf"]]
+            elif row["display"] in spec:
+                val = spec[row["display"]]
+            else:
+                continue
+            if not isinstance(val, (int, float)) or not 0 <= float(val) <= 1000000:
+                continue
+            changes[row["key"]] = float(val)
+            applied += 1
+    if not changes:
+        raise ValueError("Preset matched no existing trade values in the current mod.")
+    return write_trade_values(asset, changes)
+
+
 def find_trade_value_table(root: str | Path | None = None) -> str | None:
     extracted = get_extracted_game_path(root)
     direct = extracted / "Astro" / "Content" / "Globals" / (TRADE_VALUE_TABLE_LEAF + ".uasset")

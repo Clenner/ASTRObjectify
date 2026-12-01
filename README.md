@@ -1,34 +1,43 @@
-# ASTRObjectify
-## How to install on Windows
-1. Go into the Installers folder
-2. Double-click WINDOWS.bat
-## How to install on Linux
-1. Go into the Installers folder
-2. Run a terminal there
-3. In the terminal, run ```chmod +x ./LINUX.sh```
-4. Lastly, run ```./LINUX.sh```
-## How to run the program after installation
-#### WARNING: MANY FEATURES MAY NOT FUNCTION IF THE INSTALLATION DOESNT WORK
-###### Double-click Run-AOY.bat, or run ```py interface.py``` from a terminal
+# ASTRObjectify (AOY)
 
-## IF YOU HAVE ANY ISSUES, CONTACT jamee6232 on Discord, or reach out to clennersupport@gmail.com
+A cross-platform mod manager for **Astroneer**, with a built-in recipe (trade table) editor.
+All trade-table read/write is handled by UAssetAPI through a small C# helper (`tools/AOYTrade`);
+no raw-byte parsing.
 
-=====ABOUT=====
+## Install
 
-Welcome to ASTRObjectify!
+### Windows
+1. Open `Installers/`
+2. Double-click `WINDOWS.bat`
 
-Here's the quick rundown:
+### Linux
+1. Open `Installers/`
+2. In a terminal there, run `chmod +x ./LINUX.sh`
+3. Run `./LINUX.sh`
 
-Create New Mod; Creates a brand new Workspace for you to start modmaking.
+The installer downloads and stages everything it needs into `local/` (Python, PySide6,
+.NET/CAS, repak/unpak, the UEAssetToolkit plugins, and the AOYTrade UAssetAPI helper).
+Unreal Engine 4.27 is optional and only needed for advanced asset cooking, not trade mods.
 
-Edit Existing Mod; Allows you to select a Workspace that already exists, and edit it.
+## Run
+Run `py interface.py` from the project folder (the old `Run-AOY.bat` no longer exists).
 
-Import Mod; Allows you to import a .pak file into the Workspace Editor incase you lost yours, or want to edit someone else's.
+> WARNING: features will not work if install/setup fails. If something breaks, re-run the installer.
 
-About; isn't that self explanatory? I mean– you literally clicked on it to get here...
+## Main menu
+- **Create New Mod** — makes a fresh workspace to start modmaking.
+- **Edit Existing Mod** — open a workspace you've already made.
+- **Import Mod** — pull a `.pak` back into the Workspace editor if you lost yours, or want to edit someone else's.
+- **About** / **Exit** — standard.
 
-Exit; Simply just stops the program.
+The most recently edited mod shows in the bottom-right corner (**Quick-Edit**).
 
-The most recent mod edited will be in the bottom right corner, that's called Quick-Edit!
+Exported mods land in `Workspaces\NAME\versions\`.
 
-When you export a mod, it will be in \ASTRObjectify-main\Workspaces\NAME\versions\
+## Editing recipes
+Open **Registry ▸ Recipes ▸ Trade Platform**. You can add/remove sections and rows, and
+edit item values. Only the game's three trade categories (Scrap, Astronium, Fault Finder)
+are shown; extra rows are fine, but the game doesn't support new categories.
+
+## Issues / support
+Contact **jamee6232** on Discord, or email **clennersupport@gmail.com**.

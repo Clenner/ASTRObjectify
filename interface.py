@@ -1,5 +1,6 @@
 try:
     import sys
+    import json
     from pathlib import Path
 
     import core
@@ -750,6 +751,67 @@ class AOYWindow(QMainWindow):
             pages.addWidget(build_tab(section["rows"], pos))
         build_button_column()
         select_tab("Fault Finder" if "Fault Finder" in live_labels else live_labels[-1])
+        preset_row = QHBoxLayout()
+
+        def on_export_preset() -> None:
+            path, _ = QFileDialog.getSaveFileName(dialog, "Export Trade Balance Preset",
+                                                  "trade_preset.json", "JSON Files (*.json)")
+            if not path:
+                return
+            try:
+                preset = core.export_trade_preset(table)
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(preset, fh, indent=2, ensure_ascii=False)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Export Preset", str(exc))
+                return
+            QMessageBox.information(dialog, "Export Preset",
+                                    f"Saved preset '{preset['name']}' with "
+                                    f"{len(preset['sections'])} section(s).")
+
+        def on_import_preset() -> None:
+            path, _ = QFileDialog.getOpenFileName(dialog, "Import Trade Balance Preset",
+                                                  "", "JSON Files (*.json)")
+            if not path:
+                return
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    preset = json.load(fh)
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(dialog, "Could Not Load Preset", str(exc))
+                return
+            target = table
+            if stage_into_mod is not None:
+                try:
+                    game_rel = core.find_trade_value_table()
+                    if game_rel is None:
+                        raise ValueError("Recipe table not found in the extracted game files.")
+                    core.override_asset_from_game(stage_into_mod, game_rel, mirror=True)
+                    staged = self._mod_trade_table()
+                    if staged is None:
+                        raise ValueError("Could not stage the recipe table into this mod.")
+                    target = staged
+                except (ValueError, OSError) as exc:
+                    QMessageBox.critical(dialog, "Could Not Stage Recipe Table", str(exc))
+                    return
+            try:
+                core.import_trade_preset(target, preset)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Import Preset", str(exc))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(dialog, "Import Preset",
+                                    f"Applied preset '{preset.get('name', '')}' to the current table.")
+            refresh_tabs()
+
+        export_btn = QPushButton("Export Preset...")
+        import_btn = QPushButton("Import Preset...")
+        export_btn.clicked.connect(on_export_preset)
+        import_btn.clicked.connect(on_import_preset)
+        preset_row.addWidget(export_btn)
+        preset_row.addWidget(import_btn)
+        preset_row.addStretch(1)
+        layout.addLayout(preset_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         layout.addWidget(buttons)
 
