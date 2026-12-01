@@ -1,5 +1,14 @@
 # ASTRObjectify (AOY)
 
+> **A note from the author — sorry.**
+> This project (code, UI, and docs) was written almost entirely by **OpenCode**, the awesome
+> AI coding agent I worked with. I directed it and tested it, but I did not hand-write the
+> implementation, so it may contain mistakes, awkward choices, or things I don't fully
+> understand. Please don't treat it as a polished, professionally built tool — read it before
+> you trust it, back up your mods and game files, and apologies in advance for anything rough.
+> Bug reports and fixes are very welcome. (The agent did a great job; any rough edges are on
+> me for steering it.)
+
 A cross-platform mod manager for **Astroneer**, with a built-in recipe (trade table) editor.
 All trade-table read/write is handled by UAssetAPI through a small C# helper (`tools/AOYTrade`);
 no raw-byte parsing.
