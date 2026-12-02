@@ -681,6 +681,16 @@ if (command == "printer")
             dir = parts.Take(parts.Count - 1).ToList();
         return Path.Combine([contentRoot, .. dir, baseName + ".uasset"]);
     }
+    string PackagePath(string objPath)
+    {
+        // Blueprint/asset references for the mod integrator use the package path
+        // (e.g. /Game/A/B), not the object path the import chain yields
+        // (e.g. /Game/A/B/B). Drop the trailing segment when it duplicates.
+        var parts = objPath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (parts.Count >= 2 && parts[^1] == parts[^2])
+            parts.RemoveAt(parts.Count - 1);
+        return parts.Count > 0 ? "/" + string.Join('/', parts) : objPath;
+    }
     List<object> ReadRecipe(UAsset itemAsset, out string exportName)
     {
         exportName = "";
@@ -720,6 +730,7 @@ if (command == "printer")
         int bpRef = op.Value.Index;
         string bpName = ImportName(asset, bpRef);
         string bpPath = ImportObjectPath(asset, bpRef);
+        string bpPackagePath = PackagePath(bpPath);
         string bpFile = MapObjectPath(bpPath);
         UAsset? bpAsset = LoadCached(bpFile);
         string itemName = bpName;
@@ -770,7 +781,7 @@ if (command == "printer")
             index = i,
             blueprint_ref = bpRef,
             blueprint_name = bpName,
-            blueprint_path = bpPath,
+            blueprint_path = bpPackagePath,
             item_ref = itemRef,
             item_name = itemName,
             item_path = itemPath,

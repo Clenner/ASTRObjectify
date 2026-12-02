@@ -1737,6 +1737,39 @@ def cook_project(project_file: str | Path,
     return _run(command, timeout)
 
 
+def game_mods_dir() -> Path | None:
+    """Locate the Astroneer Mod Loader's mods folder, when it can be found.
+
+    Windows: %LOCALAPPDATA%/Astro/Saved/Mods
+    Any OS:  $AOY_GAME_MODS, when set (e.g. a Proton prefix on Linux).
+    """
+    override = os.environ.get("AOY_GAME_MODS")
+    if override:
+        return Path(override).expanduser()
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        return Path(local) / "Astro" / "Saved" / "Mods"
+    return None
+
+
+def install_mod_to_game(pak_path: str | Path,
+                        mods_dir: str | Path | None = None) -> Path:
+    """Copy an exported mod pak into the game's mod loader folder."""
+    archive = Path(pak_path).expanduser().resolve()
+    if archive.suffix.lower() != ".pak" or not archive.is_file():
+        raise ValueError(f"Not a mod pak: {archive}")
+    target = Path(mods_dir).expanduser() if mods_dir is not None else game_mods_dir()
+    if target is None:
+        raise FileNotFoundError(
+            "Could not find the Astroneer Mod Loader folder. "
+            "Set AOY_GAME_MODS to its path."
+        )
+    target.mkdir(parents=True, exist_ok=True)
+    destination = target / archive.name
+    shutil.copy2(archive, destination)
+    return destination
+
+
 def pack_pak(input_directory: str | Path, output_pak: str | Path,
              repak_path: str | Path | None = None,
              version: str = "V4",

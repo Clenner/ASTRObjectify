@@ -57,6 +57,8 @@ recipes and trade values, then export a ready-to-play package.</p>
 <h3>Inside a mod</h3>
 <ul>
   <li><b>File &rarr; Export</b> &mdash; build the mod and save its <b>.pak</b>.</li>
+  <li><b>File &rarr; Install to Game</b> &mdash; build the mod and copy it into the
+      Astroneer Mod Loader's mods folder, ready to enable.</li>
   <li><b>Edit &rarr; Edit Metadata</b> &mdash; change the mod's priority, name,
       version and author.</li>
   <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what items
@@ -102,6 +104,8 @@ class AOYWindow(QMainWindow):
         self.file_menu = self.menuBar().addMenu("File")
         export_action = self.file_menu.addAction("Export")
         export_action.triggered.connect(self.export_mod)
+        install_action = self.file_menu.addAction("Install to Game")
+        install_action.triggered.connect(self.install_to_game)
         self.file_menu.addSeparator()
         exit_action = self.file_menu.addAction("Close")
         exit_action.triggered.connect(self.return_home)
@@ -1384,42 +1388,65 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
+    def _build_mod_pak(self):
+        """Rebuild the integrator, pak the active mod, and return the .pak path."""
+        if self.active_mod is None:
+            raise RuntimeError("No mod is open.")
+        meta = core.read_mod_metafile(self.active_mod)
+        package_folder_name = meta.get("package_folder")
+        if not package_folder_name:
+            raise ValueError("Could not find package folder in workspace.")
+
+        input_dir = self.active_mod / package_folder_name
+        if not input_dir.is_dir():
+            raise FileNotFoundError(f"Package folder not found: {input_dir}")
+
+        try:
+            core.rebuild_integrator(self.active_mod)
+            meta = core.read_mod_metafile(self.active_mod)
+        except (ValueError, OSError) as exc:
+            raise RuntimeError(f"Could not auto-build integrator: {exc}") from exc
+
+        pak_name = core.pak_filename(meta["priority"], meta["mod_name"], meta["version"])
+        versions_dir = self.active_mod / "versions"
+        versions_dir.mkdir(parents=True, exist_ok=True)
+        output_pak = versions_dir / pak_name
+
+        process = core.pack_pak(input_dir, output_pak)
+        if process.returncode != 0:
+            error_msg = core.format_process_result(process) or f"repak exited with code {process.returncode}"
+            raise RuntimeError(error_msg)
+        return output_pak
+
     def export_mod(self):
         if self.active_mod is None:
             return
         try:
-            meta = core.read_mod_metafile(self.active_mod)
-            package_folder_name = meta.get("package_folder")
-            if not package_folder_name:
-                raise ValueError("Could not find package folder in workspace.")
-
-            input_dir = self.active_mod / package_folder_name
-            if not input_dir.is_dir():
-                raise FileNotFoundError(f"Package folder not found: {input_dir}")
-
-            try:
-                core.rebuild_integrator(self.active_mod)
-                meta = core.read_mod_metafile(self.active_mod)
-            except (ValueError, OSError) as exc:
-                raise RuntimeError(f"Could not auto-build integrator: {exc}") from exc
-
-            pak_name = core.pak_filename(meta["priority"], meta["mod_name"], meta["version"])
-            versions_dir = self.active_mod / "versions"
-            versions_dir.mkdir(parents=True, exist_ok=True)
-            output_pak = versions_dir / pak_name
-
-            process = core.pack_pak(input_dir, output_pak)
-            if process.returncode != 0:
-                error_msg = core.format_process_result(process) or f"repak exited with code {process.returncode}"
-                raise RuntimeError(error_msg)
-
-            QMessageBox.information(
-                self,
-                "Export Complete",
-                f"Mod successfully exported to:\n{output_pak.name}\n\nin folder:\n{versions_dir}",
-            )
+            output_pak = self._build_mod_pak()
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
+            return
+        QMessageBox.information(
+            self,
+            "Export Complete",
+            f"Mod successfully exported to:\n{output_pak.name}\n\nin folder:\n{output_pak.parent}",
+        )
+
+    def install_to_game(self):
+        if self.active_mod is None:
+            return
+        try:
+            output_pak = self._build_mod_pak()
+            destination = core.install_mod_to_game(output_pak)
+        except Exception as exc:
+            QMessageBox.critical(self, "Install Failed", str(exc))
+            return
+        QMessageBox.information(
+            self,
+            "Installed to Game",
+            f"Installed {destination.name}\n\ninto:\n{destination.parent}\n\n"
+            "Now enable it in the Astroneer Mod Loader and launch the game.",
+        )
 
     def return_home(self):
         self.show_home()
