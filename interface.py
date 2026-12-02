@@ -714,26 +714,23 @@ class AOYWindow(QMainWindow):
         top_scroll.setWidget(top_host)
         layout.addWidget(top_scroll)
 
-        body = QHBoxLayout()
-        layout.addLayout(body, 1)
-
-        # Left column: one square per trade row in the selected section.
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(56)
-        left_scroll.setFrameShape(QFrame.NoFrame)
-        left_host = QWidget()
-        left_col = QVBoxLayout(left_host)
-        left_col.setContentsMargins(8, 8, 8, 8)
-        left_col.setSpacing(8)
-        left_scroll.setWidget(left_host)
-        body.addWidget(left_scroll)
-
         # Main area: the selected trade row.
         detail_host = QWidget()
         detail_col = QVBoxLayout(detail_host)
         detail_col.setContentsMargins(12, 8, 12, 8)
-        body.addWidget(detail_host, 1)
+        layout.addWidget(detail_host, 1)
+
+        # Bottom row: one square per trade row in the selected section.
+        bottom_scroll = QScrollArea()
+        bottom_scroll.setWidgetResizable(True)
+        bottom_scroll.setFixedHeight(64)
+        bottom_scroll.setFrameShape(QFrame.NoFrame)
+        bottom_host = QWidget()
+        bottom_row = QHBoxLayout(bottom_host)
+        bottom_row.setContentsMargins(8, 8, 8, 8)
+        bottom_row.setSpacing(8)
+        bottom_scroll.setWidget(bottom_host)
+        layout.addWidget(bottom_scroll)
 
         def clear(layout_) -> None:
             while layout_.count():
@@ -798,8 +795,9 @@ class AOYWindow(QMainWindow):
                 top_row.addWidget(button)
             top_row.addStretch(1)
 
-            # Left column: one square per trade row (drag to reorder).
-            clear(left_col)
+            # Bottom row: one square per trade row (drag to reorder).
+            clear(bottom_row)
+            bottom_row.addStretch(1)
             for index, row in enumerate(rows):
                 marker = ReorderButton(index, move_row)
                 marker.setCheckable(True)
@@ -808,8 +806,8 @@ class AOYWindow(QMainWindow):
                 marker.setToolTip(row.get("leaf") or row["display"])
                 marker.setChecked(index == state["index"])
                 marker.clicked.connect(lambda _c=False, i=index: select_row(i))
-                left_col.addWidget(marker, alignment=Qt.AlignHCenter)
-            left_col.addStretch(1)
+                bottom_row.addWidget(marker)
+            bottom_row.addStretch(1)
 
             # Main area: the selected trade row.
             clear(detail_col)
@@ -1225,26 +1223,23 @@ class AOYWindow(QMainWindow):
         top_scroll.setWidget(top_host)
         layout.addWidget(top_scroll)
 
-        body = QHBoxLayout()
-        layout.addLayout(body, 1)
-
-        # Left column: one square per recipe in the selected printer.
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(56)
-        left_scroll.setFrameShape(QFrame.NoFrame)
-        left_host = QWidget()
-        left_col = QVBoxLayout(left_host)
-        left_col.setContentsMargins(8, 8, 8, 8)
-        left_col.setSpacing(8)
-        left_scroll.setWidget(left_host)
-        body.addWidget(left_scroll)
-
         # Main area: the selected recipe.
         detail_host = QWidget()
         detail_col = QVBoxLayout(detail_host)
         detail_col.setContentsMargins(12, 8, 12, 8)
-        body.addWidget(detail_host, 1)
+        layout.addWidget(detail_host, 1)
+
+        # Bottom row: one square per recipe in the selected printer.
+        bottom_scroll = QScrollArea()
+        bottom_scroll.setWidgetResizable(True)
+        bottom_scroll.setFixedHeight(64)
+        bottom_scroll.setFrameShape(QFrame.NoFrame)
+        bottom_host = QWidget()
+        bottom_row = QHBoxLayout(bottom_host)
+        bottom_row.setContentsMargins(8, 8, 8, 8)
+        bottom_row.setSpacing(8)
+        bottom_scroll.setWidget(bottom_host)
+        layout.addWidget(bottom_scroll)
 
         state = {"printer": printers[0], "index": 0}
 
@@ -1318,8 +1313,9 @@ class AOYWindow(QMainWindow):
                 top_row.addWidget(button)
             top_row.addStretch(1)
 
-            # Left column: a square per recipe (drag to reorder).
-            clear(left_col)
+            # Bottom row: a square per recipe (drag to reorder).
+            clear(bottom_row)
+            bottom_row.addStretch(1)
             for index, item in enumerate(items):
                 tip = item.get("item_name") or "?"
                 if item.get("mod"):
@@ -1327,8 +1323,8 @@ class AOYWindow(QMainWindow):
                 marker = make_square(index, move_recipe, tip)
                 marker.setChecked(index == state["index"])
                 marker.clicked.connect(lambda _c=False, i=index: select_recipe(i))
-                left_col.addWidget(marker, alignment=Qt.AlignHCenter)
-            left_col.addStretch(1)
+                bottom_row.addWidget(marker)
+            bottom_row.addStretch(1)
 
             # Main area: the selected recipe.
             clear(detail_col)
