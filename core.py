@@ -1398,10 +1398,27 @@ def effective_printer_recipes(printer: str, workspace_path: str | Path | None = 
                               root: str | Path | None = None) -> list[dict]:
     """Printer recipes as the mod will ship them.
 
-    Starts from the game's printer asset, then overlays any recipe asset the mod
-    has staged, so ingredient edits saved earlier show up again on reopen.
+    Prefers the mod's staged printer asset (which holds the saved blueprint
+    order and membership), then overlays any staged recipe asset so ingredient
+    edits saved earlier show up again on reopen.
     """
-    items = read_printer_recipes(printer, root)
+    try:
+        target = PRINTER_TARGETS[printer]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    extracted = get_extracted_game_path(root)
+    content = (extracted / "Astro" / "Content").resolve()
+    asset = (extracted / Path(target["asset"])).resolve()
+    if workspace_path is not None:
+        try:
+            staged_printer = mod_game_asset(workspace_path, target["asset"], root)
+        except (FileNotFoundError, OSError, ValueError):
+            staged_printer = None
+        if staged_printer is not None and staged_printer.is_file() \
+                and not staged_printer.is_symlink():
+            asset = staged_printer
+    data = _aoytrade_json("printer", asset, target["prop"], content)
+    items = data.get("items", [])
     if workspace_path is None:
         return items
     for item in items:
@@ -1422,6 +1439,31 @@ def effective_printer_recipes(printer: str, workspace_path: str | Path | None = 
         if ingredients:
             item["ingredients"] = ingredients
     return items
+
+
+def set_printer_blueprints(workspace_path: str | Path, printer: str, ordered_refs,
+                           root: str | Path | None = None) -> Path:
+    """Override a printer asset with an exact, ordered blueprint list.
+
+    Refs the caller omits are kept after the listed ones so nothing is lost.
+    """
+    try:
+        target = PRINTER_TARGETS[printer]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    staged = stage_game_asset(workspace_path, target["asset"], root)
+    refs = [ref for ref in ordered_refs
+            if isinstance(ref, str) and ref.startswith("/Game/")]
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(refs, fh)
+        refs_file = Path(fh.name)
+    try:
+        _aoytrade_json("printer-set", staged, target["prop"], refs_file)
+    finally:
+        refs_file.unlink(missing_ok=True)
+    return staged
 
 
 def _mod_metadata_path(workspace_path: str | Path,

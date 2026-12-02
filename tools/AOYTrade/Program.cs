@@ -21,6 +21,7 @@
 //   imports <file.uasset>                                    print the import map
 //   refpaths <f> <ExportName> <PropPath>                     resolve an object-ref array
 //   printer <f> <ExportName.PropPath> [content_root]         resolve a printer's craftables + recipes
+//   printer-set <f> <ExportName.PropPath> <refs.json>        set a printer's blueprint list/order
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
@@ -681,16 +682,6 @@ if (command == "printer")
             dir = parts.Take(parts.Count - 1).ToList();
         return Path.Combine([contentRoot, .. dir, baseName + ".uasset"]);
     }
-    string PackagePath(string objPath)
-    {
-        // Blueprint/asset references for the mod integrator use the package path
-        // (e.g. /Game/A/B), not the object path the import chain yields
-        // (e.g. /Game/A/B/B). Drop the trailing segment when it duplicates.
-        var parts = objPath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
-        if (parts.Count >= 2 && parts[^1] == parts[^2])
-            parts.RemoveAt(parts.Count - 1);
-        return parts.Count > 0 ? "/" + string.Join('/', parts) : objPath;
-    }
     List<object> ReadRecipe(UAsset itemAsset, out string exportName)
     {
         exportName = "";
@@ -730,7 +721,7 @@ if (command == "printer")
         int bpRef = op.Value.Index;
         string bpName = ImportName(asset, bpRef);
         string bpPath = ImportObjectPath(asset, bpRef);
-        string bpPackagePath = PackagePath(bpPath);
+        string bpPackagePath = ImportPackagePath(asset, bpRef);
         string bpFile = MapObjectPath(bpPath);
         UAsset? bpAsset = LoadCached(bpFile);
         string itemName = bpName;
@@ -791,6 +782,152 @@ if (command == "printer")
         });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, export = steps[0].name, prop = args[2], items = results }));
+    return 0;
+}
+
+if (command == "printer-set")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade printer-set <file.uasset> <ExportName.PropPath> <refs.json>");
+        return 2;
+    }
+    var setSteps = ParsePath(args[2]);
+    if (setSteps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    var refArr = Navigate(asset, setSteps, out string? setErr) as ArrayPropertyData;
+    if (refArr == null)
+    {
+        Console.Error.WriteLine(setErr ?? $"No array property: {args[2]}");
+        return 4;
+    }
+    string refsFile = args[3];
+    if (!File.Exists(refsFile))
+    {
+        Console.Error.WriteLine($"Refs file not found: {refsFile}");
+        return 2;
+    }
+    var desired = new List<string>();
+    try
+    {
+        using var rdoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(refsFile));
+        if (rdoc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            Console.Error.WriteLine("Refs JSON must be an array of object paths.");
+            return 2;
+        }
+        foreach (var el in rdoc.RootElement.EnumerateArray())
+        {
+            string s = el.GetString() ?? "";
+            if (s.Length > 0)
+                desired.Add(s);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad refs JSON: {ex.Message}");
+        return 2;
+    }
+
+    var existing = new List<(string Path, ObjectPropertyData Element)>();
+    var lookup = new Dictionary<string, ObjectPropertyData>(StringComparer.OrdinalIgnoreCase);
+    foreach (var el in refArr.Value)
+    {
+        if (el is not ObjectPropertyData op)
+            continue;
+        string raw = ImportObjectPath(asset, op.Value.Index);
+        string canon = ImportPackagePath(asset, op.Value.Index);
+        existing.Add((canon, op));
+        foreach (var key in new[] { canon, raw, PackagePath(raw) })
+        {
+            if (!string.IsNullOrEmpty(key))
+                lookup.TryAdd(key, op);
+        }
+    }
+    ObjectPropertyData? elementTemplate = existing.Count > 0 ? existing[0].Element : null;
+
+    FPackageIndex EnsurePackage(string pkgPath)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkgPath)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Package", new FPackageIndex(0), pkgPath, false, asset));
+    }
+    FPackageIndex EnsureClass(FPackageIndex packageRef, string objName)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ObjectName.ToString() == objName
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, objName, false, asset));
+    }
+
+    var newValue = new List<PropertyData>();
+    var used = new HashSet<ObjectPropertyData>();
+    int addedCount = 0;
+    foreach (var p in desired)
+    {
+        if (lookup.TryGetValue(p, out var found))
+        {
+            if (used.Add(found))
+                newValue.Add(found);
+            continue;
+        }
+        if (elementTemplate == null)
+        {
+            Console.Error.WriteLine("Array has no elements to use as a template; cannot add refs.");
+            return 4;
+        }
+        var bits = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            continue;
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName ? "/" + string.Join('/', bits[..^1]) : p;
+        var pkgRef = EnsurePackage(pkgPath);
+        var clsRef = EnsureClass(pkgRef, objName);
+        var clone = (ObjectPropertyData)elementTemplate.Clone();
+        clone.Value = new FPackageIndex(clsRef.Index);
+        newValue.Add(clone);
+        addedCount++;
+    }
+    int keptCount = 0;
+    foreach (var (p, el) in existing)
+    {
+        if (used.Add(el))
+        {
+            newValue.Add(el);
+            keptCount++;
+        }
+    }
+    refArr.Value = newValue.ToArray();
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        export = setSteps[0].name,
+        prop = args[2],
+        count = newValue.Count,
+        added = addedCount,
+        kept = keptCount,
+    }));
     return 0;
 }
 
@@ -1267,6 +1404,41 @@ string ImportObjectPath(UAsset asset, int importRef)
         name = name[..^2];
     // Strip the lead package name (e.g. /Game) is already part of outer; return full.
     return prefix + name;
+}
+
+string PackagePath(string objPath)
+{
+    // Mod references use the package path (e.g. /Game/A/B), not the object path
+    // the import chain yields (e.g. /Game/A/B/B). Drop a trailing duplicate.
+    var parts = objPath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+    if (parts.Count >= 2 && parts[^1] == parts[^2])
+        parts.RemoveAt(parts.Count - 1);
+    return parts.Count > 0 ? "/" + string.Join('/', parts) : objPath;
+}
+
+string ImportPackagePath(UAsset asset, int importRef)
+{
+    // Canonical package path: the nearest Package import's name. This avoids the
+    // doubled object segment ImportObjectPath can produce (e.g. .../Repackager/Repackager).
+    int idx = -importRef - 1;
+    if (0 > idx || idx >= asset.Imports.Count)
+        return "";
+    var imp = asset.Imports[idx];
+    if (imp.ClassName?.ToString() == "Package")
+        return imp.ObjectName.ToString();
+    var outer = imp.OuterIndex;
+    int guard = 0;
+    while (outer != null && outer.Index < 0 && guard++ < 64)
+    {
+        int oi = -outer.Index - 1;
+        if (oi < 0 || oi >= asset.Imports.Count)
+            break;
+        var oimp = asset.Imports[oi];
+        if (oimp.ClassName?.ToString() == "Package")
+            return oimp.ObjectName.ToString();
+        outer = oimp.OuterIndex;
+    }
+    return PackagePath(ImportObjectPath(asset, importRef));
 }
 
 string? FindContentRoot(string assetPath)

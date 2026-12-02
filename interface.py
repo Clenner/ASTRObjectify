@@ -4,8 +4,8 @@ try:
     from pathlib import Path
 
     import core
-    from PySide6.QtCore import QSettings, Qt, QUrl
-    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtCore import QMimeData, QSettings, Qt, QUrl
+    from PySide6.QtGui import QDesktopServices, QDrag
     from PySide6.QtWidgets import (
         QApplication,
         QComboBox,
@@ -74,6 +74,51 @@ CREDITS = (
     ("Clenner0", ""),
     ("Lynk", ""),
 )
+
+
+class ReorderButton(QPushButton):
+    """A button that can be dragged onto a sibling marker to reorder it."""
+
+    def __init__(self, index: int, on_move, parent=None):
+        super().__init__(parent)
+        self._index = index
+        self._on_move = on_move
+        self._press_pos = None
+        self.setAcceptDrops(True)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is not None and (event.buttons() & Qt.LeftButton):
+            moved = (event.position().toPoint() - self._press_pos).manhattanLength()
+            if moved > 8:
+                drag = QDrag(self)
+                mime = QMimeData()
+                mime.setText(str(self._index))
+                drag.setMimeData(mime)
+                self._press_pos = None
+                drag.exec(Qt.MoveAction)
+                return
+        super().mouseMoveEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasText():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasText():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        try:
+            source = int(event.mimeData().text())
+        except (TypeError, ValueError):
+            return
+        self._on_move(source, self._index)
+        event.acceptProposedAction()
 
 
 class AOYWindow(QMainWindow):
@@ -1023,6 +1068,12 @@ class AOYWindow(QMainWindow):
             return
 
         printers = list(core.PRINTER_TARGETS)
+        try:
+            saved_order = json.loads(self.settings.value("printerOrder", "", type=str) or "null")
+        except (ValueError, TypeError):
+            saved_order = None
+        if isinstance(saved_order, list) and set(saved_order) == set(printers):
+            printers = saved_order
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             all_items = {name: core.effective_printer_recipes(name, self.active_mod)
@@ -1048,8 +1099,18 @@ class AOYWindow(QMainWindow):
             QMessageBox.critical(self, "Could Not Read Mod Metadata", str(exc))
             return
 
+        # Blueprints the stock game printer ships (drives the "added" flag).
+        try:
+            game_refs = {name: {entry.get("blueprint_path")
+                                for entry in core.read_printer_recipes(name)}
+                         for name in printers}
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
+            return
+
         def build_items(printer: str) -> list[dict]:
-            items = [dict(entry, mod=False) for entry in all_items[printer]]
+            items = [dict(entry, mod=entry.get("blueprint_path") not in game_refs[printer])
+                     for entry in all_items[printer]]
             present = {entry.get("blueprint_path") for entry in items}
             for ref in additions[printer]:
                 if ref in present:
@@ -1076,40 +1137,38 @@ class AOYWindow(QMainWindow):
         dialog.setMinimumSize(760, 540)
         layout = QVBoxLayout(dialog)
 
+        # Top row: one button per printer.
+        top_scroll = QScrollArea()
+        top_scroll.setWidgetResizable(True)
+        top_scroll.setFixedHeight(58)
+        top_scroll.setFrameShape(QFrame.NoFrame)
+        top_host = QWidget()
+        top_row = QHBoxLayout(top_host)
+        top_row.setContentsMargins(8, 8, 8, 8)
+        top_row.setSpacing(8)
+        top_scroll.setWidget(top_host)
+        layout.addWidget(top_scroll)
+
         body = QHBoxLayout()
         layout.addLayout(body, 1)
 
-        # Left: a vertical column of printer dots (game-style pagination).
+        # Left column: one square per recipe in the selected printer.
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(180)
+        left_scroll.setFixedWidth(56)
         left_scroll.setFrameShape(QFrame.NoFrame)
         left_host = QWidget()
         left_col = QVBoxLayout(left_host)
         left_col.setContentsMargins(8, 8, 8, 8)
-        left_col.setSpacing(12)
+        left_col.setSpacing(8)
         left_scroll.setWidget(left_host)
         body.addWidget(left_scroll)
 
-        # Main area: the selected recipe, with a row of recipe dots beneath it.
-        main = QVBoxLayout()
-        body.addLayout(main, 1)
-
+        # Main area: the selected recipe.
         detail_host = QWidget()
         detail_col = QVBoxLayout(detail_host)
         detail_col.setContentsMargins(12, 8, 12, 8)
-        main.addWidget(detail_host, 1)
-
-        bottom_scroll = QScrollArea()
-        bottom_scroll.setWidgetResizable(True)
-        bottom_scroll.setFixedHeight(54)
-        bottom_scroll.setFrameShape(QFrame.NoFrame)
-        bottom_host = QWidget()
-        bottom_row = QHBoxLayout(bottom_host)
-        bottom_row.setContentsMargins(8, 10, 8, 10)
-        bottom_row.setSpacing(10)
-        bottom_scroll.setWidget(bottom_host)
-        main.addWidget(bottom_scroll)
+        body.addWidget(detail_host, 1)
 
         state = {"printer": printers[0], "index": 0}
 
@@ -1126,13 +1185,20 @@ class AOYWindow(QMainWindow):
                     clear(sub)
                     sub.deleteLater()
 
-        def make_square(tooltip: str = "") -> QPushButton:
-            marker = QPushButton()
+        def make_square(index: int, on_move, tooltip: str = "") -> QPushButton:
+            marker = ReorderButton(index, on_move)
             marker.setCheckable(True)
             marker.setFixedSize(22, 22)
             marker.setObjectName("square")
             marker.setToolTip(tooltip)
             return marker
+
+        def make_printer_button(name: str, index: int, on_move) -> QPushButton:
+            button = ReorderButton(index, on_move)
+            button.setText(name)
+            button.setCheckable(True)
+            button.setObjectName("navbtn")
+            return button
 
         def select_printer(printer: str) -> None:
             state["printer"] = printer
@@ -1143,6 +1209,22 @@ class AOYWindow(QMainWindow):
             state["index"] = index
             refresh()
 
+        def move_recipe(source: int, target: int) -> None:
+            items = open_state[state["printer"]]
+            if 0 <= source < len(items) and 0 <= target < len(items) and source != target:
+                items.insert(target, items.pop(source))
+                state["index"] = target
+            refresh()
+
+        def move_printer(source: int, target: int) -> None:
+            if 0 <= source < len(printers) and 0 <= target < len(printers) and source != target:
+                printers.insert(target, printers.pop(source))
+                try:
+                    self.settings.setValue("printerOrder", json.dumps(printers))
+                except Exception:
+                    pass
+            refresh()
+
         def refresh() -> None:
             printer = state["printer"]
             items = open_state[printer]
@@ -1151,28 +1233,26 @@ class AOYWindow(QMainWindow):
             else:
                 state["index"] = 0
 
-            # Left column: a labelled button per printer.
-            clear(left_col)
-            for name in printers:
-                button = QPushButton(name)
-                button.setCheckable(True)
-                button.setObjectName("navbtn")
+            # Top row: a button per printer (drag to reorder).
+            clear(top_row)
+            for index, name in enumerate(printers):
+                button = make_printer_button(name, index, move_printer)
                 button.setChecked(name == printer)
                 button.clicked.connect(lambda _c=False, n=name: select_printer(n))
-                left_col.addWidget(button)
-            left_col.addStretch(1)
+                top_row.addWidget(button)
+            top_row.addStretch(1)
 
-            # Bottom row: a square per recipe in the selected printer.
-            clear(bottom_row)
+            # Left column: a square per recipe (drag to reorder).
+            clear(left_col)
             for index, item in enumerate(items):
                 tip = item.get("item_name") or "?"
                 if item.get("mod"):
                     tip += "\n(added by this mod)"
-                marker = make_square(tip)
+                marker = make_square(index, move_recipe, tip)
                 marker.setChecked(index == state["index"])
                 marker.clicked.connect(lambda _c=False, i=index: select_recipe(i))
-                bottom_row.addWidget(marker)
-            bottom_row.addStretch(1)
+                left_col.addWidget(marker, alignment=Qt.AlignHCenter)
+            left_col.addStretch(1)
 
             # Main area: the selected recipe.
             clear(detail_col)
@@ -1418,15 +1498,21 @@ class AOYWindow(QMainWindow):
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
                 for printer in printers:
-                    desired_refs = sorted(
-                        entry["blueprint_path"] for entry in open_state[printer]
-                        if entry.get("mod") and entry.get("blueprint_path"))
-                    if desired_refs == sorted(additions[printer]):
-                        continue
-                    try:
-                        core.set_printer_additions(self.active_mod, printer, desired_refs)
-                    except (ValueError, OSError) as exc:
-                        errors.append(f"{printer}: {exc}")
+                    desired_refs = [entry["blueprint_path"] for entry in open_state[printer]
+                                    if entry.get("blueprint_path")]
+                    vanilla_refs = [entry.get("blueprint_path") for entry in all_items[printer]
+                                    if entry.get("blueprint_path")]
+                    if desired_refs and desired_refs != vanilla_refs:
+                        try:
+                            core.set_printer_blueprints(self.active_mod, printer, desired_refs)
+                        except (ValueError, OSError) as exc:
+                            errors.append(f"{printer}: {exc}")
+                    # The printer asset now carries membership; drop stale integrator adds.
+                    if additions.get(printer):
+                        try:
+                            core.set_printer_additions(self.active_mod, printer, [])
+                        except (ValueError, OSError):
+                            pass
             finally:
                 QApplication.restoreOverrideCursor()
 
