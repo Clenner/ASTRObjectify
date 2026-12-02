@@ -24,6 +24,7 @@
 //   printer <f> <ExportName.PropPath> [content_root]         resolve a printer's craftables + recipes
 //   printer-set <f> <ExportName.PropPath> <refs.json>        set a printer's blueprint list/order
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
+//   catalog <files.json>                                     read ItemCatalogData rows for many item assets
 //   bytecode <file.uasset> [name-filter]                     dump parsed blueprint bytecode as JSON
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
@@ -77,6 +78,100 @@ if (command == "scan-bools")
             boolHits.Add(new { file, props = found.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToArray() });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = path, hits = boolHits }));
+    return 0;
+}
+
+if (command == "catalog")
+{
+    if (!File.Exists(path))
+    {
+        Console.Error.WriteLine($"Catalog list not found: {path}");
+        return 1;
+    }
+    var catalogFiles = new List<string>();
+    try
+    {
+        using var cdoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        if (cdoc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in cdoc.RootElement.EnumerateArray())
+                if (e.GetString() is string s) catalogFiles.Add(s);
+        }
+        else if (cdoc.RootElement.TryGetProperty("files", out var farr)
+                 && farr.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in farr.EnumerateArray())
+                if (e.GetString() is string s) catalogFiles.Add(s);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad catalog list JSON: {ex.Message}");
+        return 2;
+    }
+
+    var catalogEntries = new List<object>();
+    foreach (var file in catalogFiles)
+    {
+        UAsset itemAsset;
+        try { itemAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+
+        string? contentRoot = FindContentRoot(file);
+        string package = "";
+        if (contentRoot != null)
+        {
+            string rel = Path.GetRelativePath(contentRoot, file)
+                .Replace('\\', '/');
+            if (rel.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
+                rel = rel[..^7];
+            package = "/Game/" + rel;
+        }
+
+        foreach (var exp in itemAsset.Exports)
+        {
+            if (exp is not NormalExport ne || ne.Data == null) continue;
+            string exportName = exp.ObjectName.ToString();
+            if (!exportName.StartsWith("ItemCatalogData", StringComparison.Ordinal)) continue;
+
+            var props = ne.Data.ToDictionary(p => p.Name.ToString(), p => p);
+            string category = "";
+            if (props.TryGetValue("Category", out var cp) && cp is ObjectPropertyData co)
+                category = ImportPackagePath(itemAsset, co.Value.Index);
+            string baseItem = "";
+            if (props.TryGetValue("BaseItemType", out var bp) && bp is ObjectPropertyData bo)
+                baseItem = ImportPackagePath(itemAsset, bo.Value.Index);
+            bool isBase = props.TryGetValue("bIsBaseItem", out var ip)
+                          && ip is BoolPropertyData ib && ib.Value;
+            int categorySeq = props.TryGetValue("CategorySequenceNumber", out var csp)
+                              && csp is IntPropertyData csi ? csi.Value : 0;
+            int variationSeq = props.TryGetValue("VariationSequenceNumber", out var vsp)
+                               && vsp is IntPropertyData vsi ? vsi.Value : 0;
+            string variantType = props.TryGetValue("VariantType", out var vp)
+                                 && vp is EnumPropertyData ve ? ve.Value.ToString() : "";
+
+            catalogEntries.Add(new
+            {
+                file,
+                package,
+                item_path = package.Length > 0
+                    ? package + "/" + Path.GetFileNameWithoutExtension(file)
+                    : "",
+                catalog_export = exportName,
+                category,
+                category_name = category.Length > 0
+                    ? category[(category.LastIndexOf('/') + 1)..]
+                    : "",
+                is_base = isBase,
+                base_item = baseItem,
+                category_sequence = categorySeq,
+                variant_type = variantType,
+                variation_sequence = variationSeq,
+            });
+            break;
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { entries = catalogEntries }));
     return 0;
 }
 
@@ -1446,6 +1541,8 @@ string FlatProp(PropertyData prop) => prop switch
     IntPropertyData i => i.Value.ToString(),
     NamePropertyData n => n.Value.ToString(),
     ObjectPropertyData o => o.Value.ToString(),
+    BoolPropertyData b => b.Value.ToString(),
+    EnumPropertyData e => e.Value.ToString(),
     _ => prop.GetType().Name,
 };
 

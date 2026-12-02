@@ -1475,6 +1475,184 @@ def effective_printer_recipes(printer: str, workspace_path: str | Path | None = 
     return items
 
 
+def _printer_catalog_cache_file(root: str | Path | None = None) -> Path:
+    return get_extracted_game_path(root).parent / "printer_catalog_cache.json"
+
+
+def _catalog_file_for_package(package: str, extracted: Path) -> Path | None:
+    if not package.startswith("/Game/"):
+        return None
+    path = (extracted / "Astro" / "Content"
+            / (package[len("/Game/"):] + ".uasset")).resolve()
+    return path if path.is_file() else None
+
+
+def _catalog_file_for_item(item_path: str, extracted: Path) -> Path | None:
+    if not item_path.startswith("/Game/"):
+        return None
+    return _catalog_file_for_package(item_path.rsplit("/", 1)[0], extracted)
+
+
+def _load_printer_catalog_cache(path: Path) -> dict[str, dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    files = data.get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def _save_printer_catalog_cache(path: Path, files: dict[str, dict]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps({"version": 1, "files": files}, indent=1),
+                        encoding="utf-8")
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def _catalog_scan(files: Sequence[Path], cache: dict[str, dict]) -> None:
+    """Refresh catalog metadata for *files* whose cache entry is stale."""
+    wanted: dict[str, Path] = {}
+    for path in files:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            wanted[str(resolved)] = resolved
+
+    stale: list[Path] = []
+    for name, path in wanted.items():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        cached = cache.get(name)
+        if isinstance(cached, dict) \
+                and cached.get("mtime") == stat.st_mtime \
+                and cached.get("size") == stat.st_size:
+            continue
+        stale.append(path)
+    if not stale:
+        return
+
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump({"files": [str(path) for path in stale]}, fh)
+        list_file = Path(fh.name)
+    try:
+        data = _aoytrade_json("catalog", list_file)
+    finally:
+        list_file.unlink(missing_ok=True)
+
+    found = {str(entry.get("file")): entry
+             for entry in data.get("entries", [])
+             if isinstance(entry, dict) and entry.get("file")}
+    for path in stale:
+        name = str(path)
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        cache[name] = {
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "entry": found.get(name),
+        }
+
+
+def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, dict]:
+    """Map printer items to the catalog row/column the game groups them in.
+
+    The printer groups items exactly like the research catalog: each base item
+    starts a row, and its variants are the columns. Returns metadata keyed by
+    ``item_path`` with ``row_key``, ``row_label``, ``category`` and ``sequence``.
+    Items without catalog data land in the trailing "Other" row.
+    """
+    if isinstance(entries, dict):
+        flat = [item for items in entries.values() for item in items]
+    else:
+        flat = list(entries)
+    extracted = get_extracted_game_path(root)
+    cache_file = _printer_catalog_cache_file(root)
+    cache = _load_printer_catalog_cache(cache_file)
+
+    item_files: dict[str, Path] = {}
+    for item in flat:
+        item_path = str(item.get("item_path") or "")
+        if not item_path or item_path in item_files:
+            continue
+        path = _catalog_file_for_item(item_path, extracted)
+        if path is not None:
+            item_files[item_path] = path
+    _catalog_scan(list(item_files.values()), cache)
+
+    # Variants point at a base item; that base may not be printable by this
+    # printer, so pull its catalog data in too.
+    for _ in range(4):
+        missing: list[Path] = []
+        for cached in list(cache.values()):
+            entry = cached.get("entry")
+            if not isinstance(entry, dict):
+                continue
+            base = entry.get("base_item") or ""
+            if not base:
+                continue
+            path = _catalog_file_for_package(base, extracted)
+            if path is not None and str(path) not in cache:
+                missing.append(path)
+        if not missing:
+            break
+        _catalog_scan(missing, cache)
+
+    by_package: dict[str, dict] = {}
+    for cached in cache.values():
+        entry = cached.get("entry")
+        if isinstance(entry, dict) and entry.get("package"):
+            by_package[entry["package"]] = entry
+
+    def resolve(package: str, depth: int = 0,
+                seen: set[str] | None = None) -> dict | None:
+        if depth > 8:
+            return None
+        entry = by_package.get(package)
+        if entry is None:
+            return None
+        seen = seen if seen is not None else set()
+        if package in seen:
+            return None
+        seen.add(package)
+        base = entry.get("base_item") or ""
+        if base:
+            row = resolve(base, depth + 1, seen)
+            if row is not None:
+                return row
+        category = entry.get("category") or ""
+        if not category:
+            return None
+        sequence = int(entry.get("category_sequence") or 0)
+        return {
+            "row_key": f"{category}#{sequence}",
+            "row_label": package.rsplit("/", 1)[-1],
+            "category": category,
+            "sequence": sequence,
+        }
+
+    result: dict[str, dict] = {}
+    for item_path in item_files:
+        info = resolve(item_path.rsplit("/", 1)[0])
+        if info is None:
+            info = {"row_key": None, "row_label": "Other",
+                    "category": "", "sequence": 10 ** 9}
+        result[item_path] = info
+    _save_printer_catalog_cache(cache_file, cache)
+    return result
+
+
 def set_printer_blueprints(workspace_path: str | Path, printer: str, ordered_refs,
                            root: str | Path | None = None) -> Path:
     """Override a printer asset with an exact, ordered blueprint list.

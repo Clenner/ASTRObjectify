@@ -39,6 +39,10 @@ except:
 
 ACTIONS = ("Create New Mod", "Edit Existing Mod", "Import Mod", "About", "Exit")
 
+# The in-game printer shows a vertical carousel of rows and a horizontal
+# carousel of columns; the editor mirrors that with a pair of dot bars.
+MARKER_COLUMNS = 10
+
 ABOUT_BODY = """
 <h2>ASTRObjectify</h2>
 <p>A user-friendly editor for <b>Astroneer</b> mods. Open a mod, change items,
@@ -78,11 +82,12 @@ CREDITS = (
 class ReorderButton(QPushButton):
     """A button that can be dragged onto a sibling marker to reorder it."""
 
-    def __init__(self, index: int, on_move, parent=None):
+    def __init__(self, index: int, on_move, parent=None, draggable: bool = True):
         super().__init__(parent)
         self._index = index
         self._on_move = on_move
         self._press_pos = None
+        self._draggable = draggable
         self.setAcceptDrops(True)
 
     def mousePressEvent(self, event):
@@ -91,7 +96,8 @@ class ReorderButton(QPushButton):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._press_pos is not None and (event.buttons() & Qt.LeftButton):
+        if self._draggable and self._press_pos is not None \
+                and (event.buttons() & Qt.LeftButton):
             moved = (event.position().toPoint() - self._press_pos).manhattanLength()
             if moved > 8:
                 drag = QDrag(self)
@@ -184,6 +190,9 @@ class AOYWindow(QMainWindow):
             QPushButton#square { border-radius: 6px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
             QPushButton#square:hover { background-color: #1b2e52; }
             QPushButton#square:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
+            QPushButton#pip { border-radius: 9px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
+            QPushButton#pip:hover { background-color: #1b2e52; }
+            QPushButton#pip:checked { background-color: #eef1f7; border: 1px solid #eef1f7; }
             QLabel#detailHint { color: #8e9bb3; }
             QLabel#detailTitle { font-size: 22px; font-weight: 600; }
             QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
@@ -714,23 +723,50 @@ class AOYWindow(QMainWindow):
         top_scroll.setWidget(top_host)
         layout.addWidget(top_scroll)
 
-        # Main area: the selected trade row.
+        # Game-style carousels: a vertical row picker on the left and a
+        # horizontal item picker below, framing the selected trade row.
+        screen = QWidget()
+        screen_row = QHBoxLayout(screen)
+        screen_row.setContentsMargins(0, 0, 0, 0)
+        screen_row.setSpacing(6)
+
+        row_scroll = QScrollArea()
+        row_scroll.setObjectName("rowbar")
+        row_scroll.setWidgetResizable(True)
+        row_scroll.setFrameShape(QFrame.NoFrame)
+        row_scroll.setFixedWidth(28)
+        row_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        row_host = QWidget()
+        row_bar = QVBoxLayout(row_host)
+        row_bar.setContentsMargins(2, 2, 2, 2)
+        row_bar.setSpacing(4)
+        row_scroll.setWidget(row_host)
+        screen_row.addWidget(row_scroll)
+
+        right = QWidget()
+        right_col = QVBoxLayout(right)
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(4)
         detail_host = QWidget()
         detail_col = QVBoxLayout(detail_host)
         detail_col.setContentsMargins(12, 8, 12, 8)
-        layout.addWidget(detail_host, 1)
+        right_col.addWidget(detail_host, 1)
 
-        # Bottom row: one square per trade row in the selected section.
-        bottom_scroll = QScrollArea()
-        bottom_scroll.setWidgetResizable(True)
-        bottom_scroll.setFixedHeight(64)
-        bottom_scroll.setFrameShape(QFrame.NoFrame)
-        bottom_host = QWidget()
-        bottom_row = QHBoxLayout(bottom_host)
-        bottom_row.setContentsMargins(8, 8, 8, 8)
-        bottom_row.setSpacing(8)
-        bottom_scroll.setWidget(bottom_host)
-        layout.addWidget(bottom_scroll)
+        col_scroll = QScrollArea()
+        col_scroll.setObjectName("colbar")
+        col_scroll.setWidgetResizable(True)
+        col_scroll.setFrameShape(QFrame.NoFrame)
+        col_scroll.setFixedHeight(30)
+        col_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        col_host = QWidget()
+        col_bar = QHBoxLayout(col_host)
+        col_bar.setContentsMargins(2, 2, 2, 2)
+        col_bar.setSpacing(6)
+        col_scroll.setWidget(col_host)
+        right_col.addWidget(col_scroll)
+
+        screen_row.addWidget(right, 1)
+        layout.addWidget(screen, 1)
 
         def clear(layout_) -> None:
             while layout_.count():
@@ -758,6 +794,35 @@ class AOYWindow(QMainWindow):
 
         def select_row(index: int) -> None:
             state["index"] = index
+            refresh()
+
+        def grouped_rows() -> list[dict]:
+            rows = current_section()["rows"]
+            groups = []
+            for start in range(0, len(rows), MARKER_COLUMNS):
+                chunk = rows[start:start + MARKER_COLUMNS]
+                groups.append({
+                    "key": start // MARKER_COLUMNS,
+                    "label": f"Rows {start + 1}\u2013{start + len(chunk)}",
+                    "entries": [(start + i, row) for i, row in enumerate(chunk)],
+                })
+            return groups
+
+        def selected_position(groups: list[dict]) -> tuple[int, int]:
+            for gp, group in enumerate(groups):
+                for cp, (flat, _row) in enumerate(group["entries"]):
+                    if flat == state["index"]:
+                        return gp, cp
+            return (0, 0) if groups else (-1, -1)
+
+        def select_page(page: int) -> None:
+            groups = grouped_rows()
+            if not groups:
+                return
+            page = min(max(page, 0), len(groups) - 1)
+            _gp, col = selected_position(groups)
+            entries = groups[page]["entries"]
+            state["index"] = entries[min(col, len(entries) - 1)][0]
             refresh()
 
         def move_section(source: int, target: int) -> None:
@@ -795,23 +860,45 @@ class AOYWindow(QMainWindow):
                 top_row.addWidget(button)
             top_row.addStretch(1)
 
-            # Bottom row: one square per trade row (drag to reorder).
-            clear(bottom_row)
-            bottom_row.addStretch(1)
-            for index, row in enumerate(rows):
-                marker = ReorderButton(index, move_row)
+            # Vertical carousel: one dot per page of trade rows.
+            groups = grouped_rows()
+            gp, col = selected_position(groups)
+            clear(row_bar)
+            row_bar.addStretch(1)
+            for page, group in enumerate(groups):
+                entries = group["entries"]
+                target = entries[min(col, len(entries) - 1)][0] if entries else 0
+                marker = ReorderButton(target, move_row, draggable=False)
                 marker.setCheckable(True)
-                marker.setFixedSize(22, 22)
-                marker.setObjectName("square")
-                marker.setToolTip(row.get("leaf") or row["display"])
-                marker.setChecked(index == state["index"])
-                marker.clicked.connect(lambda _c=False, i=index: select_row(i))
-                bottom_row.addWidget(marker)
-            bottom_row.addStretch(1)
+                marker.setFixedSize(18, 18)
+                marker.setObjectName("pip")
+                marker.setChecked(page == gp)
+                marker.setToolTip(group["label"])
+                marker.clicked.connect(lambda _c=False, p=page: select_page(p))
+                row_bar.addWidget(marker, 0, Qt.AlignHCenter)
+                row_bar.addStretch(1)
+
+            # Horizontal carousel: one dot per trade row in the selected page.
+            clear(col_bar)
+            col_bar.addStretch(1)
+            if groups:
+                for flat, row in groups[gp]["entries"]:
+                    marker = ReorderButton(flat, move_row)
+                    marker.setCheckable(True)
+                    marker.setFixedSize(18, 18)
+                    marker.setObjectName("pip")
+                    marker.setToolTip(row.get("leaf") or row["display"])
+                    marker.setChecked(flat == state["index"])
+                    marker.clicked.connect(lambda _c=False, i=flat: select_row(i))
+                    col_bar.addWidget(marker)
+            col_bar.addStretch(1)
 
             # Main area: the selected trade row.
             clear(detail_col)
-            header = QLabel(f"{section['label']} \u2014 {len(rows)} trade value(s)")
+            header_text = f"{section['label']} \u2014 {len(rows)} trade value(s)"
+            if groups:
+                header_text += f" \u00b7 {groups[gp]['label']}"
+            header = QLabel(header_text)
             header.setObjectName("detailHint")
             detail_col.addWidget(header)
             if rows:
@@ -1205,6 +1292,28 @@ class AOYWindow(QMainWindow):
         open_state = {name: build_items(name) for name in printers}
         recipe_edits: dict[tuple[str, str], list] = {}
 
+        # Attach the catalog row/column the game uses to group each item.
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            catalog_rows = core.printer_catalog_rows(open_state)
+        except (ValueError, OSError):
+            catalog_rows = {}
+        finally:
+            QApplication.restoreOverrideCursor()
+        for name in printers:
+            for entry in open_state[name]:
+                info = catalog_rows.get(entry.get("item_path") or "")
+                if info:
+                    entry["catalog_row"] = info.get("row_key")
+                    entry["catalog_label"] = info.get("row_label") or "Other"
+                    entry["catalog_category"] = info.get("category") or ""
+                    entry["catalog_sequence"] = int(info.get("sequence") or 0)
+                else:
+                    entry["catalog_row"] = None
+                    entry["catalog_label"] = "Other"
+                    entry["catalog_category"] = ""
+                    entry["catalog_sequence"] = 10 ** 9
+
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Printer Recipes")
@@ -1223,23 +1332,50 @@ class AOYWindow(QMainWindow):
         top_scroll.setWidget(top_host)
         layout.addWidget(top_scroll)
 
-        # Main area: the selected recipe.
+        # Game-style carousels: a vertical category picker on the left and a
+        # horizontal item picker below, framing the selected recipe.
+        screen = QWidget()
+        screen_row = QHBoxLayout(screen)
+        screen_row.setContentsMargins(0, 0, 0, 0)
+        screen_row.setSpacing(6)
+
+        row_scroll = QScrollArea()
+        row_scroll.setObjectName("rowbar")
+        row_scroll.setWidgetResizable(True)
+        row_scroll.setFrameShape(QFrame.NoFrame)
+        row_scroll.setFixedWidth(28)
+        row_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        row_host = QWidget()
+        row_bar = QVBoxLayout(row_host)
+        row_bar.setContentsMargins(2, 2, 2, 2)
+        row_bar.setSpacing(4)
+        row_scroll.setWidget(row_host)
+        screen_row.addWidget(row_scroll)
+
+        right = QWidget()
+        right_col = QVBoxLayout(right)
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(4)
         detail_host = QWidget()
         detail_col = QVBoxLayout(detail_host)
         detail_col.setContentsMargins(12, 8, 12, 8)
-        layout.addWidget(detail_host, 1)
+        right_col.addWidget(detail_host, 1)
 
-        # Bottom row: one square per recipe in the selected printer.
-        bottom_scroll = QScrollArea()
-        bottom_scroll.setWidgetResizable(True)
-        bottom_scroll.setFixedHeight(64)
-        bottom_scroll.setFrameShape(QFrame.NoFrame)
-        bottom_host = QWidget()
-        bottom_row = QHBoxLayout(bottom_host)
-        bottom_row.setContentsMargins(8, 8, 8, 8)
-        bottom_row.setSpacing(8)
-        bottom_scroll.setWidget(bottom_host)
-        layout.addWidget(bottom_scroll)
+        col_scroll = QScrollArea()
+        col_scroll.setObjectName("colbar")
+        col_scroll.setWidgetResizable(True)
+        col_scroll.setFrameShape(QFrame.NoFrame)
+        col_scroll.setFixedHeight(30)
+        col_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        col_host = QWidget()
+        col_bar = QHBoxLayout(col_host)
+        col_bar.setContentsMargins(2, 2, 2, 2)
+        col_bar.setSpacing(6)
+        col_scroll.setWidget(col_host)
+        right_col.addWidget(col_scroll)
+
+        screen_row.addWidget(right, 1)
+        layout.addWidget(screen, 1)
 
         state = {"printer": printers[0], "index": 0}
 
@@ -1256,13 +1392,41 @@ class AOYWindow(QMainWindow):
                     clear(sub)
                     sub.deleteLater()
 
-        def make_square(index: int, on_move, tooltip: str = "") -> QPushButton:
-            marker = ReorderButton(index, on_move)
-            marker.setCheckable(True)
-            marker.setFixedSize(22, 22)
-            marker.setObjectName("square")
-            marker.setToolTip(tooltip)
-            return marker
+        def grouped_recipes(printer: str) -> list[dict]:
+            items = open_state[printer]
+            groups: dict[str, dict] = {}
+            for index, item in enumerate(items):
+                key = item.get("catalog_row") or "other"
+                group = groups.get(key)
+                if group is None:
+                    group = {
+                        "key": key,
+                        "label": item.get("catalog_label") or "Other",
+                        "first": index,
+                        "entries": [],
+                    }
+                    groups[key] = group
+                group["entries"].append((index, item))
+            # Rows follow the order the game builds them from the blueprint
+            # list, i.e. the first time each catalog base item appears.
+            return sorted(groups.values(), key=lambda g: g["first"])
+
+        def selected_position(groups: list[dict]) -> tuple[int, int]:
+            for gp, group in enumerate(groups):
+                for cp, (flat, _item) in enumerate(group["entries"]):
+                    if flat == state["index"]:
+                        return gp, cp
+            return (0, 0) if groups else (-1, -1)
+
+        def select_recipe_row(row: int) -> None:
+            groups = grouped_recipes(state["printer"])
+            if not groups:
+                return
+            row = min(max(row, 0), len(groups) - 1)
+            _gp, col = selected_position(groups)
+            entries = groups[row]["entries"]
+            state["index"] = entries[min(col, len(entries) - 1)][0]
+            refresh()
 
         def make_printer_button(name: str, index: int, on_move) -> QPushButton:
             button = ReorderButton(index, on_move)
@@ -1282,9 +1446,14 @@ class AOYWindow(QMainWindow):
 
         def move_recipe(source: int, target: int) -> None:
             items = open_state[state["printer"]]
-            if 0 <= source < len(items) and 0 <= target < len(items) and source != target:
-                items.insert(target, items.pop(source))
-                state["index"] = target
+            if not (0 <= source < len(items) and 0 <= target < len(items)) \
+                    or source == target:
+                return
+            # Rows are fixed by the catalog; only reorder within a row.
+            if items[source].get("catalog_row") != items[target].get("catalog_row"):
+                return
+            items.insert(target, items.pop(source))
+            state["index"] = target
             refresh()
 
         def move_printer(source: int, target: int) -> None:
@@ -1313,28 +1482,59 @@ class AOYWindow(QMainWindow):
                 top_row.addWidget(button)
             top_row.addStretch(1)
 
-            # Bottom row: a square per recipe (drag to reorder).
-            clear(bottom_row)
-            bottom_row.addStretch(1)
-            for index, item in enumerate(items):
-                tip = item.get("item_name") or "?"
-                if item.get("mod"):
-                    tip += "\n(added by this mod)"
-                marker = make_square(index, move_recipe, tip)
-                marker.setChecked(index == state["index"])
-                marker.clicked.connect(lambda _c=False, i=index: select_recipe(i))
-                bottom_row.addWidget(marker)
-            bottom_row.addStretch(1)
+            # Vertical carousel: one dot per catalog row (category).
+            groups = grouped_recipes(printer)
+            gp, col = selected_position(groups)
+            clear(row_bar)
+            row_bar.addStretch(1)
+            for row, group in enumerate(groups):
+                marker = QPushButton()
+                marker.setCheckable(True)
+                marker.setFixedSize(18, 18)
+                marker.setObjectName("pip")
+                marker.setChecked(row == gp)
+                marker.setToolTip(
+                    f"{group['label']} \u2014 {len(group['entries'])} item(s)")
+                marker.clicked.connect(lambda _c=False, r=row: select_recipe_row(r))
+                row_bar.addWidget(marker, 0, Qt.AlignHCenter)
+                row_bar.addStretch(1)
+
+            # Horizontal carousel: one dot per recipe in the selected row.
+            clear(col_bar)
+            col_bar.addStretch(1)
+            if groups:
+                for flat, item in groups[gp]["entries"]:
+                    tip = item.get("item_name") or "?"
+                    if item.get("mod"):
+                        tip += "\n(added by this mod)"
+                    marker = ReorderButton(flat, move_recipe)
+                    marker.setCheckable(True)
+                    marker.setFixedSize(18, 18)
+                    marker.setObjectName("pip")
+                    marker.setToolTip(tip)
+                    marker.setChecked(flat == state["index"])
+                    marker.clicked.connect(lambda _c=False, i=flat: select_recipe(i))
+                    col_bar.addWidget(marker)
+            col_bar.addStretch(1)
 
             # Main area: the selected recipe.
             clear(detail_col)
             added = sum(1 for entry in items if entry.get("mod"))
             header = f"{printer} \u2014 {len(items)} recipe(s)"
+            if groups:
+                header += f" \u00b7 {groups[gp]['label']} ({gp + 1}/{len(groups)})"
             if added:
                 header += f" \u00b7 {added} added by this mod"
             header_label = QLabel(header)
             header_label.setObjectName("detailHint")
             detail_col.addWidget(header_label)
+            if groups and len(groups[gp]["entries"]) > 1:
+                row_hint = QLabel(
+                    "Rows follow the research catalog. "
+                    "Drag the bottom dots to reorder within a row.")
+                row_hint.setObjectName("detailHint")
+                row_hint.setWordWrap(True)
+                detail_col.addWidget(row_hint)
             if items:
                 item = items[state["index"]]
                 name_label = QLabel(item.get("item_name") or "?")
