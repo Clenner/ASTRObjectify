@@ -137,9 +137,11 @@ class AOYWindow(QMainWindow):
             QPushButton#recent { padding: 6px 12px; font-size: 13px; }
             QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
             QPushButton#rowbtn:disabled { color: #6b7280; border-color: #2a3040; }
-            QPushButton#dot { border-radius: 8px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
-            QPushButton#dot:hover { background-color: #1b2e52; }
-            QPushButton#dot:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
+            QPushButton#navbtn { padding: 8px 12px; font-size: 14px; border-radius: 8px; text-align: left; }
+            QPushButton#navbtn:checked { background-color: #1b2e52; border: 2px solid #4d6fb5; }
+            QPushButton#square { border-radius: 6px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
+            QPushButton#square:hover { background-color: #1b2e52; }
+            QPushButton#square:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
             QLabel#detailHint { color: #8e9bb3; }
             QLabel#detailTitle { font-size: 22px; font-weight: 600; }
             QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
@@ -1080,7 +1082,7 @@ class AOYWindow(QMainWindow):
         # Left: a vertical column of printer dots (game-style pagination).
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(60)
+        left_scroll.setFixedWidth(180)
         left_scroll.setFrameShape(QFrame.NoFrame)
         left_host = QWidget()
         left_col = QVBoxLayout(left_host)
@@ -1124,13 +1126,13 @@ class AOYWindow(QMainWindow):
                     clear(sub)
                     sub.deleteLater()
 
-        def make_dot(tooltip: str = "") -> QPushButton:
-            dot = QPushButton()
-            dot.setCheckable(True)
-            dot.setFixedSize(16, 16)
-            dot.setObjectName("dot")
-            dot.setToolTip(tooltip)
-            return dot
+        def make_square(tooltip: str = "") -> QPushButton:
+            marker = QPushButton()
+            marker.setCheckable(True)
+            marker.setFixedSize(22, 22)
+            marker.setObjectName("square")
+            marker.setToolTip(tooltip)
+            return marker
 
         def select_printer(printer: str) -> None:
             state["printer"] = printer
@@ -1149,25 +1151,27 @@ class AOYWindow(QMainWindow):
             else:
                 state["index"] = 0
 
-            # Left dots: one per printer.
+            # Left column: a labelled button per printer.
             clear(left_col)
             for name in printers:
-                dot = make_dot(name)
-                dot.setChecked(name == printer)
-                dot.clicked.connect(lambda _c=False, n=name: select_printer(n))
-                left_col.addWidget(dot, alignment=Qt.AlignHCenter)
+                button = QPushButton(name)
+                button.setCheckable(True)
+                button.setObjectName("navbtn")
+                button.setChecked(name == printer)
+                button.clicked.connect(lambda _c=False, n=name: select_printer(n))
+                left_col.addWidget(button)
             left_col.addStretch(1)
 
-            # Bottom dots: one per recipe in the selected printer.
+            # Bottom row: a square per recipe in the selected printer.
             clear(bottom_row)
             for index, item in enumerate(items):
                 tip = item.get("item_name") or "?"
                 if item.get("mod"):
                     tip += "\n(added by this mod)"
-                dot = make_dot(tip)
-                dot.setChecked(index == state["index"])
-                dot.clicked.connect(lambda _c=False, i=index: select_recipe(i))
-                bottom_row.addWidget(dot)
+                marker = make_square(tip)
+                marker.setChecked(index == state["index"])
+                marker.clicked.connect(lambda _c=False, i=index: select_recipe(i))
+                bottom_row.addWidget(marker)
             bottom_row.addStretch(1)
 
             # Main area: the selected recipe.
