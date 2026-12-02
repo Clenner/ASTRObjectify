@@ -666,17 +666,6 @@ class AOYWindow(QMainWindow):
     def edit_trade_values(self, table_path: str | Path,
                           stage_into_mod: str | Path | None = None) -> None:
         table = Path(table_path)
-        dialog = QDialog(self)
-        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Trade Platform Recipe")
-        dialog.setMinimumSize(560, 480)
-        layout = QVBoxLayout(dialog)
-        body = QHBoxLayout()
-        layout.addLayout(body, 1)
-        tab_buttons = QVBoxLayout()
-        body.addLayout(tab_buttons)
-        pages = QStackedWidget()
-        body.addWidget(pages, 1)
         try:
             sections = core.read_trade_sections(table)
         except (ValueError, OSError) as exc:
@@ -694,7 +683,8 @@ class AOYWindow(QMainWindow):
                 for ratio_out in range(1, 10):
                     err = abs(ratio_in / ratio_out - value)
                     if err < best_err - 1e-9 or (
-                            abs(err - best_err) <= 1e-9 and ratio_in + ratio_out < best[0] + best[1]):
+                            abs(err - best_err) <= 1e-9
+                            and ratio_in + ratio_out < best[0] + best[1]):
                         best = (ratio_in, ratio_out)
                         best_err = err
             return best
@@ -702,123 +692,248 @@ class AOYWindow(QMainWindow):
         def frac_text(ratio_in: int, ratio_out: int) -> str:
             return f"{ratio_in / ratio_out:.4f}".rstrip("0").rstrip(".")
 
-        tab_state: list[dict] = []
+        def read_setting(key, default):
+            try:
+                raw = self.settings.value(key, "", type=str)
+            except Exception:
+                raw = self.settings.value(key, "")
+            if not raw:
+                return default
+            try:
+                return json.loads(raw)
+            except (ValueError, TypeError):
+                return default
 
-        def build_tab(rows: list, pos: int) -> QWidget:
-            page = QWidget()
-            page_layout = QVBoxLayout(page)
-            page_layout.addWidget(QLabel(f"{len(rows)} trade values:"))
-            grid = QTableWidget(len(rows), 4)
-            grid.setHorizontalHeaderLabels(["Item", "Input", "Gets", "Value"])
-            grid.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-            for column, width in ((1, 90), (2, 90), (3, 110)):
-                grid.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
-                grid.setColumnWidth(column, width)
-            grid.verticalHeader().setVisible(False)
-            grid.setEditTriggers(QTableWidget.NoEditTriggers)
-            state: dict = {"rows": rows, "s_spins": [], "t_spins": [],
-                           "val_labels": [], "original": [], "dirty": []}
+        def save_setting(key, value):
+            try:
+                self.settings.setValue(key, json.dumps(value))
+            except Exception:
+                pass
 
-            def mark_dirty(index: int, st: dict = state) -> None:
-                st["dirty"][index] = (st["s_spins"][index].value(),
-                                      st["t_spins"][index].value()) != st["original"][index]
-                st["val_labels"][index].setText(
-                    frac_text(st["s_spins"][index].value(), st["t_spins"][index].value()))
+        mod_tag = self.active_mod.name if self.active_mod is not None else "game"
+        section_order_key = "tradeSectionOrder"
 
+        def row_order_key(label):
+            return f"tradeRowOrder/{mod_tag}/{label}"
+
+        def apply_saved_orders(secs):
+            order = read_setting(section_order_key, [])
+            if isinstance(order, list) and order:
+                by_label = {s["label"]: s for s in secs}
+                ordered = [by_label[l] for l in order if l in by_label]
+                seen = {s["label"] for s in ordered}
+                ordered += [s for s in secs if s["label"] not in seen]
+                secs = ordered
+            for sec in secs:
+                saved = read_setting(row_order_key(sec["label"]), [])
+                if isinstance(saved, list) and saved:
+                    by_leaf = {(r.get("leaf") or r["display"]): r for r in sec["rows"]}
+                    rows = [by_leaf[l] for l in saved if l in by_leaf]
+                    seen = {(r.get("leaf") or r["display"]) for r in rows}
+                    rows += [r for r in sec["rows"]
+                             if (r.get("leaf") or r["display"]) not in seen]
+                    sec["rows"] = rows
+            return secs
+
+        live_sections = apply_saved_orders(list(sections))
+        labels = [s["label"] for s in live_sections]
+        default_label = "Fault Finder" if "Fault Finder" in labels else labels[-1]
+
+        state = {"label": default_label, "index": 0}
+        edits: dict[str, float] = {}
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Trade Platform Recipe")
+        dialog.setMinimumSize(760, 540)
+        layout = QVBoxLayout(dialog)
+
+        # Top row: one button per section.
+        top_scroll = QScrollArea()
+        top_scroll.setWidgetResizable(True)
+        top_scroll.setFixedHeight(58)
+        top_scroll.setFrameShape(QFrame.NoFrame)
+        top_host = QWidget()
+        top_row = QHBoxLayout(top_host)
+        top_row.setContentsMargins(8, 8, 8, 8)
+        top_row.setSpacing(8)
+        top_scroll.setWidget(top_host)
+        layout.addWidget(top_scroll)
+
+        body = QHBoxLayout()
+        layout.addLayout(body, 1)
+
+        # Left column: one square per trade row in the selected section.
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFixedWidth(56)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_host = QWidget()
+        left_col = QVBoxLayout(left_host)
+        left_col.setContentsMargins(8, 8, 8, 8)
+        left_col.setSpacing(8)
+        left_scroll.setWidget(left_host)
+        body.addWidget(left_scroll)
+
+        # Main area: the selected trade row.
+        detail_host = QWidget()
+        detail_col = QVBoxLayout(detail_host)
+        detail_col.setContentsMargins(12, 8, 12, 8)
+        body.addWidget(detail_host, 1)
+
+        def clear(layout_) -> None:
+            while layout_.count():
+                entry = layout_.takeAt(0)
+                widget = entry.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.deleteLater()
+                    continue
+                sub = entry.layout()
+                if sub is not None:
+                    clear(sub)
+                    sub.deleteLater()
+
+        def current_section() -> dict:
+            for sec in live_sections:
+                if sec["label"] == state["label"]:
+                    return sec
+            return live_sections[0]
+
+        def select_section(label: str) -> None:
+            state["label"] = label
+            state["index"] = 0
+            refresh()
+
+        def select_row(index: int) -> None:
+            state["index"] = index
+            refresh()
+
+        def move_section(source: int, target: int) -> None:
+            if 0 <= source < len(live_sections) and 0 <= target < len(live_sections) \
+                    and source != target:
+                live_sections.insert(target, live_sections.pop(source))
+                save_setting(section_order_key, [s["label"] for s in live_sections])
+            refresh()
+
+        def move_row(source: int, target: int) -> None:
+            rows = current_section()["rows"]
+            if 0 <= source < len(rows) and 0 <= target < len(rows) and source != target:
+                rows.insert(target, rows.pop(source))
+                state["index"] = target
+                save_setting(row_order_key(state["label"]),
+                             [(r.get("leaf") or r["display"]) for r in rows])
+            refresh()
+
+        def refresh() -> None:
+            section = current_section()
+            state["label"] = section["label"]
+            rows = section["rows"]
+            if rows:
+                state["index"] = min(max(state["index"], 0), len(rows) - 1)
+            else:
+                state["index"] = 0
+
+            # Top row: one button per section (drag to reorder).
+            clear(top_row)
+            for index, sec in enumerate(live_sections):
+                button = ReorderButton(index, move_section)
+                button.setText(sec["label"])
+                button.setCheckable(True)
+                button.setObjectName("navbtn")
+                button.setChecked(sec["label"] == state["label"])
+                button.clicked.connect(
+                    lambda _c=False, l=sec["label"]: select_section(l))
+                top_row.addWidget(button)
+            top_row.addStretch(1)
+
+            # Left column: one square per trade row (drag to reorder).
+            clear(left_col)
             for index, row in enumerate(rows):
-                name_cell = QTableWidgetItem(row["display"])
-                name_cell.setFlags(name_cell.flags() & ~Qt.ItemIsEditable)
-                name_cell.setToolTip(row.get("leaf") or row["display"])
-                grid.setItem(index, 0, name_cell)
+                marker = ReorderButton(index, move_row)
+                marker.setCheckable(True)
+                marker.setFixedSize(22, 22)
+                marker.setObjectName("square")
+                marker.setToolTip(row.get("leaf") or row["display"])
+                marker.setChecked(index == state["index"])
+                marker.clicked.connect(lambda _c=False, i=index: select_row(i))
+                left_col.addWidget(marker, alignment=Qt.AlignHCenter)
+            left_col.addStretch(1)
+
+            # Main area: the selected trade row.
+            clear(detail_col)
+            header = QLabel(f"{section['label']} \u2014 {len(rows)} trade value(s)")
+            header.setObjectName("detailHint")
+            detail_col.addWidget(header)
+            if rows:
+                row = rows[state["index"]]
+                title = QLabel(row["display"])
+                title.setObjectName("detailTitle")
+                title.setWordWrap(True)
+                title.setToolTip(row.get("leaf") or row["display"])
+                detail_col.addWidget(title)
+                value = edits.get(row["key"], float(row["value"]))
+                start_in, start_out = decompose(value)
+                form_row = QHBoxLayout()
+                form_row.addWidget(QLabel("Input:"))
                 in_spin = QSpinBox()
                 in_spin.setRange(0, 9)
+                in_spin.setValue(start_in)
+                form_row.addWidget(in_spin)
+                form_row.addWidget(QLabel("Gets:"))
                 out_spin = QSpinBox()
                 out_spin.setRange(1, 9)
-                in_spin.blockSignals(True)
-                out_spin.blockSignals(True)
-                start_in, start_out = decompose(float(row["value"]))
-                in_spin.setValue(start_in)
                 out_spin.setValue(start_out)
-                in_spin.blockSignals(False)
-                out_spin.blockSignals(False)
-                grid.setCellWidget(index, 1, in_spin)
-                grid.setCellWidget(index, 2, out_spin)
-                state["s_spins"].append(in_spin)
-                state["t_spins"].append(out_spin)
-                val_label = QLabel(frac_text(start_in, start_out))
-                val_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                grid.setCellWidget(index, 3, val_label)
-                state["val_labels"].append(val_label)
-                state["original"].append((start_in, start_out))
-                state["dirty"].append(False)
-                in_spin.valueChanged.connect(
-                    lambda _v, i=index: mark_dirty(i))
-                out_spin.valueChanged.connect(
-                    lambda _v, i=index: mark_dirty(i))
-            page_layout.addWidget(grid, 1)
-            tab_row = QHBoxLayout()
-            add_btn = QPushButton("＋ Add Trade")
-            add_btn.setMinimumSize(120, 36)
-            add_btn.clicked.connect(lambda _checked=False, p=pos: add_trade(p))
-            tab_row.addWidget(add_btn, alignment=Qt.AlignLeft)
-            res_btn = QPushButton("+ Add All Resources")
-            res_btn.setMinimumSize(150, 36)
-            res_btn.clicked.connect(lambda _checked=False, p=pos: add_all_resources(p))
-            tab_row.addWidget(res_btn, alignment=Qt.AlignLeft)
-            tab_row.addStretch(1)
-            page_layout.addLayout(tab_row)
-            tab_state.append(state)
-            return page
+                form_row.addWidget(out_spin)
+                form_row.addWidget(QLabel("Value:"))
+                value_label = QLabel(frac_text(start_in, start_out))
+                form_row.addWidget(value_label)
+                form_row.addStretch(1)
+                detail_col.addLayout(form_row)
 
-        live_sections: list = list(sections)
-        live_labels: list[str] = [s["label"] for s in live_sections]
-        selector_buttons: dict[str, QPushButton] = {}
+                def update(_value=None, row=row, in_spin=in_spin,
+                           out_spin=out_spin, value_label=value_label) -> None:
+                    out_v = out_spin.value()
+                    if out_v <= 0:
+                        return
+                    ratio = in_spin.value() / out_v
+                    if abs(ratio - float(row["value"])) <= 1e-9:
+                        edits.pop(row["key"], None)
+                    else:
+                        edits[row["key"]] = ratio
+                    value_label.setText(frac_text(in_spin.value(), out_v))
 
-        def clear_tabs() -> None:
-            while pages.count():
-                page = pages.widget(0)
-                pages.removeWidget(page)
-                page.deleteLater()
-            selector_buttons.clear()
-            tab_state.clear()
+                in_spin.valueChanged.connect(update)
+                out_spin.valueChanged.connect(update)
 
-        def build_button_column() -> None:
-            while tab_buttons.count():
-                item = tab_buttons.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.deleteLater()
-            for label in live_labels:
-                btn = QPushButton(label)
-                btn.setCheckable(True)
-                btn.setMinimumSize(110, 44)
-                tab_buttons.addWidget(btn)
-                selector_buttons[label] = btn
-                btn.clicked.connect(lambda _checked=False, name=label: select_tab(name))
-            tab_buttons.addStretch(1)
+                button_row = QHBoxLayout()
+                add_one = QPushButton("+ Add Trade")
+                add_one.clicked.connect(
+                    lambda _c=False, l=section["label"]: add_trade(l))
+                button_row.addWidget(add_one)
+                add_all = QPushButton("+ Add All Resources")
+                add_all.clicked.connect(
+                    lambda _c=False, l=section["label"]: add_all_resources(l))
+                button_row.addWidget(add_all)
+                button_row.addStretch(1)
+                detail_col.addLayout(button_row)
+            detail_col.addStretch(1)
 
-        def refresh_tabs(select: str | None = None) -> None:
-            nonlocal live_sections, live_labels
+        def reload_sections(select_label: str | None = None) -> None:
+            nonlocal live_sections
             try:
-                live_sections = core.read_trade_sections(table)
+                live_sections = apply_saved_orders(core.read_trade_sections(table))
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
-            live_labels = [s["label"] for s in live_sections]
-            clear_tabs()
-            for pos, (label, section) in enumerate(zip(live_labels, live_sections)):
-                pages.addWidget(build_tab(section["rows"], pos))
-            build_button_column()
-            select_tab(select or live_labels[-1])
-
-        def select_tab(label: str) -> None:
-            for name, btn in selector_buttons.items():
-                btn.setChecked(name == label)
-            if label in live_labels:
-                pages.setCurrentIndex(live_labels.index(label))
+            labels_now = [s["label"] for s in live_sections]
+            pick = select_label if select_label in labels_now else (
+                state["label"] if state["label"] in labels_now else labels_now[0])
+            state["label"] = pick
+            state["index"] = 0
+            refresh()
 
         def stage_target() -> Path:
-            """Stage the game table into this mod once, then return the live target."""
             nonlocal table, stage_into_mod
             if stage_into_mod is not None:
                 game_rel = core.find_trade_value_table()
@@ -832,13 +947,17 @@ class AOYWindow(QMainWindow):
                 stage_into_mod = None
             return table
 
+        def section_position(label: str) -> tuple[list, int | None]:
+            current = core.read_trade_sections(table)
+            for pos, sec in enumerate(current):
+                if sec["label"] == label:
+                    return current, pos
+            return current, None
+
         resource_catalog: list[dict] | None = None
 
-        def add_all_resources(pos: int) -> None:
+        def add_all_resources(label: str) -> None:
             nonlocal resource_catalog
-            if not 0 <= pos < len(live_labels):
-                return
-            label = live_labels[pos]
             if resource_catalog is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
@@ -853,11 +972,11 @@ class AOYWindow(QMainWindow):
                                         "No resource items were found in the game files.")
                 return
             try:
-                current = core.read_trade_sections(table)
+                current, pos = section_position(label)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
-            if not 0 <= pos < len(current):
+            if pos is None:
                 return
             existing = {(row.get("leaf") or "").casefold() for row in current[pos]["rows"]}
             pending = [entry for entry in resource_catalog
@@ -882,18 +1001,18 @@ class AOYWindow(QMainWindow):
             finally:
                 QApplication.restoreOverrideCursor()
             self._refresh_workspace()
-            refresh_tabs(label)
+            reload_sections(label)
             QMessageBox.information(dialog, "Add Resources",
                                     f"Added {len(pending)} resource item(s) to {label}.")
 
-        def add_trade(pos: int) -> None:
+        def add_trade(label: str) -> None:
             nonlocal resource_catalog
             try:
-                current = core.read_trade_sections(table)
+                current, pos = section_position(label)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
-            if not 0 <= pos < len(current):
+            if pos is None:
                 return
             owned = {row["ref"] for row in current[pos]["rows"]}
             section_names = {(row.get("leaf") or row["display"]).casefold()
@@ -924,10 +1043,11 @@ class AOYWindow(QMainWindow):
                 seen.add(key)
                 candidates.append((entry["name"], None, entry["path"]))
             if not candidates:
-                QMessageBox.information(dialog, "Add Trade", "Every known item is already in this section.")
+                QMessageBox.information(dialog, "Add Trade",
+                                        "Every known item is already in this section.")
                 return
             form = QDialog(dialog)
-            form.setWindowTitle(f"Add Trade — {live_labels[pos]}")
+            form.setWindowTitle(f"Add Trade \u2014 {label}")
             form.setMinimumWidth(340)
             form_layout = QFormLayout(form)
             picker = QComboBox()
@@ -961,13 +1081,7 @@ class AOYWindow(QMainWindow):
                 QMessageBox.critical(dialog, "Could Not Add Trade", str(exc))
                 return
             self._refresh_workspace()
-            refresh_tabs(live_labels[pos])
-
-        for pos, (label, section) in enumerate(zip(live_labels, live_sections)):
-            pages.addWidget(build_tab(section["rows"], pos))
-        build_button_column()
-        select_tab("Fault Finder" if "Fault Finder" in live_labels else live_labels[-1])
-        preset_row = QHBoxLayout()
+            reload_sections(label)
 
         def on_export_preset() -> None:
             path, _ = QFileDialog.getSaveFileName(dialog, "Export Trade Balance Preset",
@@ -1009,8 +1123,9 @@ class AOYWindow(QMainWindow):
             self._refresh_workspace()
             QMessageBox.information(dialog, "Import Preset",
                                     f"Applied preset '{preset.get('name', '')}' to the current table.")
-            refresh_tabs()
+            reload_sections()
 
+        preset_row = QHBoxLayout()
         export_btn = QPushButton("Export Preset...")
         import_btn = QPushButton("Import Preset...")
         export_btn.clicked.connect(on_export_preset)
@@ -1023,17 +1138,7 @@ class AOYWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def on_save() -> None:
-            changes = {}
-            for state in tab_state:
-                for index, row in enumerate(state["rows"]):
-                    if not state["dirty"][index]:
-                        continue
-                    ratio_in = state["s_spins"][index].value()
-                    ratio_out = state["t_spins"][index].value()
-                    if ratio_out <= 0:
-                        continue
-                    changes[row["key"]] = ratio_in / ratio_out
-            if not changes:
+            if not edits:
                 dialog.accept()
                 return
             try:
@@ -1042,16 +1147,18 @@ class AOYWindow(QMainWindow):
                 QMessageBox.critical(dialog, "Could Not Stage Trade Table", str(exc))
                 return
             try:
-                core.write_trade_values(target, changes)
+                core.write_trade_values(target, dict(edits))
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Trade Values", str(exc))
                 return
             self._refresh_workspace()
-            QMessageBox.information(dialog, "Trade Values", f"Saved {len(changes)} trade value(s).")
+            QMessageBox.information(dialog, "Trade Values",
+                                    f"Saved {len(edits)} trade value(s).")
             dialog.accept()
 
         buttons.accepted.connect(on_save)
         buttons.rejected.connect(dialog.reject)
+        refresh()
         dialog.exec()
 
     def edit_printer_recipes(self) -> None:
