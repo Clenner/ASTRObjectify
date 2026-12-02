@@ -80,15 +80,25 @@ CREDITS = (
 
 
 class ReorderButton(QPushButton):
-    """A button that can be dragged onto a sibling marker to reorder it."""
+    """A button that can be dragged onto a sibling marker to reorder it.
 
-    def __init__(self, index: int, on_move, parent=None, draggable: bool = True):
+    ``kind`` keeps the different drag sources apart (a printer row drag can
+    never be dropped on an item marker and vice versa).
+    """
+
+    def __init__(self, index: int, on_move, parent=None, draggable: bool = True,
+                 kind: str = "item"):
         super().__init__(parent)
         self._index = index
         self._on_move = on_move
         self._press_pos = None
         self._draggable = draggable
+        self._kind = kind
         self.setAcceptDrops(True)
+
+    def _accepts(self, mime) -> bool:
+        kind, sep, _value = mime.text().partition(":")
+        return not sep or kind == self._kind
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -102,7 +112,7 @@ class ReorderButton(QPushButton):
             if moved > 8:
                 drag = QDrag(self)
                 mime = QMimeData()
-                mime.setText(str(self._index))
+                mime.setText(f"{self._kind}:{self._index}")
                 drag.setMimeData(mime)
                 self._press_pos = None
                 drag.exec(Qt.MoveAction)
@@ -110,16 +120,19 @@ class ReorderButton(QPushButton):
         super().mouseMoveEvent(event)
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasText():
+        if event.mimeData().hasText() and self._accepts(event.mimeData()):
             event.acceptProposedAction()
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasText():
+        if event.mimeData().hasText() and self._accepts(event.mimeData()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        kind, sep, value = event.mimeData().text().partition(":")
+        if sep and kind != self._kind:
+            return
         try:
-            source = int(event.mimeData().text())
+            source = int(value if sep else kind)
         except (TypeError, ValueError):
             return
         self._on_move(source, self._index)
@@ -850,7 +863,7 @@ class AOYWindow(QMainWindow):
             # Top row: one button per section (drag to reorder).
             clear(top_row)
             for index, sec in enumerate(live_sections):
-                button = ReorderButton(index, move_section)
+                button = ReorderButton(index, move_section, kind="section")
                 button.setText(sec["label"])
                 button.setCheckable(True)
                 button.setObjectName("navbtn")
@@ -1377,7 +1390,7 @@ class AOYWindow(QMainWindow):
         screen_row.addWidget(right, 1)
         layout.addWidget(screen, 1)
 
-        state = {"printer": printers[0], "index": 0}
+        state = {"printer": printers[0], "index": 0, "row_order": {}}
 
         def clear(layout) -> None:
             while layout.count():
@@ -1395,6 +1408,7 @@ class AOYWindow(QMainWindow):
         def grouped_recipes(printer: str) -> list[dict]:
             items = open_state[printer]
             groups: dict[str, dict] = {}
+            appeared: list[str] = []
             for index, item in enumerate(items):
                 key = item.get("catalog_row") or "other"
                 group = groups.get(key)
@@ -1406,10 +1420,29 @@ class AOYWindow(QMainWindow):
                         "entries": [],
                     }
                     groups[key] = group
+                    appeared.append(key)
                 group["entries"].append((index, item))
-            # Rows follow the order the game builds them from the blueprint
-            # list, i.e. the first time each catalog base item appears.
-            return sorted(groups.values(), key=lambda g: g["first"])
+            # Rows keep the order the user set, then any new rows appear in
+            # blueprint order. The game builds its rows from first occurrence,
+            # so this order is what we write back on save.
+            saved = state["row_order"].get(printer)
+            if saved is None:
+                saved = appeared
+            else:
+                saved = [key for key in saved if key in groups] \
+                    + [key for key in appeared if key not in saved]
+            state["row_order"][printer] = saved
+            return [groups[key] for key in saved]
+
+        def move_row(source: int, target: int) -> None:
+            printer = state["printer"]
+            keys = [group["key"] for group in grouped_recipes(printer)]
+            if not (0 <= source < len(keys) and 0 <= target < len(keys)) \
+                    or source == target:
+                return
+            keys.insert(target, keys.pop(source))
+            state["row_order"][printer] = keys
+            refresh()
 
         def selected_position(groups: list[dict]) -> tuple[int, int]:
             for gp, group in enumerate(groups):
@@ -1429,7 +1462,7 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def make_printer_button(name: str, index: int, on_move) -> QPushButton:
-            button = ReorderButton(index, on_move)
+            button = ReorderButton(index, on_move, kind="printer")
             button.setText(name)
             button.setCheckable(True)
             button.setObjectName("navbtn")
@@ -1488,13 +1521,14 @@ class AOYWindow(QMainWindow):
             clear(row_bar)
             row_bar.addStretch(1)
             for row, group in enumerate(groups):
-                marker = QPushButton()
+                marker = ReorderButton(row, move_row, kind="row")
                 marker.setCheckable(True)
                 marker.setFixedSize(18, 18)
                 marker.setObjectName("pip")
                 marker.setChecked(row == gp)
                 marker.setToolTip(
-                    f"{group['label']} \u2014 {len(group['entries'])} item(s)")
+                    f"{group['label']} \u2014 {len(group['entries'])} item(s)"
+                    "\nDrag to move this category")
                 marker.clicked.connect(lambda _c=False, r=row: select_recipe_row(r))
                 row_bar.addWidget(marker, 0, Qt.AlignHCenter)
                 row_bar.addStretch(1)
@@ -1528,10 +1562,10 @@ class AOYWindow(QMainWindow):
             header_label = QLabel(header)
             header_label.setObjectName("detailHint")
             detail_col.addWidget(header_label)
-            if groups and len(groups[gp]["entries"]) > 1:
+            if groups:
                 row_hint = QLabel(
-                    "Rows follow the research catalog. "
-                    "Drag the bottom dots to reorder within a row.")
+                    "Drag the left dots to move a category; "
+                    "drag the bottom dots to reorder items in a row.")
                 row_hint.setObjectName("detailHint")
                 row_hint.setWordWrap(True)
                 detail_col.addWidget(row_hint)
@@ -1770,7 +1804,9 @@ class AOYWindow(QMainWindow):
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
                 for printer in printers:
-                    desired_refs = [entry["blueprint_path"] for entry in open_state[printer]
+                    ordered = [entry for group in grouped_recipes(printer)
+                               for _flat, entry in group["entries"]]
+                    desired_refs = [entry["blueprint_path"] for entry in ordered
                                     if entry.get("blueprint_path")]
                     vanilla_refs = [entry.get("blueprint_path") for entry in all_items[printer]
                                     if entry.get("blueprint_path")]
