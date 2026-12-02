@@ -692,50 +692,7 @@ class AOYWindow(QMainWindow):
         def frac_text(ratio_in: int, ratio_out: int) -> str:
             return f"{ratio_in / ratio_out:.4f}".rstrip("0").rstrip(".")
 
-        def read_setting(key, default):
-            try:
-                raw = self.settings.value(key, "", type=str)
-            except Exception:
-                raw = self.settings.value(key, "")
-            if not raw:
-                return default
-            try:
-                return json.loads(raw)
-            except (ValueError, TypeError):
-                return default
-
-        def save_setting(key, value):
-            try:
-                self.settings.setValue(key, json.dumps(value))
-            except Exception:
-                pass
-
-        mod_tag = self.active_mod.name if self.active_mod is not None else "game"
-        section_order_key = "tradeSectionOrder"
-
-        def row_order_key(label):
-            return f"tradeRowOrder/{mod_tag}/{label}"
-
-        def apply_saved_orders(secs):
-            order = read_setting(section_order_key, [])
-            if isinstance(order, list) and order:
-                by_label = {s["label"]: s for s in secs}
-                ordered = [by_label[l] for l in order if l in by_label]
-                seen = {s["label"] for s in ordered}
-                ordered += [s for s in secs if s["label"] not in seen]
-                secs = ordered
-            for sec in secs:
-                saved = read_setting(row_order_key(sec["label"]), [])
-                if isinstance(saved, list) and saved:
-                    by_leaf = {(r.get("leaf") or r["display"]): r for r in sec["rows"]}
-                    rows = [by_leaf[l] for l in saved if l in by_leaf]
-                    seen = {(r.get("leaf") or r["display"]) for r in rows}
-                    rows += [r for r in sec["rows"]
-                             if (r.get("leaf") or r["display"]) not in seen]
-                    sec["rows"] = rows
-            return secs
-
-        live_sections = apply_saved_orders(list(sections))
+        live_sections = list(sections)
         labels = [s["label"] for s in live_sections]
         default_label = "Fault Finder" if "Fault Finder" in labels else labels[-1]
 
@@ -813,7 +770,6 @@ class AOYWindow(QMainWindow):
             if 0 <= source < len(live_sections) and 0 <= target < len(live_sections) \
                     and source != target:
                 live_sections.insert(target, live_sections.pop(source))
-                save_setting(section_order_key, [s["label"] for s in live_sections])
             refresh()
 
         def move_row(source: int, target: int) -> None:
@@ -821,8 +777,6 @@ class AOYWindow(QMainWindow):
             if 0 <= source < len(rows) and 0 <= target < len(rows) and source != target:
                 rows.insert(target, rows.pop(source))
                 state["index"] = target
-                save_setting(row_order_key(state["label"]),
-                             [(r.get("leaf") or r["display"]) for r in rows])
             refresh()
 
         def refresh() -> None:
@@ -922,7 +876,7 @@ class AOYWindow(QMainWindow):
         def reload_sections(select_label: str | None = None) -> None:
             nonlocal live_sections
             try:
-                live_sections = apply_saved_orders(core.read_trade_sections(table))
+                live_sections = core.read_trade_sections(table)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
@@ -1138,7 +1092,17 @@ class AOYWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def on_save() -> None:
-            if not edits:
+            try:
+                current = core.read_trade_sections(table)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
+                return
+            desired = [(sec["key_ref"], [row["ref"] for row in sec["rows"]])
+                       for sec in live_sections]
+            actual = [(sec["key_ref"], [row["ref"] for row in sec["rows"]])
+                      for sec in current]
+            order_changed = desired != actual
+            if not edits and not order_changed:
                 dialog.accept()
                 return
             try:
@@ -1147,13 +1111,21 @@ class AOYWindow(QMainWindow):
                 QMessageBox.critical(dialog, "Could Not Stage Trade Table", str(exc))
                 return
             try:
-                core.write_trade_values(target, dict(edits))
+                if edits:
+                    core.write_trade_values(target, dict(edits))
+                if order_changed:
+                    core.set_trade_order(target, live_sections)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Trade Values", str(exc))
                 return
             self._refresh_workspace()
+            saved = []
+            if edits:
+                saved.append(f"{len(edits)} trade value(s)")
+            if order_changed:
+                saved.append("row order")
             QMessageBox.information(dialog, "Trade Values",
-                                    f"Saved {len(edits)} trade value(s).")
+                                    "Saved " + " and ".join(saved) + ".")
             dialog.accept()
 
         buttons.accepted.connect(on_save)

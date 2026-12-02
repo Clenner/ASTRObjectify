@@ -14,6 +14,7 @@
 //   remove-row <f> <sec> <item>                              delete a trade row
 //   add-section <f> <key_ref>                                append an empty trade section
 //   remove-section <f> <key_ref>                             delete a trade section
+//   trade-set-order <f> <order.json>                         reorder trade sections/rows (map order)
 //   recipe <f> <ExportName> get                              print ConstructionRecipe ingredients
 //   recipe <f> <ExportName> set-count <i> <n>                set one ingredient count
 //   recipe <f> <ExportName> add <ref> <n>                    append an ingredient
@@ -186,6 +187,112 @@ if (command == "sections")
         });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, sections }));
+    return 0;
+}
+
+if (command == "trade-set-order")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade trade-set-order <file.uasset> <order.json>");
+        return 2;
+    }
+    string orderFile = args[2];
+    if (!File.Exists(orderFile))
+    {
+        Console.Error.WriteLine($"Order file not found: {orderFile}");
+        return 2;
+    }
+    var tradeMap = FindTradeMap(asset);
+    if (tradeMap == null)
+    {
+        Console.Error.WriteLine("No trade map found in this asset.");
+        return 4;
+    }
+    var sectionOrder = new List<int>();
+    var itemOrder = new Dictionary<int, List<int>>();
+    try
+    {
+        using var odoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(orderFile));
+        if (odoc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            Console.Error.WriteLine("Order JSON must be an array of { key_ref, items }.");
+            return 2;
+        }
+        foreach (var sec in odoc.RootElement.EnumerateArray())
+        {
+            if (!sec.TryGetProperty("key_ref", out var kr) || !kr.TryGetInt32(out int keyRef))
+                continue;
+            sectionOrder.Add(keyRef);
+            var items = new List<int>();
+            if (sec.TryGetProperty("items", out var arr)
+                && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var it in arr.EnumerateArray())
+                    if (it.TryGetInt32(out int iv))
+                        items.Add(iv);
+            }
+            itemOrder[keyRef] = items;
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad order JSON: {ex.Message}");
+        return 2;
+    }
+
+    void ApplyOrder(TMap<PropertyData, PropertyData> map, List<int> wanted,
+                    Func<PropertyData, int> keyOf)
+    {
+        var remaining = new List<KeyValuePair<PropertyData, PropertyData>>(map);
+        var ordered = new List<KeyValuePair<PropertyData, PropertyData>>();
+        foreach (var want in wanted)
+        {
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                if (keyOf(remaining[i].Key) == want)
+                {
+                    ordered.Add(remaining[i]);
+                    remaining.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+        ordered.AddRange(remaining);
+        map.Clear();
+        foreach (var kv in ordered)
+            map.Add(kv.Key, kv.Value);
+    }
+    int KeyRef(PropertyData p) =>
+        p is ObjectPropertyData ok ? ok.Value.Index : int.MinValue;
+
+    foreach (var kv in tradeMap.Value.ToList())
+    {
+        if (kv.Key is not ObjectPropertyData skey)
+            continue;
+        var inner = InnerRows(kv.Value);
+        if (inner == null)
+            continue;
+        if (itemOrder.TryGetValue(skey.Value.Index, out var wanted))
+            ApplyOrder(inner.Value, wanted, KeyRef);
+    }
+    ApplyOrder(tradeMap.Value, sectionOrder, KeyRef);
+
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        command,
+        sections = sectionOrder.Count,
+    }));
     return 0;
 }
 

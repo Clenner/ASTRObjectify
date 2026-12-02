@@ -1109,6 +1109,40 @@ def write_trade_values(uasset_path: str | Path, changes: dict) -> list[dict]:
     return after_rows
 
 
+def set_trade_order(uasset_path: str | Path,
+                    ordered_sections: Sequence[dict]) -> list[dict]:
+    """Reorder a trade table's sections and rows to match the given order.
+
+    UE's TMap iterates its element array in insertion order, so rewriting the
+    map entries in this order changes the order the game walks them. The input
+    is a list of {"key_ref": int, "rows": [{"ref": int}, ...]}.
+    """
+    asset = Path(uasset_path).expanduser().resolve()
+    uexp_path = asset.with_suffix(".uexp")
+    if asset.suffix.lower() != ".uasset" or not uexp_path.is_file():
+        raise ValueError(f"Trade table needs its .uasset + .uexp pair: {asset}")
+    payload = []
+    for section in ordered_sections:
+        key_ref = section.get("key_ref")
+        if not isinstance(key_ref, int):
+            continue
+        items = [row["ref"] for row in section.get("rows", [])
+                 if isinstance(row.get("ref"), int)]
+        payload.append({"key_ref": key_ref, "items": items})
+    if not payload:
+        return read_trade_sections(asset)
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        order_file = Path(fh.name)
+    try:
+        _aoytrade_json("trade-set-order", asset, order_file)
+    finally:
+        order_file.unlink(missing_ok=True)
+    return read_trade_sections(asset)
+
+
 def export_trade_preset(uasset_path: str | Path, name: str = "Preset") -> dict:
     """Dump a trade table as a portable, name-based preset dict.
 
