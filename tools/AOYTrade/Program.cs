@@ -24,11 +24,13 @@
 //   printer <f> <ExportName.PropPath> [content_root]         resolve a printer's craftables + recipes
 //   printer-set <f> <ExportName.PropPath> <refs.json>        set a printer's blueprint list/order
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
+//   bytecode <file.uasset> [name-filter]                     dump parsed blueprint bytecode as JSON
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
 // (matched by object ref, then int value) or an array.
 using UAssetAPI;
 using UAssetAPI.ExportTypes;
+using UAssetAPI.Kismet;
 using UAssetAPI.PropertyTypes.Objects;
 using UAssetAPI.PropertyTypes.Structs;
 using UAssetAPI.UnrealTypes;
@@ -93,6 +95,39 @@ catch (Exception ex)
 {
     Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
     return 1;
+}
+
+if (command == "bytecode")
+{
+    string? filter = args.Length >= 3 ? args[2] : null;
+    typeof(KismetSerializer)
+        .GetField("asset", System.Reflection.BindingFlags.Public
+                          | System.Reflection.BindingFlags.NonPublic
+                          | System.Reflection.BindingFlags.Static)
+        ?.SetValue(null, asset);
+    var funcs = new List<object>();
+    foreach (var exp in asset.Exports)
+    {
+        if (exp is not FunctionExport fe)
+            continue;
+        string name = fe.ObjectName.ToString();
+        if (filter != null && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+            continue;
+        object? script;
+        try
+        {
+            var jarray = KismetSerializer.SerializeScript(fe.ScriptBytecode);
+            using var doc = System.Text.Json.JsonDocument.Parse(jarray.ToString());
+            script = doc.RootElement.Clone();
+        }
+        catch (Exception ex)
+        {
+            script = new { error = $"{ex.GetType().Name}: {ex.Message}" };
+        }
+        funcs.Add(new { name, size = fe.ScriptBytecodeSize, script });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, functions = funcs }));
+    return 0;
 }
 
 if (command == "verify")
