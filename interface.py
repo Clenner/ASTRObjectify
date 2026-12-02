@@ -14,6 +14,7 @@ try:
         QDoubleSpinBox,
         QFileDialog,
         QFormLayout,
+        QFrame,
         QGridLayout,
         QHBoxLayout,
         QHeaderView,
@@ -136,6 +137,12 @@ class AOYWindow(QMainWindow):
             QPushButton#recent { padding: 6px 12px; font-size: 13px; }
             QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
             QPushButton#rowbtn:disabled { color: #6b7280; border-color: #2a3040; }
+            QPushButton#dot { border-radius: 8px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
+            QPushButton#dot:hover { background-color: #1b2e52; }
+            QPushButton#dot:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
+            QLabel#detailHint { color: #8e9bb3; }
+            QLabel#detailTitle { font-size: 22px; font-weight: 600; }
+            QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
             QMenuBar { background-color: #222733; color: #eef1f7; }
             QMenuBar::item { background-color: #222733; padding: 4px 10px; border: 1px solid #303746; }
             QMenuBar::item:selected { background-color: #303746; }
@@ -1064,14 +1071,148 @@ class AOYWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Printer Recipes")
-        dialog.setMinimumSize(720, 520)
+        dialog.setMinimumSize(760, 540)
         layout = QVBoxLayout(dialog)
+
         body = QHBoxLayout()
         layout.addLayout(body, 1)
-        button_column = QVBoxLayout()
-        body.addLayout(button_column)
-        pages = QStackedWidget()
-        body.addWidget(pages, 1)
+
+        # Left: a vertical column of printer dots (game-style pagination).
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFixedWidth(60)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_host = QWidget()
+        left_col = QVBoxLayout(left_host)
+        left_col.setContentsMargins(8, 8, 8, 8)
+        left_col.setSpacing(12)
+        left_scroll.setWidget(left_host)
+        body.addWidget(left_scroll)
+
+        # Main area: the selected recipe, with a row of recipe dots beneath it.
+        main = QVBoxLayout()
+        body.addLayout(main, 1)
+
+        detail_host = QWidget()
+        detail_col = QVBoxLayout(detail_host)
+        detail_col.setContentsMargins(12, 8, 12, 8)
+        main.addWidget(detail_host, 1)
+
+        bottom_scroll = QScrollArea()
+        bottom_scroll.setWidgetResizable(True)
+        bottom_scroll.setFixedHeight(54)
+        bottom_scroll.setFrameShape(QFrame.NoFrame)
+        bottom_host = QWidget()
+        bottom_row = QHBoxLayout(bottom_host)
+        bottom_row.setContentsMargins(8, 10, 8, 10)
+        bottom_row.setSpacing(10)
+        bottom_scroll.setWidget(bottom_host)
+        main.addWidget(bottom_scroll)
+
+        state = {"printer": printers[0], "index": 0}
+
+        def clear(layout) -> None:
+            while layout.count():
+                entry = layout.takeAt(0)
+                widget = entry.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.deleteLater()
+                    continue
+                sub = entry.layout()
+                if sub is not None:
+                    clear(sub)
+                    sub.deleteLater()
+
+        def make_dot(tooltip: str = "") -> QPushButton:
+            dot = QPushButton()
+            dot.setCheckable(True)
+            dot.setFixedSize(16, 16)
+            dot.setObjectName("dot")
+            dot.setToolTip(tooltip)
+            return dot
+
+        def select_printer(printer: str) -> None:
+            state["printer"] = printer
+            state["index"] = 0
+            refresh()
+
+        def select_recipe(index: int) -> None:
+            state["index"] = index
+            refresh()
+
+        def refresh() -> None:
+            printer = state["printer"]
+            items = open_state[printer]
+            if items:
+                state["index"] = min(max(state["index"], 0), len(items) - 1)
+            else:
+                state["index"] = 0
+
+            # Left dots: one per printer.
+            clear(left_col)
+            for name in printers:
+                dot = make_dot(name)
+                dot.setChecked(name == printer)
+                dot.clicked.connect(lambda _c=False, n=name: select_printer(n))
+                left_col.addWidget(dot, alignment=Qt.AlignHCenter)
+            left_col.addStretch(1)
+
+            # Bottom dots: one per recipe in the selected printer.
+            clear(bottom_row)
+            for index, item in enumerate(items):
+                tip = item.get("item_name") or "?"
+                if item.get("mod"):
+                    tip += "\n(added by this mod)"
+                dot = make_dot(tip)
+                dot.setChecked(index == state["index"])
+                dot.clicked.connect(lambda _c=False, i=index: select_recipe(i))
+                bottom_row.addWidget(dot)
+            bottom_row.addStretch(1)
+
+            # Main area: the selected recipe.
+            clear(detail_col)
+            added = sum(1 for entry in items if entry.get("mod"))
+            header = f"{printer} \u2014 {len(items)} recipe(s)"
+            if added:
+                header += f" \u00b7 {added} added by this mod"
+            header_label = QLabel(header)
+            header_label.setObjectName("detailHint")
+            detail_col.addWidget(header_label)
+            if items:
+                item = items[state["index"]]
+                name_label = QLabel(item.get("item_name") or "?")
+                name_label.setObjectName("detailTitle")
+                name_label.setWordWrap(True)
+                path = item.get("blueprint_path") or item.get("item_path") or ""
+                name_label.setToolTip(("Added by this mod\n" if item.get("mod") else "") + path)
+                detail_col.addWidget(name_label)
+                recipe_label = QLabel(recipe_summary(item))
+                recipe_label.setObjectName("detailRecipe")
+                recipe_label.setWordWrap(True)
+                detail_col.addWidget(recipe_label)
+                has_recipe = bool(item.get("recipe_file") and item.get("recipe_export"))
+                button_row = QHBoxLayout()
+                edit_btn = QPushButton("Edit Recipe")
+                edit_btn.setEnabled(has_recipe)
+                edit_btn.clicked.connect(
+                    lambda _c=False, it=item, p=printer: edit_recipe(p, it))
+                button_row.addWidget(edit_btn)
+                remove_btn = QPushButton("Remove from printer")
+                if item.get("mod"):
+                    remove_btn.clicked.connect(
+                        lambda _c=False, it=item, p=printer: remove_item(p, it))
+                else:
+                    remove_btn.setEnabled(False)
+                    remove_btn.setToolTip(
+                        "Vanilla items can't be removed; the integrator only adds items.")
+                button_row.addWidget(remove_btn)
+                button_row.addStretch(1)
+                add_btn = QPushButton("+ Add Item")
+                add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
+                button_row.addWidget(add_btn)
+                detail_col.addLayout(button_row)
+            detail_col.addStretch(1)
 
         def effective_ingredients(item: dict) -> list:
             key = (item.get("recipe_file") or "", item.get("recipe_export") or "")
@@ -1087,76 +1228,6 @@ class AOYWindow(QMainWindow):
                 return "(no ingredients)"
             return ", ".join(
                 f"{float(g['count']):g}× {g['item_name']}" for g in ingredients)
-
-        def refresh_page(printer: str) -> None:
-            index = printers.index(printer)
-            old = pages.widget(index)
-            new = build_page(printer)
-            pages.insertWidget(index, new)
-            if old is not None:
-                pages.removeWidget(old)
-                old.deleteLater()
-            pages.setCurrentIndex(index)
-            for name, btn in selector_buttons.items():
-                btn.setChecked(name == printer)
-
-        def build_page(printer: str) -> QWidget:
-            page = QWidget()
-            page_layout = QVBoxLayout(page)
-            items = open_state[printer]
-            added = sum(1 for entry in items if entry.get("mod"))
-            label = f"{len(items)} craftable item(s)"
-            if added:
-                label += f" — {added} added by this mod"
-            page_layout.addWidget(QLabel(label + ":"))
-            table = QTableWidget(len(items), 4)
-            table.setHorizontalHeaderLabels(["Item", "Recipe", "", ""])
-            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-            for column, width in ((2, 70), (3, 44)):
-                table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
-                table.setColumnWidth(column, width)
-            table.verticalHeader().setVisible(False)
-            table.verticalHeader().setDefaultSectionSize(32)
-            table.setEditTriggers(QTableWidget.NoEditTriggers)
-            for row, item in enumerate(items):
-                name_cell = QTableWidgetItem(item.get("item_name") or "?")
-                name_cell.setFlags(name_cell.flags() & ~Qt.ItemIsEditable)
-                name_cell.setToolTip(item.get("blueprint_path") or item.get("item_path") or "")
-                if item.get("mod"):
-                    name_cell.setToolTip("Added by this mod:\n" + name_cell.toolTip())
-                table.setItem(row, 0, name_cell)
-                summary_cell = QTableWidgetItem(recipe_summary(item))
-                summary_cell.setFlags(summary_cell.flags() & ~Qt.ItemIsEditable)
-                table.setItem(row, 1, summary_cell)
-                has_recipe = bool(item.get("recipe_file") and item.get("recipe_export"))
-                edit_btn = QPushButton("Edit")
-                edit_btn.setObjectName("rowbtn")
-                edit_btn.setEnabled(has_recipe)
-                edit_btn.clicked.connect(
-                    lambda _checked=False, it=item, p=printer: edit_recipe(p, it))
-                table.setCellWidget(row, 2, edit_btn)
-                remove_btn = QPushButton("✕")
-                remove_btn.setObjectName("rowbtn")
-                if item.get("mod"):
-                    remove_btn.setToolTip("Remove this item from the printer")
-                    remove_btn.clicked.connect(
-                        lambda _checked=False, it=item, p=printer: remove_item(p, it))
-                else:
-                    remove_btn.setEnabled(False)
-                    remove_btn.setToolTip(
-                        "Vanilla items can't be removed; the integrator only adds items.")
-                table.setCellWidget(row, 3, remove_btn)
-            page_layout.addWidget(table, 1)
-            row_layout = QHBoxLayout()
-            add_btn = QPushButton("＋ Add Item")
-            add_btn.setMinimumSize(120, 36)
-            add_btn.clicked.connect(
-                lambda _checked=False, p=printer: add_item(p))
-            row_layout.addWidget(add_btn, alignment=Qt.AlignLeft)
-            row_layout.addStretch(1)
-            page_layout.addLayout(row_layout)
-            return page
 
         def edit_recipe(printer: str, item: dict) -> None:
             recipe_file = item.get("recipe_file") or ""
@@ -1257,7 +1328,7 @@ class AOYWindow(QMainWindow):
                     "count": float(spin.value()),
                 })
             recipe_edits[(recipe_file, export)] = desired
-            refresh_page(printer)
+            refresh()
 
         def add_item(printer: str) -> None:
             present = {entry.get("blueprint_path") for entry in open_state[printer]}
@@ -1290,7 +1361,8 @@ class AOYWindow(QMainWindow):
             entry["mod"] = True
             entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
             open_state[printer].append(entry)
-            refresh_page(printer)
+            state["index"] = len(open_state[printer]) - 1
+            refresh()
 
         def remove_item(printer: str, item: dict) -> None:
             if not item.get("mod"):
@@ -1299,28 +1371,9 @@ class AOYWindow(QMainWindow):
                 if entry is item:
                     del open_state[printer][index]
                     break
-            refresh_page(printer)
+            refresh()
 
-        selector_buttons: dict[str, QPushButton] = {}
-
-        def select_printer(printer: str) -> None:
-            pages.setCurrentIndex(printers.index(printer))
-            for name, btn in selector_buttons.items():
-                btn.setChecked(name == printer)
-
-        for printer in printers:
-            btn = QPushButton(printer)
-            btn.setCheckable(True)
-            btn.setMinimumSize(130, 44)
-            button_column.addWidget(btn)
-            selector_buttons[printer] = btn
-            btn.clicked.connect(
-                lambda _checked=False, name=printer: select_printer(name))
-        button_column.addStretch(1)
-
-        for printer in printers:
-            pages.addWidget(build_page(printer))
-        select_printer(printers[0])
+        refresh()
 
         def apply_recipe_diff(path: Path, export: str, desired: list) -> None:
             current = core.read_asset_recipe(path, export)
