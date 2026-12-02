@@ -1123,7 +1123,7 @@ class AOYWindow(QMainWindow):
             if edits:
                 saved.append(f"{len(edits)} trade value(s)")
             if order_changed:
-                saved.append("row order")
+                saved.append("section/row order")
             QMessageBox.information(dialog, "Trade Values",
                                     "Saved " + " and ".join(saved) + ".")
             dialog.accept()
