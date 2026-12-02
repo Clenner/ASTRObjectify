@@ -57,9 +57,8 @@ recipes and trade values, then export a ready-to-play package.</p>
 
 <h3>Inside a mod</h3>
 <ul>
-  <li><b>File &rarr; Export</b> &mdash; build the mod and save its <b>.pak</b>.</li>
-  <li><b>File &rarr; Install to Game</b> &mdash; build the mod and copy it into the
-      Astroneer Mod Loader's mods folder, ready to enable.</li>
+  <li><b>File &rarr; Export</b> &mdash; build the mod, save its <b>.pak</b>, and
+      offer to install it into the game from the export window.</li>
   <li><b>Edit &rarr; Edit Metadata</b> &mdash; change the mod's priority, name,
       version and author.</li>
   <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what items
@@ -150,8 +149,6 @@ class AOYWindow(QMainWindow):
         self.file_menu = self.menuBar().addMenu("File")
         export_action = self.file_menu.addAction("Export")
         export_action.triggered.connect(self.export_mod)
-        install_action = self.file_menu.addAction("Install to Game")
-        install_action.triggered.connect(self.install_to_game)
         self.file_menu.addSeparator()
         exit_action = self.file_menu.addAction("Close")
         exit_action.triggered.connect(self.return_home)
@@ -1640,6 +1637,22 @@ class AOYWindow(QMainWindow):
             raise RuntimeError(error_msg)
         return output_pak
 
+    def _install_pak(self, output_pak: Path, parent=None):
+        """Copy an already-built pak into the game's mods folder."""
+        try:
+            destination = core.install_mod_to_game(output_pak)
+        except Exception as exc:
+            QMessageBox.critical(parent if parent is not None else self,
+                                 "Install Failed", str(exc))
+            return None
+        QMessageBox.information(
+            parent if parent is not None else self,
+            "Installed to Game",
+            f"Installed {destination.name}\n\ninto:\n{destination.parent}\n\n"
+            "Now enable it in the Astroneer Mod Loader and launch the game.",
+        )
+        return destination
+
     def export_mod(self):
         if self.active_mod is None:
             return
@@ -1648,27 +1661,42 @@ class AOYWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
             return
-        QMessageBox.information(
-            self,
-            "Export Complete",
-            f"Mod successfully exported to:\n{output_pak.name}\n\nin folder:\n{output_pak.parent}",
-        )
 
-    def install_to_game(self):
-        if self.active_mod is None:
-            return
-        try:
-            output_pak = self._build_mod_pak()
-            destination = core.install_mod_to_game(output_pak)
-        except Exception as exc:
-            QMessageBox.critical(self, "Install Failed", str(exc))
-            return
-        QMessageBox.information(
-            self,
-            "Installed to Game",
-            f"Installed {destination.name}\n\ninto:\n{destination.parent}\n\n"
-            "Now enable it in the Astroneer Mod Loader and launch the game.",
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Export Complete")
+        dialog.setMinimumWidth(500)
+        layout = QVBoxLayout(dialog)
+
+        heading = QLabel("Export Complete")
+        heading.setObjectName("detailTitle")
+        layout.addWidget(heading)
+
+        body = QLabel(
+            f"Mod successfully exported to:\n<b>{output_pak.name}</b>\n\n"
+            f"in folder:\n{output_pak.parent}"
         )
+        body.setTextFormat(Qt.RichText)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(body)
+
+        hint = QLabel("Install it now, or close this window.")
+        hint.setObjectName("detailHint")
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox()
+        install_btn = buttons.addButton("Install to Game", QDialogButtonBox.AcceptRole)
+        close_btn = buttons.addButton("Close", QDialogButtonBox.RejectRole)
+        install_btn.setDefault(True)
+
+        def on_install() -> None:
+            if self._install_pak(output_pak, dialog) is not None:
+                dialog.accept()
+
+        install_btn.clicked.connect(on_install)
+        close_btn.clicked.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def return_home(self):
         self.show_home()
