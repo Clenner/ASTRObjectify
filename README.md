@@ -31,15 +31,6 @@ Run `py interface.py` from the project folder.
 
 > WARNING: features will not work if install/setup fails. If something breaks, re-run the installer.
 
-## Main menu
-- **Create New Mod** — makes a fresh workspace to start modmaking.
-- **Edit Existing Mod** — open a workspace you've already made.
-- **Import Mod** — pull a `.pak` back into the Workspace editor if you lost yours, or want to edit someone else's.
-- **About** / **Exit** — standard.
-
-### QoL
-The most recently edited mod shows in the bottom-right corner (**Quick-Edit**).
-
 Exported mods land in `Workspaces\NAME\versions\`.
 
 ## Issues / support

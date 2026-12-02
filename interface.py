@@ -38,6 +38,40 @@ except:
 
 ACTIONS = ("Create New Mod", "Edit Existing Mod", "Import Mod", "About", "Exit")
 
+ABOUT_BODY = """
+<h2>ASTRObjectify</h2>
+<p>A user-friendly editor for <b>Astroneer</b> mods. Open a mod, change items,
+recipes and trade values, then export a ready-to-play package.</p>
+
+<h3>Main menu</h3>
+<ul>
+  <li><b>Create New Mod</b> &mdash; make a fresh workspace and start modmaking.</li>
+  <li><b>Edit Existing Mod</b> &mdash; reopen a workspace you already made, or point
+      AOY at a folder's select marker.</li>
+  <li><b>Import Mod</b> &mdash; pull a <b>.pak</b> back into the workspace editor,
+      if you lost your workspace or want to edit someone else's mod.</li>
+  <li><b>About</b> &mdash; this window: what each button does, plus the credits.</li>
+  <li><b>Exit</b> &mdash; close ASTRObjectify.</li>
+</ul>
+
+<h3>Inside a mod</h3>
+<ul>
+  <li><b>File &rarr; Export</b> &mdash; build the mod and save its <b>.pak</b>.</li>
+  <li><b>Edit &rarr; Edit Metadata</b> &mdash; change the mod's priority, name,
+      version and author.</li>
+  <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what items
+      are worth when trading.</li>
+  <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer recipes and
+      choose which items each printer can make.</li>
+</ul>
+"""
+
+CREDITS = (
+    ("OpenCode", "AI coding agent (implementation, tooling and UI)."),
+    ("Clenner0", ""),
+    ("Lynk", ""),
+)
+
 
 class AOYWindow(QMainWindow):
     def __init__(self):
@@ -325,27 +359,44 @@ class AOYWindow(QMainWindow):
         self.open_mod_workspace(mod_folder)
 
     def show_about(self):
-        try:
-            text = (Path(__file__).resolve().parent / "README.md").read_text(encoding="utf-8")
-        except OSError as exc:
-            QMessageBox.critical(self, "About", f"Could not read README.md: {exc}")
-            return
-        if "=====ABOUT=====" in text:
-            text = text.split("=====ABOUT=====", 1)[1].strip()
-        else:
-            text = text.strip() or "No about section yet."
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("About")
-        dialog.setMinimumSize(420, 300)
+        dialog.setWindowTitle("About ASTRObjectify")
+        dialog.setMinimumSize(540, 480)
         layout = QVBoxLayout(dialog)
-        label = QLabel(text)
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.PlainText)
+        body = QLabel(ABOUT_BODY)
+        body.setWordWrap(True)
+        body.setTextFormat(Qt.RichText)
+        body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        body.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setWidget(label)
+        scroll.setWidget(body)
         layout.addWidget(scroll, 1)
+        buttons = QDialogButtonBox()
+        credits_btn = buttons.addButton("Credits", QDialogButtonBox.ActionRole)
+        buttons.addButton(QDialogButtonBox.Ok)
+        credits_btn.clicked.connect(lambda: self.show_credits(dialog))
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def show_credits(self, parent=None):
+        dialog = QDialog(parent if parent is not None else self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Credits")
+        dialog.setMinimumWidth(400)
+        layout = QVBoxLayout(dialog)
+        intro = QLabel("ASTRObjectify wouldn't exist without:")
+        layout.addWidget(intro)
+        for name, role in CREDITS:
+            line = f"<b>{name}</b>"
+            if role:
+                line += f" &mdash; {role}"
+            label = QLabel(line)
+            label.setTextFormat(Qt.RichText)
+            label.setWordWrap(True)
+            layout.addWidget(label)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok)
         buttons.accepted.connect(dialog.accept)
         layout.addWidget(buttons)
