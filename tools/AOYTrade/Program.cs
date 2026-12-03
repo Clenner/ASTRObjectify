@@ -1027,9 +1027,11 @@ if (command == "printer-set")
 {
     if (args.Length < 4)
     {
-        Console.Error.WriteLine("Usage: AOYTrade printer-set <file.uasset> <ExportName.PropPath> <refs.json>");
+        Console.Error.WriteLine("Usage: AOYTrade printer-set <file.uasset> <ExportName.PropPath> <refs.json> [exact]");
         return 2;
     }
+    bool exact = args.Length >= 5
+                 && args[4].Equals("exact", StringComparison.OrdinalIgnoreCase);
     var setSteps = ParsePath(args[2]);
     if (setSteps == null)
     {
@@ -1139,12 +1141,15 @@ if (command == "printer-set")
         addedCount++;
     }
     int keptCount = 0;
-    foreach (var (p, el) in existing)
+    if (!exact)
     {
-        if (used.Add(el))
+        foreach (var (p, el) in existing)
         {
-            newValue.Add(el);
-            keptCount++;
+            if (used.Add(el))
+            {
+                newValue.Add(el);
+                keptCount++;
+            }
         }
     }
     refArr.Value = newValue.ToArray();

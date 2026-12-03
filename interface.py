@@ -976,6 +976,11 @@ class AOYWindow(QMainWindow):
             header = QLabel(header_text)
             header.setObjectName("detailHint")
             detail_col.addWidget(header)
+            hint = QLabel("Drag the top buttons to move categories; "
+                          "drag the bottom dots to reorder trades.")
+            hint.setObjectName("detailHint")
+            hint.setWordWrap(True)
+            detail_col.addWidget(hint)
             if rows:
                 row = rows[state["index"]]
                 title = QLabel(row["display"])
@@ -1017,20 +1022,41 @@ class AOYWindow(QMainWindow):
                 in_spin.valueChanged.connect(update)
                 out_spin.valueChanged.connect(update)
 
-                button_row = QHBoxLayout()
-                add_one = QPushButton("+ Add Trade")
-                add_one.clicked.connect(
-                    lambda _c=False, l=section["label"]: add_trade(l))
-                button_row.addWidget(add_one)
-                add_all = QPushButton("+ Add All Resources")
-                add_all.clicked.connect(
-                    lambda _c=False, l=section["label"]: add_all_resources(l))
-                button_row.addWidget(add_all)
-                button_row.addStretch(1)
-                detail_col.addLayout(button_row)
+            current_row = rows[state["index"]] if rows else None
+            actions = QHBoxLayout()
+            add_one = QPushButton("+ Add Trade")
+            add_one.setObjectName("rowbtn")
+            add_one.clicked.connect(
+                lambda _c=False, l=section["label"]: add_trade(l))
+            actions.addWidget(add_one)
+            add_all = QPushButton("+ Add All Resources")
+            add_all.setObjectName("rowbtn")
+            add_all.clicked.connect(
+                lambda _c=False, l=section["label"]: add_all_resources(l))
+            actions.addWidget(add_all)
+            del_trade = QPushButton("- Delete Trade")
+            del_trade.setObjectName("rowbtn")
+            del_trade.setEnabled(current_row is not None)
+            del_trade.clicked.connect(
+                lambda _c=False, l=section["label"], r=current_row: delete_trade(l, r))
+            actions.addWidget(del_trade)
+            actions.addSpacing(12)
+            new_cat = QPushButton("+ New Category")
+            new_cat.setObjectName("rowbtn")
+            new_cat.clicked.connect(add_category)
+            actions.addWidget(new_cat)
+            del_cat = QPushButton("- Delete Category")
+            del_cat.setObjectName("rowbtn")
+            del_cat.setEnabled(len(live_sections) > 1)
+            del_cat.clicked.connect(
+                lambda _c=False, l=section["label"]: delete_category(l))
+            actions.addWidget(del_cat)
+            actions.addStretch(1)
+            detail_col.addLayout(actions)
             detail_col.addStretch(1)
 
-        def reload_sections(select_label: str | None = None) -> None:
+        def reload_sections(select_label: str | None = None,
+                            select_index: int = 0) -> None:
             nonlocal live_sections
             try:
                 live_sections = core.read_trade_sections(table)
@@ -1041,7 +1067,7 @@ class AOYWindow(QMainWindow):
             pick = select_label if select_label in labels_now else (
                 state["label"] if state["label"] in labels_now else labels_now[0])
             state["label"] = pick
-            state["index"] = 0
+            state["index"] = max(0, select_index)
             refresh()
 
         def stage_target() -> Path:
@@ -1193,6 +1219,95 @@ class AOYWindow(QMainWindow):
                 return
             self._refresh_workspace()
             reload_sections(label)
+
+        def delete_trade(label: str, row: dict | None) -> None:
+            if row is None:
+                return
+            if QMessageBox.question(
+                    dialog, "Delete Trade",
+                    f"Remove {row['display']} from {label}?") != QMessageBox.Yes:
+                return
+            try:
+                target = stage_target()
+                current, pos = section_position(label)
+                if pos is None:
+                    return
+                sections = core.remove_trade_row(target, pos, row["ref"])
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Delete Trade", str(exc))
+                return
+            new_index = max(0, state["index"] - 1)
+            for sec in sections:
+                if sec["label"] == label:
+                    new_index = min(new_index, max(0, sec["count"] - 1))
+                    break
+            self._refresh_workspace()
+            reload_sections(label, new_index)
+
+        def add_category() -> None:
+            try:
+                target = stage_target()
+                current = core.read_trade_sections(target)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
+                return
+            used = {sec["key_ref"] for sec in current}
+            candidates: dict[int, str] = {}
+            for sec in current:
+                for row in sec["rows"]:
+                    if row["ref"] not in used:
+                        candidates.setdefault(row["ref"], row["display"])
+            if not candidates:
+                QMessageBox.information(
+                    dialog, "New Category",
+                    "No unused trade items are available as a category key.")
+                return
+            form = QDialog(dialog)
+            form.setWindowTitle("New Trade Category")
+            form.setMinimumWidth(340)
+            form_layout = QFormLayout(form)
+            picker = QComboBox()
+            for ref, display in sorted(candidates.items(),
+                                       key=lambda kv: kv[1].casefold()):
+                picker.addItem(display, ref)
+            form_layout.addRow("Category item:", picker)
+            form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            form_layout.addRow(form_buttons)
+            form_buttons.accepted.connect(form.accept)
+            form_buttons.rejected.connect(form.reject)
+            if form.exec() != QDialog.Accepted:
+                return
+            ref = picker.currentData()
+            try:
+                sections = core.add_trade_section(target, ref)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Add Category", str(exc))
+                return
+            self._refresh_workspace()
+            if sections:
+                reload_sections(sections[-1]["label"])
+
+        def delete_category(label: str) -> None:
+            try:
+                target = stage_target()
+                current, pos = section_position(label)
+                if pos is None:
+                    return
+                count = len(current[pos]["rows"])
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
+                return
+            if QMessageBox.question(
+                    dialog, "Delete Category",
+                    f"Delete {label} and its {count} trade(s)?") != QMessageBox.Yes:
+                return
+            try:
+                core.remove_trade_section(target, pos)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Delete Category", str(exc))
+                return
+            self._refresh_workspace()
+            reload_sections()
 
         def on_export_preset() -> None:
             path, _ = QFileDialog.getSaveFileName(dialog, "Export Trade Balance Preset",
@@ -1707,15 +1822,17 @@ class AOYWindow(QMainWindow):
                 edit_btn.clicked.connect(
                     lambda _c=False, it=item, p=printer: edit_recipe(p, it))
                 button_row.addWidget(edit_btn)
-                remove_btn = QPushButton("Remove from printer")
-                if item.get("mod"):
-                    remove_btn.clicked.connect(
-                        lambda _c=False, it=item, p=printer: remove_item(p, it))
-                else:
-                    remove_btn.setEnabled(False)
-                    remove_btn.setToolTip(
-                        "Vanilla items can't be removed; the integrator only adds items.")
+                remove_btn = QPushButton("Remove Item")
+                remove_btn.clicked.connect(
+                    lambda _c=False, it=item, p=printer: remove_item(p, it))
+                remove_btn.setToolTip("Removes this recipe from the printer.")
                 button_row.addWidget(remove_btn)
+                del_cat = QPushButton("Delete Category")
+                del_cat.clicked.connect(
+                    lambda _c=False, g=groups[gp], p=printer: remove_category(p, g))
+                del_cat.setToolTip(
+                    f"Removes every recipe in {groups[gp]['label']} from this printer.")
+                button_row.addWidget(del_cat)
                 button_row.addStretch(1)
                 add_btn = QPushButton("+ Add Item")
                 add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
@@ -1875,12 +1992,26 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def remove_item(printer: str, item: dict) -> None:
-            if not item.get("mod"):
-                return
             for index, entry in enumerate(open_state[printer]):
                 if entry is item:
                     del open_state[printer][index]
                     break
+            state["order_changed"].add(printer)
+            refresh()
+
+        def remove_category(printer: str, group: dict) -> None:
+            entries = group.get("entries") or []
+            if not entries:
+                return
+            if QMessageBox.question(
+                    dialog, "Delete Category",
+                    f"Remove all {len(entries)} recipe(s) in {group['label']} "
+                    f"from {printer}?") != QMessageBox.Yes:
+                return
+            remove_ids = {id(item) for _flat, item in entries}
+            open_state[printer] = [entry for entry in open_state[printer]
+                                   if id(entry) not in remove_ids]
+            state["index"] = 0
             state["order_changed"].add(printer)
             refresh()
 
@@ -1932,7 +2063,7 @@ class AOYWindow(QMainWindow):
                                     if entry.get("blueprint_path")]
                     vanilla_refs = [entry.get("blueprint_path") for entry in all_items[printer]
                                     if entry.get("blueprint_path")]
-                    if desired_refs and desired_refs != vanilla_refs:
+                    if desired_refs != vanilla_refs:
                         try:
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
                         except (ValueError, OSError) as exc:

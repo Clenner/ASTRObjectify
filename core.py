@@ -1734,10 +1734,12 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
 
 
 def set_printer_blueprints(workspace_path: str | Path, printer: str, ordered_refs,
-                           root: str | Path | None = None) -> Path:
+                           root: str | Path | None = None,
+                           exact: bool = True) -> Path:
     """Override a printer asset with an exact, ordered blueprint list.
 
-    Refs the caller omits are kept after the listed ones so nothing is lost.
+    With ``exact=True`` (the default) refs the caller omits are removed;
+    pass ``exact=False`` to keep them after the listed ones.
     """
     try:
         target = PRINTER_TARGETS[printer]
@@ -1752,7 +1754,10 @@ def set_printer_blueprints(workspace_path: str | Path, printer: str, ordered_ref
         json.dump(refs, fh)
         refs_file = Path(fh.name)
     try:
-        _aoytrade_json("printer-set", staged, target["prop"], refs_file)
+        args = ["printer-set", staged, target["prop"], refs_file]
+        if exact:
+            args.append("exact")
+        _aoytrade_json(*args)
     finally:
         refs_file.unlink(missing_ok=True)
     return staged
