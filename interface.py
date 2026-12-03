@@ -664,6 +664,16 @@ class AOYWindow(QMainWindow):
         other_bases = [base for base in parts
                        if base != trade_base and base not in printer_bases]
 
+        item_bases = [base for base in other_bases
+                      if any(kind == "Item" or "/Items/" in ref
+                             for ref, kind in parts.get(base, []))]
+        blueprint_bases = [base for base in other_bases
+                           if base not in item_bases
+                           and any(kind == "Blueprint"
+                                   for _ref, kind in parts.get(base, []))]
+        file_bases = [base for base in other_bases
+                      if base not in item_bases and base not in blueprint_bases]
+
         mod_name = metafile.get("mod_name") or self.active_mod.name
         version = metafile.get("version") or ""
         modules: list[tuple[str, str, object]] = [
@@ -675,9 +685,15 @@ class AOYWindow(QMainWindow):
         if printer_bases:
             modules.append(("Printer\nRecipes", f"{len(printer_bases)} printer file(s)",
                             self.edit_printer_recipes))
-        if other_bases:
-            modules.append(("Items &\nFiles", f"{len(other_bases)} asset(s)",
-                            lambda: self.show_part_list("Items & Files", other_bases)))
+        if item_bases:
+            modules.append(("Items", f"{len(item_bases)} item file(s)",
+                            lambda: self.show_part_list("Items", item_bases)))
+        if blueprint_bases:
+            modules.append(("Blueprints", f"{len(blueprint_bases)} blueprint file(s)",
+                            lambda: self.show_part_list("Blueprints", blueprint_bases)))
+        if file_bases:
+            modules.append(("Files", f"{len(file_bases)} asset(s)",
+                            lambda: self.show_part_list("Files", file_bases)))
 
         columns = 4
         for index, (heading, subtitle, action) in enumerate(modules):
@@ -1070,6 +1086,11 @@ class AOYWindow(QMainWindow):
             warning.setObjectName("warning")
             warning.setWordWrap(True)
             detail_col.addWidget(warning)
+            if not rows:
+                empty = QLabel("No trades in this category yet. Use + Add Trade.")
+                empty.setObjectName("detailHint")
+                empty.setWordWrap(True)
+                detail_col.addWidget(empty)
             if rows:
                 row = rows[state["index"]]
                 title = QLabel(row["display"])
@@ -1339,31 +1360,50 @@ class AOYWindow(QMainWindow):
             reload_sections(label, new_index)
 
         def add_category() -> None:
+            nonlocal resource_catalog
             try:
                 target = stage_target()
                 current = core.read_trade_sections(target)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
-            used = {sec["key_ref"] for sec in current}
-            candidates: dict[int, str] = {}
+            existing_labels = {sec["label"].casefold() for sec in current}
+            candidates: list[tuple[str, int | None, str | None]] = []
+            seen: set[str] = set()
             for sec in current:
                 for row in sec["rows"]:
-                    if row["ref"] not in used:
-                        candidates.setdefault(row["ref"], row["display"])
+                    key = (row.get("leaf") or row["display"]).casefold()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((row["display"], row["ref"], None))
+            if resource_catalog is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    resource_catalog = core.resource_trade_items()
+                except (ValueError, OSError):
+                    resource_catalog = []
+                finally:
+                    QApplication.restoreOverrideCursor()
+            for entry in resource_catalog:
+                key = entry["name"].casefold()
+                if key in seen or key in existing_labels:
+                    continue
+                seen.add(key)
+                candidates.append((entry["name"], None, entry["path"]))
             if not candidates:
                 QMessageBox.information(
                     dialog, "New Category",
-                    "No unused trade items are available as a category key.")
+                    "No unused items are available as a category key.")
                 return
             form = QDialog(dialog)
             form.setWindowTitle("New Trade Category")
             form.setMinimumWidth(340)
             form_layout = QFormLayout(form)
             picker = QComboBox()
-            for ref, display in sorted(candidates.items(),
-                                       key=lambda kv: kv[1].casefold()):
-                picker.addItem(display, ref)
+            for display, ref, path in sorted(candidates,
+                                             key=lambda c: c[0].casefold()):
+                picker.addItem(display, (ref, path))
             form_layout.addRow("Category item:", picker)
             form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             form_layout.addRow(form_buttons)
@@ -1371,9 +1411,10 @@ class AOYWindow(QMainWindow):
             form_buttons.rejected.connect(form.reject)
             if form.exec() != QDialog.Accepted:
                 return
-            ref = picker.currentData()
+            ref, path = picker.currentData()
             try:
-                sections = core.add_trade_section(target, ref)
+                sections = core.add_trade_section(
+                    target, ref if ref is not None else path)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Add Category", str(exc))
                 return

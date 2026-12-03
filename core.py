@@ -962,7 +962,15 @@ def add_trade_section(uasset_path: str | Path, key_item: str | int,
     if asset.suffix.lower() != ".uasset" or not uexp_path.is_file():
         raise ValueError(f"Trade table needs its .uasset + .uexp pair: {asset}")
     sections = read_trade_sections(asset)
-    key_ref = _resolve_item_ref(key_item, asset)
+    try:
+        key_ref = _resolve_item_ref(key_item, asset)
+    except ValueError:
+        if not isinstance(key_item, str) or not key_item.startswith("/Game/"):
+            raise
+        imported = _aoytrade_json("add-import", asset, key_item)
+        key_ref = int(imported.get("item_ref", 0))
+        if key_ref == 0:
+            raise ValueError(f"Could not import trade category item: {key_item}")
     if any(sec["key_ref"] == key_ref for sec in sections):
         raise ValueError("That section already exists.")
     if not isinstance(value, (int, float)) or not 0 <= float(value) <= 1000000:

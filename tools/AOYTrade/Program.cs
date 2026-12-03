@@ -26,6 +26,7 @@
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
 //   catalog <files.json>                                     read ItemCatalogData rows for many item assets
 //   ensure-int <f> <ExportName> <PropName> <int>             set an int prop, adding it if missing
+//   add-import <f> <object_path>                             ensure an import and print its ref
 //   bytecode <file.uasset> [name-filter]                     dump parsed blueprint bytecode as JSON
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
@@ -1435,6 +1436,74 @@ if (command == "ensure-int")
         prop = propName,
         value = intVal,
         added,
+    }));
+    return 0;
+}
+
+if (command == "add-import")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade add-import <file.uasset> <object_path>");
+        return 2;
+    }
+    string objPath = args[2];
+    var bits = objPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+    if (bits.Length < 2)
+    {
+        Console.Error.WriteLine("Object path must include at least a package and object name.");
+        return 2;
+    }
+    string objName = bits[^1];
+    string pkgPath = bits[^2] == objName ? "/" + string.Join('/', bits[..^1]) : objPath;
+    for (int i = 0; i < asset.Imports.Count; i++)
+    {
+        string imported = ImportObjectPath(asset, -i - 1);
+        if (string.Equals(imported, objPath, StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                file = path, object_path = objPath, item_ref = -i - 1, added = false,
+            }));
+            return 0;
+        }
+    }
+    FPackageIndex EnsurePackage(string pkg)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Package", new FPackageIndex(0), pkg, false, asset));
+    }
+    FPackageIndex EnsureClass(FPackageIndex packageRef, string name)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ObjectName.ToString() == name
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, name, false, asset));
+    }
+    var pkgRef = EnsurePackage(pkgPath);
+    var clsRef = EnsureClass(pkgRef, objName);
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, object_path = objPath, item_ref = clsRef.Index, added = true,
     }));
     return 0;
 }
