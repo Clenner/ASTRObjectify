@@ -73,7 +73,6 @@ recipes and trade values, then export a ready-to-play package.</p>
 """
 
 CREDITS = (
-    ("OpenCode", "AI coding agent (implementation, tooling and UI)."),
     ("Clenner0", ""),
     ("Lynk", ""),
 )
