@@ -1630,9 +1630,11 @@ class AOYWindow(QMainWindow):
                 if ref in present:
                     continue
                 source = catalog.get(ref)
+                leaf = ref.rsplit("/", 1)[-1]
                 entry = dict(source) if source else {
-                    "item_name": ref.rsplit("/", 1)[-1],
-                    "blueprint_name": ref.rsplit("/", 1)[-1],
+                    "item_name": leaf,
+                    "blueprint_name": leaf,
+                    "display_name": core.pretty_item_name(leaf),
                     "recipe_file": "",
                     "recipe_export": "",
                     "ingredients": [],
@@ -2092,7 +2094,10 @@ class AOYWindow(QMainWindow):
                              if e.get("item_ref") == ref), "") or "?"))
 
             form = QDialog(dialog)
-            form.setWindowTitle(f"Recipe — {item.get('item_name') or ''}")
+            form.setWindowTitle(
+                "Recipe — " + (item.get("display_name")
+                               or core.pretty_item_name(
+                                   item.get("item_name") or "")))
             form.setMinimumSize(560, 440)
             form_layout = QVBoxLayout(form)
             form_layout.addWidget(QLabel(
