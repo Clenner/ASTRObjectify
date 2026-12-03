@@ -200,6 +200,8 @@ class AOYWindow(QMainWindow):
             QPushButton#rowbtn:disabled { color: #6b7280; border-color: #2a3040; }
             QPushButton#navbtn { padding: 8px 12px; font-size: 14px; border-radius: 8px; text-align: left; }
             QPushButton#navbtn:checked { background-color: #1b2e52; border: 2px solid #4d6fb5; }
+            QPushButton#module { text-align: left; padding: 16px; font-size: 15px; border-radius: 14px; }
+            QPushButton#module:hover { background-color: #1b2e52; }
             QPushButton#square { border-radius: 6px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
             QPushButton#square:hover { background-color: #1b2e52; }
             QPushButton#square:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
@@ -550,12 +552,18 @@ class AOYWindow(QMainWindow):
             metafile = core.read_mod_metafile(self.active_mod)
             package_name = metafile.get("package_folder") or ""
         except (ValueError, OSError):
+            metafile = {}
             package_name = ""
         while self.tiles_grid.count():
             item = self.tiles_grid.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        for column in range(8):
+            self.tiles_grid.setColumnStretch(column, 0)
+        for row in range(32):
+            self.tiles_grid.setRowStretch(row, 0)
+        self.tiles_grid.setSpacing(12)
         self._part_groups = {}
         package = self.active_mod / package_name if package_name else None
         if package is not None and package.is_dir():
@@ -563,16 +571,70 @@ class AOYWindow(QMainWindow):
                 self._part_groups = core.list_mod_parts(package)
             except OSError:
                 self._part_groups = {}
-        if not self._part_groups:
-            return
-        columns = 3
-        for index, (base, entries) in enumerate(self._part_groups.items()):
-            pretty = base.replace("_", " ")
-            kinds = sorted({kind for _, kind in entries})
-            tile = QPushButton(f"{pretty}\n{len(entries)} file(s) • {' • '.join(kinds)}")
-            tile.setMinimumSize(180, 84)
-            tile.clicked.connect(lambda _checked=False, key=base: self.show_part_detail(key))
+
+        parts = dict(self._part_groups)
+        trade_base = core.TRADE_VALUE_TABLE_LEAF
+        printer_bases = [base for base in parts
+                         if base == "BackpackRail"
+                         or base.startswith("Printer_Breadboards_")]
+        other_bases = [base for base in parts
+                       if base != trade_base and base not in printer_bases]
+
+        mod_name = metafile.get("mod_name") or self.active_mod.name
+        version = metafile.get("version") or ""
+        modules: list[tuple[str, str, object]] = [
+            ("Mod Metadata", f"{mod_name} {version}".strip(), self.edit_metadata),
+        ]
+        if trade_base in parts:
+            modules.append(("Trade Platform\nRecipe", "Trade values",
+                            self._open_trade_module))
+        if printer_bases:
+            modules.append(("Printer\nRecipes", f"{len(printer_bases)} printer file(s)",
+                            self.edit_printer_recipes))
+        if other_bases:
+            modules.append(("Items &\nFiles", f"{len(other_bases)} asset(s)",
+                            lambda: self.show_part_list("Items & Files", other_bases)))
+
+        columns = 4
+        for index, (heading, subtitle, action) in enumerate(modules):
+            tile = QPushButton(f"{heading}\n\n{subtitle}")
+            tile.setObjectName("module")
+            tile.setFixedSize(170, 170)
+            tile.setToolTip(f"{heading.replace(chr(10), ' ')} \u2014 {subtitle}")
+            tile.clicked.connect(lambda _checked=False, a=action: a())
             self.tiles_grid.addWidget(tile, index // columns, index % columns)
+        self.tiles_grid.setColumnStretch(columns, 1)
+        self.tiles_grid.setRowStretch((len(modules) + columns - 1) // columns, 1)
+
+    def _open_trade_module(self) -> None:
+        table = self._mod_trade_table()
+        if table is not None:
+            self.edit_trade_values(table)
+
+    def show_part_list(self, title: str, bases: list[str]) -> None:
+        if not bases:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle(title)
+        dialog.setMinimumSize(640, 420)
+        layout = QVBoxLayout(dialog)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        columns = 4
+        for index, base in enumerate(sorted(bases, key=str.casefold)):
+            button = QPushButton(base.replace("_", " "))
+            button.setMinimumSize(150, 64)
+            button.clicked.connect(
+                lambda _checked=False, key=base: (
+                    dialog.accept(), self.show_part_detail(key)))
+            grid.addWidget(button, index // columns, index % columns)
+        layout.addLayout(grid)
+        layout.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def show_part_detail(self, base: str) -> None:
         entries = self._part_groups.get(base, [])
