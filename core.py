@@ -714,6 +714,8 @@ def pretty_item_name(leaf: str) -> str:
     text = text.replace("_", " ")
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
     return ITEM_NAME_OVERRIDES.get(text, text) or leaf
 
 
@@ -893,12 +895,15 @@ def _section_from_api(entry: dict) -> dict:
             "display": pretty_item_name(name),
             "leaf": name,
             "ref": ref,
+            "path": str(row.get("item_path") or ""),
             "value": float(row["value"]),
             "key": (key_ref, ref),
         })
     return {
         "key_ref": key_ref,
         "label": trade_section_label(text=str(entry.get("key_name") or "")),
+        "key_path": str(entry.get("key_path") or ""),
+        "key_name": str(entry.get("key_name") or ""),
         "count": len(rows),
         "rows": rows,
     }
@@ -1359,7 +1364,13 @@ def resource_trade_items(root: str | Path | None = None) -> list[dict]:
     for entry in _t1_packaged_items(root):
         add(entry["name"], entry["path"])
 
-    return sorted(items.values(), key=lambda entry: entry["name"].casefold())
+    result = sorted(items.values(), key=lambda entry: entry["name"].casefold())
+    names = item_display_names(result, root)
+    for entry in result:
+        package = entry["path"].rsplit("/", 1)[0]
+        entry["display_name"] = (names.get(package)
+                                 or pretty_item_name(entry["name"]))
+    return result
 
 
 PRINTER_TARGETS: dict[str, dict[str, str]] = {
@@ -1506,6 +1517,8 @@ def _load_printer_catalog_cache(path: Path) -> dict[str, dict]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if data.get("version") != 3:
+        return {}
     files = data.get("files")
     return files if isinstance(files, dict) else {}
 
@@ -1514,7 +1527,7 @@ def _save_printer_catalog_cache(path: Path, files: dict[str, dict]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps({"version": 1, "files": files}, indent=1),
+        temp.write_text(json.dumps({"version": 3, "files": files}, indent=1),
                         encoding="utf-8")
         temp.replace(path)
     except OSError:
@@ -1585,6 +1598,7 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
         flat = [item for items in entries.values() for item in items]
     else:
         flat = list(entries)
+    display_names = item_display_names(flat, root)
     extracted = get_extracted_game_path(root)
     cache_file = _printer_catalog_cache_file(root)
     cache = _load_printer_catalog_cache(cache_file)
@@ -1643,9 +1657,12 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
         if not category:
             return None
         sequence = int(entry.get("category_sequence") or 0)
+        label = (display_names.get(package)
+                 or entry.get("display_name")
+                 or pretty_item_name(package.rsplit("/", 1)[-1]))
         return {
             "row_key": f"{category}#{sequence}",
-            "row_label": package.rsplit("/", 1)[-1],
+            "row_label": label,
             "category": category,
             "sequence": sequence,
             "base_package": package,
@@ -1661,6 +1678,9 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
         else:
             info = dict(info)
         entry = by_package.get(package) or {}
+        info["display_name"] = (display_names.get(package)
+                                or entry.get("display_name")
+                                or pretty_item_name(package.rsplit("/", 1)[-1]))
         info["variation"] = int(entry.get("variation_sequence") or 0)
         info["is_base"] = bool(entry.get("is_base"))
         info["catalog_export"] = entry.get("catalog_export") or "ItemCatalogData_0"
@@ -1673,6 +1693,202 @@ def _game_rel_for_package(package: str) -> str | None:
     if not package.startswith("/Game/"):
         return None
     return "Astro/Content/" + package[len("/Game/"):] + ".uasset"
+
+
+def _item_name_cache_file(root: str | Path | None = None) -> Path:
+    return get_extracted_game_path(root).parent / "item_name_cache.json"
+
+
+def _load_item_name_cache(path: Path) -> dict[str, dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if data.get("version") != 2:
+        return {}
+    files = data.get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def _save_item_name_cache(path: Path, files: dict[str, dict]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps({"version": 2, "files": files}, indent=1),
+                        encoding="utf-8")
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def _display_name_scan(files: Sequence[Path], cache: dict[str, dict]) -> None:
+    wanted: dict[str, Path] = {}
+    for path in files:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            wanted[str(resolved)] = resolved
+
+    stale: list[Path] = []
+    for name, path in wanted.items():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        cached = cache.get(name)
+        if isinstance(cached, dict) \
+                and cached.get("mtime") == stat.st_mtime \
+                and cached.get("size") == stat.st_size \
+                and cached.get("display_name"):
+            continue
+        stale.append(path)
+    if not stale:
+        return
+
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump({"files": [str(path) for path in stale]}, fh)
+        list_file = Path(fh.name)
+    try:
+        data = _aoytrade_json("display-names", list_file)
+    finally:
+        list_file.unlink(missing_ok=True)
+
+    found = {str(entry.get("file")): entry
+             for entry in data.get("entries", [])
+             if isinstance(entry, dict) and entry.get("file")}
+    for path in stale:
+        name = str(path)
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entry = found.get(name) or {}
+        cache[name] = {
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "package": str(entry.get("package") or ""),
+            "display_name": str(entry.get("display_name") or ""),
+        }
+
+
+_ITEM_TYPE_INDEX: dict[str, dict[str, Path]] = {}
+
+
+def _item_type_index(extracted: Path) -> dict[str, Path]:
+    key = str(extracted)
+    index = _ITEM_TYPE_INDEX.get(key)
+    if index is None:
+        index = {}
+        base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
+        if base.is_dir():
+            for candidate in base.rglob("*.uasset"):
+                index.setdefault(candidate.name.casefold(), candidate)
+        _ITEM_TYPE_INDEX[key] = index
+    return index
+
+
+def _package_for_asset(path: Path, extracted: Path) -> str:
+    try:
+        rel = path.resolve().relative_to(extracted.resolve())
+    except (OSError, ValueError):
+        return ""
+    text = rel.as_posix()
+    prefix = "Astro/Content/"
+    if not text.startswith(prefix):
+        return ""
+    text = text[len(prefix):]
+    if text.lower().endswith(".uasset"):
+        text = text[:-7]
+    return "/Game/" + text
+
+
+def item_display_names(entries, root: str | Path | None = None) -> dict[str, str]:
+    """Map item package paths to their in-game display names.
+
+    ``entries`` is any iterable of dicts carrying ``path`` or ``item_path``.
+    """
+    extracted = get_extracted_game_path(root)
+    cache_file = _item_name_cache_file(root)
+    cache = _load_item_name_cache(cache_file)
+    files: dict[str, Path] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item_path = str(entry.get("item_path") or "")
+        package = str(entry.get("path") or "")
+        if item_path and not package:
+            package = item_path.rsplit("/", 1)[0]
+        elif package and _catalog_file_for_package(package, extracted) is None:
+            parts = package.rsplit("/", 2)
+            if len(parts) >= 2 and parts[-1] == parts[-2]:
+                package = package.rsplit("/", 1)[0]
+        if not package:
+            continue
+        path = _catalog_file_for_package(package, extracted)
+        if path is not None:
+            files.setdefault(str(path), path)
+    _display_name_scan(list(files.values()), cache)
+    result: dict[str, str] = {}
+    unresolved: list[tuple[str, Path]] = []
+    for path in files.values():
+        cached = cache.get(str(path)) or {}
+        package = str(cached.get("package") or "")
+        name = str(cached.get("display_name") or "")
+        if package and name:
+            result[package] = name
+        elif package:
+            unresolved.append((package, path))
+
+    # Components such as Seat_Medium carry no Name; the matching item-type
+    # asset under Items/ItemTypes does. Reuse it so the editor shows the
+    # same label the game does.
+    if unresolved:
+        index = _item_type_index(extracted)
+        fallback: dict[str, Path] = {}
+        for package, _path in unresolved:
+            leaf = package.rsplit("/", 1)[-1]
+            candidate = index.get((leaf + ".uasset").casefold())
+            if candidate is None:
+                continue
+            candidate_package = _package_for_asset(candidate, extracted)
+            if candidate_package and candidate_package != package:
+                fallback[candidate_package] = candidate
+        _display_name_scan(list(fallback.values()), cache)
+        for package, _path in unresolved:
+            leaf = package.rsplit("/", 1)[-1]
+            candidate = index.get((leaf + ".uasset").casefold())
+            if candidate is None:
+                continue
+            cached = cache.get(str(candidate.resolve())) or {}
+            name = str(cached.get("display_name") or "")
+            if name:
+                result[package] = name
+                original = cache.get(str(_path)) or {}
+                if original:
+                    original["display_name"] = name
+
+    _save_item_name_cache(cache_file, cache)
+    return result
+
+
+def trade_display_names(uasset_path: str | Path,
+                        root: str | Path | None = None) -> dict[str, str]:
+    try:
+        sections = read_trade_sections(uasset_path)
+    except (ValueError, OSError):
+        return {}
+    entries = []
+    for section in sections:
+        if section.get("key_path"):
+            entries.append({"path": section["key_path"]})
+        for row in section.get("rows", []):
+            if row.get("path"):
+                entries.append({"path": row["path"]})
+    return item_display_names(entries, root)
 
 
 def apply_printer_catalog_order(workspace_path: str | Path, printer: str,

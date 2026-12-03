@@ -25,6 +25,7 @@
 //   printer-set <f> <ExportName.PropPath> <refs.json>        set a printer's blueprint list/order
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
 //   catalog <files.json>                                     read ItemCatalogData rows for many item assets
+//   display-names <files.json>                               resolve item display names (string tables)
 //   ensure-int <f> <ExportName> <PropName> <int>             set an int prop, adding it if missing
 //   add-import <f> <object_path>                             ensure an import and print its ref
 //   bytecode <file.uasset> [name-filter]                     dump parsed blueprint bytecode as JSON
@@ -113,6 +114,7 @@ if (command == "catalog")
     }
 
     var catalogEntries = new List<object>();
+    var tableCache = new Dictionary<string, FStringTable?>();
     foreach (var file in catalogFiles)
     {
         UAsset itemAsset;
@@ -129,6 +131,9 @@ if (command == "catalog")
                 rel = rel[..^7];
             package = "/Game/" + rel;
         }
+        string displayName = contentRoot != null
+            ? ResolveDisplayName(itemAsset, contentRoot, tableCache)
+            : "";
 
         foreach (var exp in itemAsset.Exports)
         {
@@ -159,6 +164,7 @@ if (command == "catalog")
                 item_path = package.Length > 0
                     ? package + "/" + Path.GetFileNameWithoutExtension(file)
                     : "",
+                display_name = displayName,
                 catalog_export = exportName,
                 category,
                 category_name = category.Length > 0
@@ -174,6 +180,67 @@ if (command == "catalog")
         }
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { entries = catalogEntries }));
+    return 0;
+}
+
+if (command == "display-names")
+{
+    if (!File.Exists(path))
+    {
+        Console.Error.WriteLine($"Display list not found: {path}");
+        return 1;
+    }
+    var nameFiles = new List<string>();
+    try
+    {
+        using var ndoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        if (ndoc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in ndoc.RootElement.EnumerateArray())
+                if (e.GetString() is string s) nameFiles.Add(s);
+        }
+        else if (ndoc.RootElement.TryGetProperty("files", out var narr)
+                 && narr.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in narr.EnumerateArray())
+                if (e.GetString() is string s) nameFiles.Add(s);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad display list JSON: {ex.Message}");
+        return 2;
+    }
+
+    var nameEntries = new List<object>();
+    var nameTableCache = new Dictionary<string, FStringTable?>();
+    foreach (var file in nameFiles)
+    {
+        UAsset itemAsset;
+        try { itemAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+        string? contentRoot = FindContentRoot(file);
+        string package = "";
+        if (contentRoot != null)
+        {
+            string rel = Path.GetRelativePath(contentRoot, file).Replace('\\', '/');
+            if (rel.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
+                rel = rel[..^7];
+            package = "/Game/" + rel;
+        }
+        nameEntries.Add(new
+        {
+            file,
+            package,
+            item_path = package.Length > 0
+                ? package + "/" + Path.GetFileNameWithoutExtension(file)
+                : "",
+            display_name = contentRoot != null
+                ? ResolveDisplayName(itemAsset, contentRoot, nameTableCache)
+                : "",
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { entries = nameEntries }));
     return 0;
 }
 
@@ -271,6 +338,27 @@ if (command == "dump")
                 rows.Add(new { table = exp.ObjectName.ToString(), row = row.Name.ToString(), index = ri++, fields });
             }
         }
+        if (exp is StringTableExport ste && ste.Table != null)
+        {
+            try
+            {
+                foreach (var kv in ste.Table)
+                {
+                    if (kv.Key is null) continue;
+                    rows.Add(new
+                    {
+                        table = exp.ObjectName.ToString(),
+                        key = kv.Key.ToString(),
+                        value = kv.Value?.ToString() ?? "",
+                    });
+                }
+            }
+            catch
+            {
+                // Some expansion string tables use data UAssetAPI cannot
+                // enumerate safely; skip them instead of failing the dump.
+            }
+        }
         if (exp is NormalExport ne && ne.Data != null)
         {
             foreach (var prop in ne.Data)
@@ -306,6 +394,7 @@ if (command == "sections")
                     {
                         item_ref = rok.Value.Index,
                         item_name = ImportName(asset, rok.Value.Index),
+                        item_path = ImportPackagePath(asset, rok.Value.Index),
                         value = f.Value,
                     });
                 }
@@ -315,6 +404,7 @@ if (command == "sections")
         {
             key_ref = skey.Value.Index,
             key_name = ImportName(asset, skey.Value.Index),
+            key_path = ImportPackagePath(asset, skey.Value.Index),
             rows,
         });
     }
@@ -1237,6 +1327,7 @@ if (command == "recipe")
                 index = i,
                 item_ref = refv,
                 item_name = ImportName(asset, refv),
+                item_path = ImportPackagePath(asset, refv),
                 count = cnt,
             });
         }
@@ -1683,6 +1774,150 @@ if (command is "set-value" or "set-values")
     return 0;
 }
 
+string ResolveDisplayName(UAsset itemAsset, string contentRoot,
+                          Dictionary<string, FStringTable?> tableCache)
+{
+    try
+    {
+        TextPropertyData? nameProp = null;
+        TextPropertyData? descriptionProp = null;
+        foreach (var exp in itemAsset.Exports)
+        {
+            if (exp is not NormalExport ne || ne.Data == null) continue;
+            foreach (var prop in ne.Data)
+            {
+                if (prop is not TextPropertyData tp) continue;
+                string propName = prop.Name.ToString();
+                if (propName == "Name" && nameProp == null)
+                    nameProp = tp;
+                else if (descriptionProp == null
+                         && propName.Contains("Description", StringComparison.Ordinal))
+                    descriptionProp = tp;
+            }
+        }
+
+        FStringTable? LoadTable(string tablePath)
+        {
+            string packagePath = tablePath;
+            int dot = packagePath.LastIndexOf('.');
+            if (dot > 0) packagePath = packagePath[..dot];
+            var parts = packagePath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (parts.Count < 2 || parts[0] != "Game") return null;
+            string tableFile = Path.Combine(contentRoot,
+                string.Join('/', parts.Skip(1)) + ".uasset");
+            if (!tableCache.TryGetValue(tableFile, out var table))
+            {
+                table = null;
+                try
+                {
+                    var tableAsset = new UAsset(tableFile, EngineVersion.VER_UE4_27);
+                    foreach (var export in tableAsset.Exports)
+                    {
+                        if (export is StringTableExport ste)
+                        {
+                            table = ste.Table;
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    table = null;
+                }
+                tableCache[tableFile] = table;
+            }
+            return table;
+        }
+
+        string Lookup(string tablePath, string key)
+        {
+            if (tablePath.Length == 0 || key.Length == 0) return "";
+            var table = LoadTable(tablePath);
+            if (table == null) return "";
+            try
+            {
+                foreach (var kv in table)
+                {
+                    if (kv.Key is null) continue;
+                    if (kv.Key.ToString() == key)
+                        return kv.Value?.ToString() ?? "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
+            return "";
+        }
+
+        string ResolveText(TextPropertyData tp)
+        {
+            string key = tp.Value?.ToString() ?? "";
+            if (tp.HistoryType == TextHistoryType.Base)
+                return tp.CultureInvariantString?.ToString() ?? key;
+            if (tp.HistoryType == TextHistoryType.RawText)
+                return key;
+            if (tp.HistoryType != TextHistoryType.StringTableEntry)
+                return key;
+            string tablePath = tp.TableId?.ToString() ?? "";
+            return Lookup(tablePath, key);
+        }
+
+        if (nameProp != null)
+        {
+            string direct = ResolveText(nameProp);
+            if (direct.Length > 0) return direct;
+        }
+
+        // Some item types (for example the crafted Fault Finder) have no
+        // Name property. Their Description still points into a string table;
+        // derive the matching *_Name key from it.
+        if (descriptionProp != null
+            && descriptionProp.HistoryType == TextHistoryType.StringTableEntry)
+        {
+            string tablePath = descriptionProp.TableId?.ToString() ?? "";
+            string key = descriptionProp.Value?.ToString() ?? "";
+            if (tablePath.Length > 0 && key.Length > 0)
+            {
+                string stem = key;
+                foreach (var suffix in new[] { "_Description", "_Desc",
+                                               "_Tooltip", "_Subtitle" })
+                {
+                    if (stem.EndsWith(suffix, StringComparison.Ordinal))
+                    {
+                        stem = stem[..^suffix.Length];
+                        break;
+                    }
+                }
+                var candidates = new List<string> { stem + "_Name" };
+                string reduced = stem;
+                foreach (var qualifier in new[] { "CraftedFull", "FullCrafted",
+                                                  "Crafted", "Full", "Base",
+                                                  "Active", "Default", "Any",
+                                                  "Type1", "Type2", "Type3" })
+                {
+                    if (!reduced.Contains(qualifier, StringComparison.Ordinal))
+                        continue;
+                    reduced = reduced.Replace(qualifier, "",
+                        StringComparison.Ordinal);
+                    candidates.Add(reduced + "_Name");
+                }
+                foreach (var candidate in candidates)
+                {
+                    string value = Lookup(tablePath, candidate);
+                    if (value.Length > 0) return value;
+                }
+            }
+        }
+
+        return "";
+    }
+    catch
+    {
+        return "";
+    }
+}
+
 string FlatProp(PropertyData prop) => prop switch
 {
     FloatPropertyData f => f.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -1691,8 +1926,23 @@ string FlatProp(PropertyData prop) => prop switch
     ObjectPropertyData o => o.Value.ToString(),
     BoolPropertyData b => b.Value.ToString(),
     EnumPropertyData e => e.Value.ToString(),
+    TextPropertyData t => TextOf(t),
     _ => prop.GetType().Name,
 };
+
+string TextOf(TextPropertyData t)
+{
+    string source = t.CultureInvariantString?.ToString() ?? "";
+    if (!string.IsNullOrEmpty(source) && source != "None")
+        return source;
+    string value = t.Value?.ToString() ?? "";
+    string table = t.TableId?.ToString() ?? "";
+    if (t.HistoryType == TextHistoryType.StringTableEntry)
+        return $"StringTableEntry:{table}:{value}";
+    if (t.HistoryType == TextHistoryType.Base)
+        return $"Base:{t.Namespace}:{value}:{source}";
+    return value == "None" ? "" : value;
+}
 
 object DumpProp(PropertyData prop, int depth)
 {

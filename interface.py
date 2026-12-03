@@ -858,6 +858,20 @@ class AOYWindow(QMainWindow):
                                   "No trade sections found in this file.")
             return
 
+        def enrich(secs: list[dict]) -> list[dict]:
+            names = core.trade_display_names(table)
+            for section in secs:
+                section["display_label"] = (
+                    names.get(section.get("key_path") or "")
+                    or section["label"])
+                for trade_row in section["rows"]:
+                    trade_row["display_name"] = (
+                        names.get(trade_row.get("path") or "")
+                        or trade_row["display"])
+            return secs
+
+        sections = enrich(sections)
+
         def decompose(value: float) -> tuple[int, int]:
             best = (0, 1)
             best_err = abs(value)
@@ -1027,7 +1041,7 @@ class AOYWindow(QMainWindow):
             clear(top_row)
             for index, sec in enumerate(live_sections):
                 button = ReorderButton(index, move_section, kind="section")
-                button.setText(sec["label"])
+                button.setText(sec.get("display_label") or sec["label"])
                 button.setCheckable(True)
                 button.setObjectName("navbtn")
                 button.setChecked(sec["label"] == state["label"])
@@ -1063,7 +1077,8 @@ class AOYWindow(QMainWindow):
                     marker.setCheckable(True)
                     marker.setFixedSize(18, 18)
                     marker.setObjectName("pip")
-                    marker.setToolTip(row.get("leaf") or row["display"])
+                    marker.setToolTip(row.get("display_name")
+                                      or row.get("leaf") or row["display"])
                     marker.setChecked(flat == state["index"])
                     marker.clicked.connect(lambda _c=False, i=flat: select_row(i))
                     col_bar.addWidget(marker)
@@ -1071,7 +1086,8 @@ class AOYWindow(QMainWindow):
 
             # Main area: the selected trade row.
             clear(detail_col)
-            header_text = f"{section['label']} \u2014 {len(rows)} trade value(s)"
+            header_text = (f"{section.get('display_label') or section['label']} "
+                           f"\u2014 {len(rows)} trade value(s)")
             if groups:
                 header_text += f" \u00b7 {groups[gp]['label']}"
             header = QLabel(header_text)
@@ -1094,10 +1110,11 @@ class AOYWindow(QMainWindow):
                 detail_col.addWidget(empty)
             if rows:
                 row = rows[state["index"]]
-                title = QLabel(row["display"])
+                title = QLabel(row.get("display_name") or row["display"])
                 title.setObjectName("detailTitle")
                 title.setWordWrap(True)
-                title.setToolTip(row.get("leaf") or row["display"])
+                title.setToolTip(row.get("display_name")
+                                 or row.get("leaf") or row["display"])
                 detail_col.addWidget(title)
                 value = edits.get(row["key"], float(row["value"]))
                 start_in, start_out = decompose(value)
@@ -1175,7 +1192,7 @@ class AOYWindow(QMainWindow):
                             select_index: int = 0) -> None:
             nonlocal live_sections
             try:
-                live_sections = core.read_trade_sections(table)
+                live_sections = enrich(core.read_trade_sections(table))
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
@@ -1201,7 +1218,7 @@ class AOYWindow(QMainWindow):
             return table
 
         def section_position(label: str) -> tuple[list, int | None]:
-            current = core.read_trade_sections(table)
+            current = enrich(core.read_trade_sections(table))
             for pos, sec in enumerate(current):
                 if sec["label"] == label:
                     return current, pos
@@ -1270,7 +1287,7 @@ class AOYWindow(QMainWindow):
             owned = {row["ref"] for row in current[pos]["rows"]}
             section_names = {(row.get("leaf") or row["display"]).casefold()
                              for row in current[pos]["rows"]}
-            candidates: list[tuple[str, int | None, str | None]] = []
+            candidates: list[tuple[str, int | None, str | None, str]] = []
             seen: set[str] = set()
             for sec in current:
                 for row in sec["rows"]:
@@ -1280,7 +1297,9 @@ class AOYWindow(QMainWindow):
                     if key in seen:
                         continue
                     seen.add(key)
-                    candidates.append((row["display"], row["ref"], None))
+                    candidates.append((row.get("display_name") or row["display"],
+                                       row["ref"], None,
+                                       row.get("leaf") or row["display"]))
             if resource_catalog is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
@@ -1294,18 +1313,22 @@ class AOYWindow(QMainWindow):
                 if key in seen or key in section_names:
                     continue
                 seen.add(key)
-                candidates.append((entry["name"], None, entry["path"]))
+                candidates.append((entry.get("display_name")
+                                   or core.pretty_item_name(entry["name"]),
+                                   None, entry["path"], entry["name"]))
             if not candidates:
                 QMessageBox.information(dialog, "Add Trade",
                                         "Every known item is already in this section.")
                 return
             form = QDialog(dialog)
-            form.setWindowTitle(f"Add Trade \u2014 {label}")
+            form.setWindowTitle(
+                f"Add Trade \u2014 {current[pos].get('display_label') or label}")
             form.setMinimumWidth(340)
             form_layout = QFormLayout(form)
             picker = QComboBox()
-            for display, ref, path in sorted(candidates, key=lambda c: c[0].casefold()):
-                picker.addItem(display, (ref, path, display))
+            for display, ref, path, internal in sorted(
+                    candidates, key=lambda c: c[0].casefold()):
+                picker.addItem(display, (ref, path, internal))
             form_layout.addRow("Item:", picker)
             form_in = QSpinBox()
             form_in.setRange(0, 9)
@@ -1321,7 +1344,7 @@ class AOYWindow(QMainWindow):
             form_buttons.rejected.connect(form.reject)
             if form.exec() != QDialog.Accepted:
                 return
-            ref, path, name = picker.currentData()
+            ref, path, internal_name = picker.currentData()
             value = form_in.value() / form_out.value()
             try:
                 target = stage_target()
@@ -1329,7 +1352,7 @@ class AOYWindow(QMainWindow):
                     core.add_trade_row(target, pos, ref, value)
                 else:
                     core.add_trade_rows_bulk(target, pos, [{
-                        "name": name, "path": path, "value": value}])
+                        "name": internal_name, "path": path, "value": value}])
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Add Trade", str(exc))
                 return
@@ -1341,7 +1364,7 @@ class AOYWindow(QMainWindow):
                 return
             if QMessageBox.question(
                     dialog, "Delete Trade",
-                    f"Remove {row['display']} from {label}?") != QMessageBox.Yes:
+                    f"Remove {row.get('display_name') or row['display']} from {label}?") != QMessageBox.Yes:
                 return
             try:
                 target = stage_target()
@@ -1364,7 +1387,7 @@ class AOYWindow(QMainWindow):
             nonlocal resource_catalog
             try:
                 target = stage_target()
-                current = core.read_trade_sections(target)
+                current = enrich(core.read_trade_sections(target))
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
@@ -1377,7 +1400,8 @@ class AOYWindow(QMainWindow):
                     if key in seen:
                         continue
                     seen.add(key)
-                    candidates.append((row["display"], row["ref"], None))
+                    candidates.append((row.get("display_name") or row["display"],
+                                       row["ref"], None))
             if resource_catalog is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
@@ -1391,7 +1415,9 @@ class AOYWindow(QMainWindow):
                 if key in seen or key in existing_labels:
                     continue
                 seen.add(key)
-                candidates.append((entry["name"], None, entry["path"]))
+                candidates.append((entry.get("display_name")
+                                   or core.pretty_item_name(entry["name"]),
+                                   None, entry["path"]))
             if not candidates:
                 QMessageBox.information(
                     dialog, "New Category",
@@ -1435,7 +1461,8 @@ class AOYWindow(QMainWindow):
                 return
             if QMessageBox.question(
                     dialog, "Delete Category",
-                    f"Delete {label} and its {count} trade(s)?") != QMessageBox.Yes:
+                    f"Delete {current[pos].get('display_label') or label} "
+                    f"and its {count} trade(s)?") != QMessageBox.Yes:
                 return
             try:
                 core.remove_trade_section(target, pos)
@@ -1501,7 +1528,7 @@ class AOYWindow(QMainWindow):
 
         def on_save() -> None:
             try:
-                current = core.read_trade_sections(table)
+                current = enrich(core.read_trade_sections(table))
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
@@ -1636,6 +1663,7 @@ class AOYWindow(QMainWindow):
                 entry["catalog_variation"] = int(info.get("variation") or 0)
                 entry["catalog_base_package"] = info.get("base_package") or ""
                 entry["catalog_export"] = info.get("catalog_export") or "ItemCatalogData_0"
+                entry["display_name"] = info.get("display_name") or ""
             else:
                 entry["catalog_row"] = None
                 entry["catalog_label"] = "Other"
@@ -1644,12 +1672,26 @@ class AOYWindow(QMainWindow):
                 entry["catalog_variation"] = 0
                 entry["catalog_base_package"] = ""
                 entry["catalog_export"] = "ItemCatalogData_0"
+                entry["display_name"] = ""
 
         for name in printers:
             for entry in open_state[name]:
                 apply_catalog_info(entry)
         for entry in catalog.values():
             apply_catalog_info(entry)
+
+        ingredient_entries = [g for entries in open_state.values()
+                              for entry in entries
+                              for g in entry.get("ingredients", [])]
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            ingredient_names = core.item_display_names(
+                [{"item_path": g.get("item_path")} for g in ingredient_entries
+                 if g.get("item_path")])
+        except (ValueError, OSError):
+            ingredient_names = {}
+        finally:
+            QApplication.restoreOverrideCursor()
 
         # Display the printer in the same order the game uses: the printer's
         # own catalog category first, then other categories, each by catalog
@@ -1908,7 +1950,7 @@ class AOYWindow(QMainWindow):
             col_bar.addStretch(1)
             if groups:
                 for flat, item in groups[gp]["entries"]:
-                    tip = item.get("item_name") or "?"
+                    tip = (item.get("display_name") or item.get("item_name") or "?")
                     if item.get("mod"):
                         tip += "\n(added by this mod)"
                     marker = ReorderButton(flat, move_recipe)
@@ -1949,7 +1991,8 @@ class AOYWindow(QMainWindow):
                 detail_col.addWidget(warning)
             item = items[state["index"]] if items else None
             if item is not None:
-                name_label = QLabel(item.get("item_name") or "?")
+                name_label = QLabel(item.get("display_name")
+                                    or item.get("item_name") or "?")
                 name_label.setObjectName("detailTitle")
                 name_label.setWordWrap(True)
                 path = item.get("blueprint_path") or item.get("item_path") or ""
@@ -2001,6 +2044,12 @@ class AOYWindow(QMainWindow):
                 return recipe_edits[key]
             return item.get("ingredients", [])
 
+        def ingredient_label(g: dict) -> str:
+            path = g.get("item_path") or ""
+            package = path.rsplit("/", 1)[0] if path else ""
+            return (ingredient_names.get(package)
+                    or core.pretty_item_name(g.get("item_name") or "?"))
+
         def recipe_summary(item: dict) -> str:
             if not item.get("recipe_file") or not item.get("recipe_export"):
                 return "—"
@@ -2008,7 +2057,8 @@ class AOYWindow(QMainWindow):
             if not ingredients:
                 return "(no ingredients)"
             return ", ".join(
-                f"{float(g['count']):g}× {g['item_name']}" for g in ingredients)
+                f"{float(g['count']):g}× {ingredient_label(g)}"
+                for g in ingredients)
 
         def edit_recipe(printer: str, item: dict) -> None:
             if item is None:
@@ -2027,6 +2077,19 @@ class AOYWindow(QMainWindow):
                 return
             current = [dict(g) for g in effective_ingredients(item)]
             used_refs = {g["item_ref"] for g in current}
+            import_paths = {entry["item_ref"]: str(entry.get("object_path") or "")
+                            for entry in available}
+            display_names = core.item_display_names(
+                [{"item_path": path} for path in import_paths.values()
+                 if path.startswith("/Game/")])
+
+            def display_for_ref(ref) -> str:
+                path = import_paths.get(ref) or ""
+                package = path.rsplit("/", 1)[0] if path else ""
+                return (display_names.get(package)
+                        or core.pretty_item_name(next(
+                            (e.get("item_name") for e in available
+                             if e.get("item_ref") == ref), "") or "?"))
 
             form = QDialog(dialog)
             form.setWindowTitle(f"Recipe — {item.get('item_name') or ''}")
@@ -2070,7 +2133,7 @@ class AOYWindow(QMainWindow):
                         return
 
             for ingredient in current:
-                add_ingredient_row(ingredient.get("item_name") or "?",
+                add_ingredient_row(display_for_ref(ingredient.get("item_ref", 0)),
                                    ingredient.get("item_ref", 0),
                                    ingredient.get("count", 1))
 
@@ -2078,8 +2141,10 @@ class AOYWindow(QMainWindow):
             picker = QComboBox()
             choices = [entry for entry in available
                        if entry.get("item_ref") not in used_refs]
-            for entry in sorted(choices, key=lambda e: e.get("item_name", "").casefold()):
-                picker.addItem(entry.get("item_name") or "?", entry.get("item_ref"))
+            for entry in sorted(choices,
+                                key=lambda e: display_for_ref(e.get("item_ref")).casefold()):
+                picker.addItem(display_for_ref(entry.get("item_ref")),
+                               entry.get("item_ref"))
             add_row.addWidget(picker, 1)
 
             def on_add_ingredient() -> None:
@@ -2127,8 +2192,14 @@ class AOYWindow(QMainWindow):
             form.setMinimumWidth(360)
             form_layout = QFormLayout(form)
             picker = QComboBox()
-            for entry in sorted(candidates, key=lambda e: (e.get("item_name") or "").casefold()):
-                name = entry.get("item_name") or entry.get("blueprint_name") or "?"
+            for entry in sorted(candidates,
+                                key=lambda e: (e.get("display_name")
+                                               or core.pretty_item_name(
+                                                   e.get("item_name") or ""))
+                                .casefold()):
+                name = (entry.get("display_name")
+                        or core.pretty_item_name(entry.get("item_name") or "")
+                        or entry.get("blueprint_name") or "?")
                 picker.addItem(name, entry)
             form_layout.addRow("Item:", picker)
             form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
