@@ -86,7 +86,8 @@ HELP_BODY = """
   <li><b>Mod Metadata</b> &mdash; name, version, author, priority.</li>
   <li><b>Trade Platform Recipe</b> &mdash; appears once the mod has a staged trade table.</li>
   <li><b>Printer Recipes</b> &mdash; appears once the mod has a staged printer.</li>
-  <li><b>Items &amp; Files</b> &mdash; everything else the mod ships, grouped for inspection.</li>
+  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; the rest of what the
+      mod ships, grouped for inspection.</li>
 </ul>
 
 <h3>Trade Platform</h3>
@@ -94,8 +95,8 @@ HELP_BODY = """
   <li>The <b>top buttons</b> are categories. Drag one onto another to move it.</li>
   <li>The <b>bottom dots</b> are recipes in the selected category. Drag to
       reorder; drop onto a left page dot to move between pages.</li>
-  <li><b>+ New Category</b> adds a category keyed by an existing trade item.
-      It starts empty, so add trades to it afterwards.</li>
+  <li><b>+ New Category</b> adds a category keyed by any resource item. It
+      starts empty, so add trades to it afterwards.</li>
   <li><b>- Delete Category</b> removes the category and all its recipes.</li>
   <li><b>+ Add Trade</b> adds a recipe; <b>- Delete Trade</b> removes the
       selected one. Values are shown as <b>Input : Gets</b>.</li>
@@ -1946,8 +1947,8 @@ class AOYWindow(QMainWindow):
                 warning.setObjectName("warning")
                 warning.setWordWrap(True)
                 detail_col.addWidget(warning)
-            if items:
-                item = items[state["index"]]
+            item = items[state["index"]] if items else None
+            if item is not None:
                 name_label = QLabel(item.get("item_name") or "?")
                 name_label.setObjectName("detailTitle")
                 name_label.setWordWrap(True)
@@ -1958,32 +1959,40 @@ class AOYWindow(QMainWindow):
                 recipe_label.setObjectName("detailRecipe")
                 recipe_label.setWordWrap(True)
                 detail_col.addWidget(recipe_label)
-                has_recipe = bool(item.get("recipe_file") and item.get("recipe_export"))
-                button_row = QHBoxLayout()
-                edit_btn = QPushButton("Edit Recipe")
-                edit_btn.setEnabled(has_recipe)
-                edit_btn.clicked.connect(
-                    lambda _c=False, it=item, p=printer: edit_recipe(p, it))
-                button_row.addWidget(edit_btn)
-                remove_btn = QPushButton("Remove Item")
-                remove_btn.clicked.connect(
-                    lambda _c=False, it=item, p=printer: remove_item(p, it))
-                remove_btn.setToolTip("Removes this recipe from the printer.")
-                button_row.addWidget(remove_btn)
-                del_cat = QPushButton("Delete Category")
-                del_cat.clicked.connect(
-                    lambda _c=False, g=groups[gp], p=printer: remove_category(p, g))
-                del_cat.setToolTip(
-                    f"Removes every recipe in {groups[gp]['label']} from this printer.")
-                button_row.addWidget(del_cat)
-                button_row.addStretch(1)
-                add_btn = QPushButton("+ Add Item")
-                add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
-                button_row.addWidget(add_btn)
-                help_btn = QPushButton("Help")
-                help_btn.clicked.connect(lambda: self.show_help(dialog))
-                button_row.addWidget(help_btn)
-                detail_col.addLayout(button_row)
+            else:
+                empty = QLabel("This printer has no recipes. Use + Add Item.")
+                empty.setObjectName("detailHint")
+                empty.setWordWrap(True)
+                detail_col.addWidget(empty)
+            has_recipe = bool(item and item.get("recipe_file") and item.get("recipe_export"))
+            button_row = QHBoxLayout()
+            edit_btn = QPushButton("Edit Recipe")
+            edit_btn.setEnabled(has_recipe)
+            edit_btn.clicked.connect(
+                lambda _c=False, it=item, p=printer: edit_recipe(p, it))
+            button_row.addWidget(edit_btn)
+            remove_btn = QPushButton("Remove Item")
+            remove_btn.setEnabled(item is not None)
+            remove_btn.clicked.connect(
+                lambda _c=False, it=item, p=printer: remove_item(p, it))
+            remove_btn.setToolTip("Removes this recipe from the printer.")
+            button_row.addWidget(remove_btn)
+            del_cat = QPushButton("Delete Category")
+            del_cat.setEnabled(bool(groups))
+            del_cat.clicked.connect(
+                lambda _c=False, g=(groups[gp] if groups else None), p=printer:
+                remove_category(p, g))
+            del_cat.setToolTip(
+                "Removes every recipe in the selected category.")
+            button_row.addWidget(del_cat)
+            button_row.addStretch(1)
+            add_btn = QPushButton("+ Add Item")
+            add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
+            button_row.addWidget(add_btn)
+            help_btn = QPushButton("Help")
+            help_btn.clicked.connect(lambda: self.show_help(dialog))
+            button_row.addWidget(help_btn)
+            detail_col.addLayout(button_row)
             detail_col.addStretch(1)
 
         def effective_ingredients(item: dict) -> list:
@@ -2002,6 +2011,8 @@ class AOYWindow(QMainWindow):
                 f"{float(g['count']):g}× {g['item_name']}" for g in ingredients)
 
         def edit_recipe(printer: str, item: dict) -> None:
+            if item is None:
+                return
             recipe_file = item.get("recipe_file") or ""
             export = item.get("recipe_export") or ""
             if not recipe_file or not export:
@@ -2146,6 +2157,8 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def remove_category(printer: str, group: dict) -> None:
+            if not group:
+                return
             entries = group.get("entries") or []
             if not entries:
                 return
