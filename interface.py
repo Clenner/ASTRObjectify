@@ -77,6 +77,62 @@ CREDITS = (
     ("Lynk", ""),
 )
 
+HELP_BODY = """
+<h2>ASTRObjectify Help</h2>
+
+<h3>Workspace modules</h3>
+<p>After opening a mod, the square tiles are editor modules, not raw files:</p>
+<ul>
+  <li><b>Mod Metadata</b> &mdash; name, version, author, priority.</li>
+  <li><b>Trade Platform Recipe</b> &mdash; appears once the mod has a staged trade table.</li>
+  <li><b>Printer Recipes</b> &mdash; appears once the mod has a staged printer.</li>
+  <li><b>Items &amp; Files</b> &mdash; everything else the mod ships, grouped for inspection.</li>
+</ul>
+
+<h3>Trade Platform</h3>
+<ul>
+  <li>The <b>top buttons</b> are categories. Drag one onto another to move it.</li>
+  <li>The <b>bottom dots</b> are recipes in the selected category. Drag to
+      reorder; drop onto a left page dot to move between pages.</li>
+  <li><b>+ New Category</b> adds a category keyed by an existing trade item.
+      It starts empty, so add trades to it afterwards.</li>
+  <li><b>- Delete Category</b> removes the category and all its recipes.</li>
+  <li><b>+ Add Trade</b> adds a recipe; <b>- Delete Trade</b> removes the
+      selected one. Values are shown as <b>Input : Gets</b>.</li>
+</ul>
+
+<h3>Printer Recipes</h3>
+<ul>
+  <li>The <b>top buttons</b> choose the printer.</li>
+  <li>The <b>left dots</b> are catalog categories. Drag to move a category;
+      categories only move within their own catalog tab.</li>
+  <li>The <b>bottom dots</b> are recipes in the selected category. Drag to
+      reorder them.</li>
+  <li><b>+ Add Item</b> adds a recipe. If the item belongs to a catalog row
+      this printer does not have yet, that row becomes a new category.</li>
+  <li><b>Remove Item</b> removes one recipe. <b>Delete Category</b> removes
+      every recipe in the selected row.</li>
+</ul>
+
+<h3>How ordering is saved</h3>
+<p>The game's printer panel sorts categories by <b>CategorySequenceNumber</b>
+and recipes by <b>VariationSequenceNumber</b>, not by the printer's blueprint
+array order. When you reorder a printer, AOY writes those numbers into the
+item catalog and stages the affected item assets. The exact blueprint list is
+written too, so membership and order stay in sync.</p>
+
+<h3>Conflicts</h3>
+<p>Trade values live in one shared table, and printer ordering edits shared
+item assets. If two mods edit the same table/items, the mod loader can only
+apply one of them. Keep mods that touch the same trade table or the same
+printer items disabled together, or merge their changes into one mod.</p>
+
+<h3>Export</h3>
+<p><b>File &rarr; Export</b> builds the pak. The export-complete window can
+install it straight into the game's mod folder. Reordering a printer can make
+the pak larger because the modified item assets ship with it.</p>
+"""
+
 
 class ReorderButton(QPushButton):
     """A button that can be dragged onto a sibling marker to reorder it.
@@ -180,6 +236,14 @@ class AOYWindow(QMainWindow):
         trade_action.triggered.connect(self.edit_trade_platform)
         printer_action = recipes_menu.addAction("Printers")
         printer_action.triggered.connect(self.edit_printer_recipes)
+        self.help_menu = self.menuBar().addMenu("Help")
+        help_action = self.help_menu.addAction("Editor Guide")
+        help_action.triggered.connect(lambda: self.show_help())
+        self.help_menu.addSeparator()
+        about_action = self.help_menu.addAction("About")
+        about_action.triggered.connect(lambda: self.show_about())
+        credits_action = self.help_menu.addAction("Credits")
+        credits_action.triggered.connect(lambda: self.show_credits())
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
@@ -208,6 +272,7 @@ class AOYWindow(QMainWindow):
             QPushButton#pip:hover { background-color: #1b2e52; }
             QPushButton#pip:checked { background-color: #eef1f7; border: 1px solid #eef1f7; }
             QLabel#detailHint { color: #8e9bb3; }
+            QLabel#warning { color: #e8c46a; }
             QLabel#detailTitle { font-size: 22px; font-weight: 600; }
             QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
             QMenuBar { background-color: #222733; color: #eef1f7; }
@@ -435,6 +500,26 @@ class AOYWindow(QMainWindow):
             QMessageBox.critical(self, error[0], error[1])
             return
         self.open_mod_workspace(mod_folder)
+
+    def show_help(self, parent=None):
+        dialog = QDialog(parent if parent is not None else self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("ASTRObjectify Help")
+        dialog.setMinimumSize(640, 560)
+        layout = QVBoxLayout(dialog)
+        body = QLabel(HELP_BODY)
+        body.setWordWrap(True)
+        body.setTextFormat(Qt.RichText)
+        body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        body.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def show_about(self):
         dialog = QDialog(self)
@@ -980,6 +1065,11 @@ class AOYWindow(QMainWindow):
             hint.setObjectName("detailHint")
             hint.setWordWrap(True)
             detail_col.addWidget(hint)
+            warning = QLabel("This mod overrides the shared trade table. "
+                             "Another trade mod can override it, or vice versa.")
+            warning.setObjectName("warning")
+            warning.setWordWrap(True)
+            detail_col.addWidget(warning)
             if rows:
                 row = rows[state["index"]]
                 title = QLabel(row["display"])
@@ -1050,6 +1140,11 @@ class AOYWindow(QMainWindow):
             del_cat.clicked.connect(
                 lambda _c=False, l=section["label"]: delete_category(l))
             actions.addWidget(del_cat)
+            actions.addSpacing(12)
+            help_btn = QPushButton("Help")
+            help_btn.setObjectName("rowbtn")
+            help_btn.clicked.connect(lambda: self.show_help(dialog))
+            actions.addWidget(help_btn)
             actions.addStretch(1)
             detail_col.addLayout(actions)
             detail_col.addStretch(1)
@@ -1802,6 +1897,14 @@ class AOYWindow(QMainWindow):
                 row_hint.setObjectName("detailHint")
                 row_hint.setWordWrap(True)
                 detail_col.addWidget(row_hint)
+            if printer in state["order_changed"]:
+                warning = QLabel(
+                    "Reordering writes CategorySequenceNumber and "
+                    "VariationSequenceNumber into the item catalog. Another mod "
+                    "editing the same items can override it.")
+                warning.setObjectName("warning")
+                warning.setWordWrap(True)
+                detail_col.addWidget(warning)
             if items:
                 item = items[state["index"]]
                 name_label = QLabel(item.get("item_name") or "?")
@@ -1836,6 +1939,9 @@ class AOYWindow(QMainWindow):
                 add_btn = QPushButton("+ Add Item")
                 add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
                 button_row.addWidget(add_btn)
+                help_btn = QPushButton("Help")
+                help_btn.clicked.connect(lambda: self.show_help(dialog))
+                button_row.addWidget(help_btn)
                 detail_col.addLayout(button_row)
             detail_col.addStretch(1)
 
