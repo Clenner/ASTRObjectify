@@ -1640,17 +1640,97 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
             "row_label": package.rsplit("/", 1)[-1],
             "category": category,
             "sequence": sequence,
+            "base_package": package,
         }
 
     result: dict[str, dict] = {}
     for item_path in item_files:
-        info = resolve(item_path.rsplit("/", 1)[0])
+        package = item_path.rsplit("/", 1)[0]
+        info = resolve(package)
         if info is None:
-            info = {"row_key": None, "row_label": "Other",
-                    "category": "", "sequence": 10 ** 9}
+            info = {"row_key": None, "row_label": "Other", "category": "",
+                    "sequence": 10 ** 9, "base_package": ""}
+        else:
+            info = dict(info)
+        entry = by_package.get(package) or {}
+        info["variation"] = int(entry.get("variation_sequence") or 0)
+        info["is_base"] = bool(entry.get("is_base"))
+        info["catalog_export"] = entry.get("catalog_export") or "ItemCatalogData_0"
         result[item_path] = info
     _save_printer_catalog_cache(cache_file, cache)
     return result
+
+
+def _game_rel_for_package(package: str) -> str | None:
+    if not package.startswith("/Game/"):
+        return None
+    return "Astro/Content/" + package[len("/Game/"):] + ".uasset"
+
+
+def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
+                                groups, root: str | Path | None = None) -> list[str]:
+    """Write catalog row/column numbers so the game shows the editor's order.
+
+    The printer panel sorts rows by ``CategorySequenceNumber`` and items by
+    ``VariationSequenceNumber``; the ``Blueprints`` array alone does not change
+    the on-screen order. ``groups`` is the editor's row list, each with
+    ``category``, ``base_package``, ``base_sequence`` and ``entries``
+    (``(flat_index, item)`` pairs). Returns the staged game-relative assets.
+    """
+    try:
+        PRINTER_TARGETS[printer]
+    except KeyError as exc:
+        raise ValueError(f"Unknown printer: {printer}") from exc
+    staged_rel: set[str] = set()
+    touched: list[str] = []
+
+    def write(package: str, export: str, prop: str, value: int) -> None:
+        rel = _game_rel_for_package(package)
+        if rel is None:
+            return
+        if rel not in staged_rel:
+            stage_game_asset(workspace_path, rel, root)
+            staged_rel.add(rel)
+        staged = mod_game_asset(workspace_path, rel, root)
+        _aoytrade_json("ensure-int", staged, export or "*", prop, value)
+        touched.append(rel)
+
+    counters: dict[str, int] = {}
+    pools: dict[str, list[int]] = {}
+    for group in groups:
+        category = group.get("category") or ""
+        pools.setdefault(category, []).append(
+            int(group.get("base_sequence", group.get("sequence")) or 0))
+    for pool in pools.values():
+        pool.sort()
+    for group in groups:
+        category = group.get("category") or ""
+        if not category:
+            continue
+        index = counters.get(category, 0)
+        counters[category] = index + 1
+        pool = pools.get(category) or [0]
+        sequence = pool[min(index, len(pool) - 1)]
+        base_package = group.get("base_package") or ""
+        if base_package and sequence != group.get("base_sequence", group.get("sequence")):
+            write(base_package, "*", "CategorySequenceNumber", sequence)
+        variations = sorted(int(entry.get("catalog_variation") or 0)
+                            for _flat, entry in group.get("entries") or [])
+        if len(set(variations)) != len(variations):
+            # Duplicate variation numbers make the game's tie-break arbitrary;
+            # give the row unique numbers in the editor's order.
+            variations = list(range(len(variations)))
+        for column, (_flat, entry) in enumerate(group.get("entries") or []):
+            item_path = entry.get("item_path") or ""
+            if not item_path:
+                continue
+            new_variation = variations[column] if column < len(variations) else column
+            if new_variation == entry.get("catalog_variation"):
+                continue
+            package = item_path.rsplit("/", 1)[0]
+            write(package, entry.get("catalog_export") or "*",
+                  "VariationSequenceNumber", new_variation)
+    return touched
 
 
 def set_printer_blueprints(workspace_path: str | Path, printer: str, ordered_refs,

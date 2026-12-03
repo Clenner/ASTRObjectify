@@ -25,6 +25,7 @@
 //   printer-set <f> <ExportName.PropPath> <refs.json>        set a printer's blueprint list/order
 //   scan-bools <dir> <boolProp> [boolProp...]                list assets whose exports carry any bool prop
 //   catalog <files.json>                                     read ItemCatalogData rows for many item assets
+//   ensure-int <f> <ExportName> <PropName> <int>             set an int prop, adding it if missing
 //   bytecode <file.uasset> [name-filter]                     dump parsed blueprint bytecode as JSON
 // Refs are import indices as integers (e.g. -43); values are floats.
 // Path syntax: dot-separated property names; [n] indexes into a map
@@ -1358,6 +1359,79 @@ if (command == "recipe")
 
     Console.Error.WriteLine($"Unknown recipe subcommand: {sub}");
     return 2;
+}
+
+if (command == "ensure-int")
+{
+    if (args.Length < 5)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade ensure-int <file.uasset> <ExportName> <PropName> <int>");
+        return 2;
+    }
+    string exportName = args[2];
+    string propName = args[3];
+    if (!int.TryParse(args[4], out int intVal))
+    {
+        Console.Error.WriteLine("Value must be an integer.");
+        return 2;
+    }
+    NormalExport? targetExport = null;
+    foreach (var e in asset.Exports)
+    {
+        if (e is not NormalExport candidate)
+            continue;
+        string candidateName = candidate.ObjectName.ToString();
+        if (candidateName == exportName
+            || (exportName == "*" && candidateName.StartsWith("ItemCatalogData", StringComparison.Ordinal)))
+        {
+            targetExport = candidate;
+            break;
+        }
+    }
+    if (targetExport?.Data == null)
+    {
+        Console.Error.WriteLine($"No such export: {exportName}");
+        return 4;
+    }
+    IntPropertyData? existing = null;
+    foreach (var prop in targetExport.Data)
+    {
+        if (prop is IntPropertyData ip && ip.Name.ToString() == propName)
+        {
+            existing = ip;
+            break;
+        }
+    }
+    bool added = false;
+    if (existing != null)
+    {
+        existing.Value = intVal;
+    }
+    else
+    {
+        var propNameFName = new FName(asset, propName);
+        asset.AddNameReference(new FString("IntProperty"));
+        targetExport.Data.Add(new IntPropertyData(propNameFName) { Value = intVal });
+        added = true;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        export = exportName,
+        prop = propName,
+        value = intVal,
+        added,
+    }));
+    return 0;
 }
 
 if (command is "get" or "set")

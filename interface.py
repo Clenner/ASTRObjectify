@@ -97,7 +97,7 @@ class ReorderButton(QPushButton):
         self.setAcceptDrops(True)
 
     def _accepts(self, mime) -> bool:
-        kind, sep, _value = mime.text().partition(":")
+        kind, sep, _value = mime.text().partition("|")
         return not sep or kind == self._kind
 
     def mousePressEvent(self, event):
@@ -112,7 +112,7 @@ class ReorderButton(QPushButton):
             if moved > 8:
                 drag = QDrag(self)
                 mime = QMimeData()
-                mime.setText(f"{self._kind}:{self._index}")
+                mime.setText(f"{self._kind}|{self._index}")
                 drag.setMimeData(mime)
                 self._press_pos = None
                 drag.exec(Qt.MoveAction)
@@ -128,7 +128,7 @@ class ReorderButton(QPushButton):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        kind, sep, value = event.mimeData().text().partition(":")
+        kind, sep, value = event.mimeData().text().partition("|")
         if sep and kind != self._kind:
             return
         try:
@@ -1313,19 +1313,51 @@ class AOYWindow(QMainWindow):
             catalog_rows = {}
         finally:
             QApplication.restoreOverrideCursor()
+        def apply_catalog_info(entry: dict) -> None:
+            info = catalog_rows.get(entry.get("item_path") or "")
+            if info:
+                entry["catalog_row"] = info.get("row_key")
+                entry["catalog_label"] = info.get("row_label") or "Other"
+                entry["catalog_category"] = info.get("category") or ""
+                entry["catalog_sequence"] = int(info.get("sequence") or 0)
+                entry["catalog_variation"] = int(info.get("variation") or 0)
+                entry["catalog_base_package"] = info.get("base_package") or ""
+                entry["catalog_export"] = info.get("catalog_export") or "ItemCatalogData_0"
+            else:
+                entry["catalog_row"] = None
+                entry["catalog_label"] = "Other"
+                entry["catalog_category"] = ""
+                entry["catalog_sequence"] = 10 ** 9
+                entry["catalog_variation"] = 0
+                entry["catalog_base_package"] = ""
+                entry["catalog_export"] = "ItemCatalogData_0"
+
         for name in printers:
             for entry in open_state[name]:
-                info = catalog_rows.get(entry.get("item_path") or "")
-                if info:
-                    entry["catalog_row"] = info.get("row_key")
-                    entry["catalog_label"] = info.get("row_label") or "Other"
-                    entry["catalog_category"] = info.get("category") or ""
-                    entry["catalog_sequence"] = int(info.get("sequence") or 0)
-                else:
-                    entry["catalog_row"] = None
-                    entry["catalog_label"] = "Other"
-                    entry["catalog_category"] = ""
-                    entry["catalog_sequence"] = 10 ** 9
+                apply_catalog_info(entry)
+        for entry in catalog.values():
+            apply_catalog_info(entry)
+
+        # Display the printer in the same order the game uses: the printer's
+        # own catalog category first, then other categories, each by catalog
+        # sequence and variation.
+        for name in printers:
+            entries = open_state[name]
+            counts: dict[str, int] = {}
+            for entry in entries:
+                category = entry.get("catalog_category") or ""
+                counts[category] = counts.get(category, 0) + 1
+            own = max(counts, key=counts.get) if counts else ""
+
+            def sort_key(pair, own=own):
+                idx, entry = pair
+                category = entry.get("catalog_category") or ""
+                return (category != own, category,
+                        entry.get("catalog_sequence"), entry.get("catalog_variation"),
+                        idx)
+
+            open_state[name] = [entry for _idx, entry
+                                in sorted(enumerate(entries), key=sort_key)]
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
@@ -1390,7 +1422,8 @@ class AOYWindow(QMainWindow):
         screen_row.addWidget(right, 1)
         layout.addWidget(screen, 1)
 
-        state = {"printer": printers[0], "index": 0, "row_order": {}}
+        state = {"printer": printers[0], "index": 0, "row_order": {},
+                 "order_changed": set()}
 
         def clear(layout) -> None:
             while layout.count():
@@ -1413,35 +1446,57 @@ class AOYWindow(QMainWindow):
                 key = item.get("catalog_row") or "other"
                 group = groups.get(key)
                 if group is None:
+                    sequence = item.get("catalog_sequence")
                     group = {
                         "key": key,
                         "label": item.get("catalog_label") or "Other",
                         "first": index,
+                        "category": item.get("catalog_category") or "",
+                        "sequence": 10 ** 9 if sequence is None else int(sequence),
+                        "base_package": item.get("catalog_base_package") or "",
                         "entries": [],
                     }
                     groups[key] = group
                     appeared.append(key)
                 group["entries"].append((index, item))
-            # Rows keep the order the user set, then any new rows appear in
-            # blueprint order. The game builds its rows from first occurrence,
-            # so this order is what we write back on save.
+            # The game groups rows by catalog category and shows the printer's
+            # own category first; within a category, rows follow the editor.
+            if appeared:
+                counts: dict[str, int] = {}
+                for key in appeared:
+                    category = groups[key]["category"]
+                    counts[category] = counts.get(category, 0) + 1
+                own = max(counts, key=counts.get)
+                default_order = sorted(
+                    appeared,
+                    key=lambda k: (groups[k]["category"] != own,
+                                   groups[k]["category"],
+                                   groups[k]["sequence"],
+                                   groups[k]["first"]))
+            else:
+                default_order = []
             saved = state["row_order"].get(printer)
             if saved is None:
-                saved = appeared
+                saved = default_order
             else:
                 saved = [key for key in saved if key in groups] \
-                    + [key for key in appeared if key not in saved]
+                    + [key for key in default_order if key not in saved]
             state["row_order"][printer] = saved
             return [groups[key] for key in saved]
 
         def move_row(source: int, target: int) -> None:
             printer = state["printer"]
-            keys = [group["key"] for group in grouped_recipes(printer)]
+            groups = grouped_recipes(printer)
+            keys = [group["key"] for group in groups]
             if not (0 <= source < len(keys) and 0 <= target < len(keys)) \
                     or source == target:
                 return
+            # Only rows from the same catalog category can be reordered.
+            if groups[source]["category"] != groups[target]["category"]:
+                return
             keys.insert(target, keys.pop(source))
             state["row_order"][printer] = keys
+            state["order_changed"].add(printer)
             refresh()
 
         def selected_position(groups: list[dict]) -> tuple[int, int]:
@@ -1487,6 +1542,7 @@ class AOYWindow(QMainWindow):
                 return
             items.insert(target, items.pop(source))
             state["index"] = target
+            state["order_changed"].add(state["printer"])
             refresh()
 
         def move_printer(source: int, target: int) -> None:
@@ -1521,7 +1577,8 @@ class AOYWindow(QMainWindow):
             clear(row_bar)
             row_bar.addStretch(1)
             for row, group in enumerate(groups):
-                marker = ReorderButton(row, move_row, kind="row")
+                marker = ReorderButton(row, move_row,
+                                       kind=f"row:{group['category']}")
                 marker.setCheckable(True)
                 marker.setFixedSize(18, 18)
                 marker.setObjectName("pip")
@@ -1752,6 +1809,7 @@ class AOYWindow(QMainWindow):
             entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
             open_state[printer].append(entry)
             state["index"] = len(open_state[printer]) - 1
+            state["order_changed"].add(printer)
             refresh()
 
         def remove_item(printer: str, item: dict) -> None:
@@ -1761,6 +1819,7 @@ class AOYWindow(QMainWindow):
                 if entry is item:
                     del open_state[printer][index]
                     break
+            state["order_changed"].add(printer)
             refresh()
 
         refresh()
@@ -1804,7 +1863,8 @@ class AOYWindow(QMainWindow):
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
                 for printer in printers:
-                    ordered = [entry for group in grouped_recipes(printer)
+                    groups = grouped_recipes(printer)
+                    ordered = [entry for group in groups
                                for _flat, entry in group["entries"]]
                     desired_refs = [entry["blueprint_path"] for entry in ordered
                                     if entry.get("blueprint_path")]
@@ -1815,6 +1875,11 @@ class AOYWindow(QMainWindow):
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer}: {exc}")
+                    if printer in state["order_changed"]:
+                        try:
+                            core.apply_printer_catalog_order(self.active_mod, printer, groups)
+                        except (ValueError, OSError) as exc:
+                            errors.append(f"{printer} order: {exc}")
                     # The printer asset now carries membership; drop stale integrator adds.
                     if additions.get(printer):
                         try:
@@ -1830,9 +1895,12 @@ class AOYWindow(QMainWindow):
                     "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
                 return
             self._refresh_workspace()
-            QMessageBox.information(
-                dialog, "Printer Recipes",
-                f"Saved {len(recipe_edits)} recipe(s) and updated the mod's printer items.")
+            message = (f"Saved {len(recipe_edits)} recipe(s) and updated "
+                       "the mod's printer items.")
+            if state["order_changed"]:
+                message += (" The new category/item order was written into the "
+                            "item catalog as well.")
+            QMessageBox.information(dialog, "Printer Recipes", message)
             dialog.accept()
 
         buttons.accepted.connect(on_save)
