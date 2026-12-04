@@ -2289,9 +2289,9 @@ if (command == "mission-build")
             midProp.Value = new FName(asset, mid);
         if (FindProp(mission, "MissionCatagory") is NamePropertyData catProp)
             catProp.Value = new FName(asset, cat);
-        if (FindProp(mission, "Title") is TextPropertyData titleProp)
+        if (title.Length > 0 && FindProp(mission, "Title") is TextPropertyData titleProp)
             titleProp.Value = new FString(title, System.Text.Encoding.UTF8);
-        if (FindProp(mission, "Decription") is TextPropertyData descProp)
+        if (desc.Length > 0 && FindProp(mission, "Decription") is TextPropertyData descProp)
             descProp.Value = new FString(desc, System.Text.Encoding.UTF8);
         if (FindProp(mission, "MissionLogPriority") is IntPropertyData priProp)
             priProp.Value = priority;
