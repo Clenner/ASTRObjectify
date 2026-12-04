@@ -3054,9 +3054,12 @@ class AOYWindow(QMainWindow):
         icon_edit = QLineEdit()
         icon_edit.setPlaceholderText("/Game/... icon asset path (leave blank for default)")
         icon_browse = QPushButton("Choose...")
+        icon_upload = QPushButton("Upload PNG...")
+        icon_upload.setToolTip("PNG upload needs Unreal Engine 4.27 texture cooking.")
         icon_row = QHBoxLayout()
         icon_row.addWidget(icon_edit, 1)
         icon_row.addWidget(icon_browse)
+        icon_row.addWidget(icon_upload)
         description_edit = QLineEdit()
         description_edit.setPlaceholderText("Mission description")
         category_edit = QLineEdit()
@@ -3292,10 +3295,19 @@ class AOYWindow(QMainWindow):
             if picker_dialog.exec() == QDialog.Accepted:
                 icon_edit.setText(str(icon_picker.currentData() or ""))
 
+        def upload_icon() -> None:
+            QMessageBox.information(
+                dialog, "Upload PNG",
+                "Uploading a new PNG icon is not available yet.\n\n"
+                "A PNG has to be cooked into a game texture with Unreal Engine "
+                "4.27 before Astroneer can use it. For now, use Choose... to "
+                "pick an existing game icon.")
+
         mission_picker.currentIndexChanged.connect(on_pick)
         add_mission.clicked.connect(on_new)
         delete_mission.clicked.connect(on_delete)
         icon_browse.clicked.connect(choose_icon)
+        icon_upload.clicked.connect(upload_icon)
 
         def on_save() -> None:
             commit()
