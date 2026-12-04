@@ -612,7 +612,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade"):
+    for editor in ("printers", "trade", "plants"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -622,7 +622,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade"):
+    if editor not in ("printers", "trade", "plants"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -657,7 +657,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade"):
+    if editor not in ("printers", "trade", "plants"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -2269,6 +2269,29 @@ def read_asset_recipe(asset_path: str | Path, export: str) -> list[dict]:
 
 def set_recipe_count(asset_path: str | Path, export: str, index: int, count: float) -> None:
     _uassetapi_mutate("recipe", asset_path, export, "set-count", int(index), float(count))
+
+
+def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
+    """Return the game's tappable seed and POI plants with their settings."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    data = _aoytrade_json("plants", content)
+    plants = data.get("plants", [])
+    return plants if isinstance(plants, list) else []
+
+
+def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:
+    """Apply growth, production and drop changes to one tappable asset."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("plant-set",
+                              Path(asset_path).expanduser().resolve(),
+                              payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
 
 
 def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:

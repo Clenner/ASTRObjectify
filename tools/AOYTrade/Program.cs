@@ -244,10 +244,111 @@ if (command == "display-names")
     return 0;
 }
 
-if (!File.Exists(path))
+if (command != "plants" && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
     return 1;
+}
+
+if (command == "plants")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade plants <content-root>");
+        return 2;
+    }
+    string contentRoot = path;
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Not a directory: {contentRoot}");
+        return 1;
+    }
+    string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+    var plantFiles = new List<string>();
+    string seedsDir = Path.Combine(contentRoot, "Decorators", "Hazards", "Seeds");
+    string poiDir = Path.Combine(contentRoot, "Decorators", "Hazards", "Harmless");
+    if (Directory.Exists(seedsDir))
+        plantFiles.AddRange(Directory.EnumerateFiles(seedsDir, "Seed_Tappable_*.uasset", SearchOption.TopDirectoryOnly));
+    if (Directory.Exists(poiDir))
+        plantFiles.AddRange(Directory.EnumerateFiles(poiDir, "TappablePOI_*.uasset", SearchOption.TopDirectoryOnly));
+    var plants = new List<object>();
+    foreach (var file in plantFiles.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+    {
+        UAsset plantAsset;
+        try { plantAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+        float? growth = null;
+        float? production = null;
+        var drops = new List<object>();
+        var seedCounts = new List<object>();
+        foreach (var exp in plantAsset.Exports.OfType<NormalExport>())
+        {
+            if (exp.Data == null) continue;
+            foreach (var prop in exp.Data)
+            {
+                if (prop is FloatPropertyData gf && gf.Name.ToString() == "Growth Rate")
+                    growth = gf.Value;
+                else if (prop is FloatPropertyData pf && pf.Name.ToString() == "ResourceProductionRate")
+                    production = pf.Value;
+                else if (prop is MapPropertyData dm && dm.Name.ToString() == "ResourcesToDrop")
+                {
+                    foreach (var kv in dm.Value)
+                    {
+                        string stage = kv.Key is EnumPropertyData e ? e.Value.ToString() : "";
+                        var items = new List<object>();
+                        if (kv.Value is StructPropertyData sv)
+                        {
+                            foreach (var field in sv.Value)
+                            {
+                                if (field is not ArrayPropertyData arr) continue;
+                                foreach (var el in arr.Value.OfType<StructPropertyData>())
+                                {
+                                    int itemRef = 0;
+                                    float chance = 0;
+                                    foreach (var p in el.Value)
+                                    {
+                                        if (p.Name.ToString() == "ItemToDrop" && p is ObjectPropertyData op)
+                                            itemRef = op.Value.Index;
+                                        else if (p.Name.ToString() == "DropChance" && p is FloatPropertyData fc)
+                                            chance = fc.Value;
+                                    }
+                                    items.Add(new
+                                    {
+                                        item_ref = itemRef,
+                                        item_name = ImportName(plantAsset, itemRef),
+                                        item_path = ImportPackagePath(plantAsset, itemRef),
+                                        chance,
+                                    });
+                                }
+                            }
+                        }
+                        drops.Add(new { stage, items });
+                    }
+                }
+                else if (prop is MapPropertyData sm && sm.Name.ToString() == "SeedDropCount")
+                {
+                    foreach (var kv in sm.Value)
+                    {
+                        string stage = kv.Key is EnumPropertyData e ? e.Value.ToString() : "";
+                        int count = kv.Value is IntPropertyData ic ? ic.Value : 0;
+                        seedCounts.Add(new { stage, count });
+                    }
+                }
+            }
+        }
+        plants.Add(new
+        {
+            file = Path.GetFullPath(file),
+            rel = Path.GetRelativePath(gameRoot, file).Replace('\\', '/'),
+            name = Path.GetFileNameWithoutExtension(file),
+            growth_rate = growth,
+            production_rate = production,
+            drops,
+            seed_drop_count = seedCounts,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, plants }));
+    return 0;
 }
 
 if (command == "ensure-int-batch")
@@ -1809,6 +1910,210 @@ if (command == "ensure-int")
     return 0;
 }
 
+if (command == "plant-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade plant-set <file.uasset> <settings.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read settings: {ex.Message}");
+        return 2;
+    }
+    var rootEl = doc.RootElement;
+
+    FPackageIndex EnsureImportLocal(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Object path must include a package and object name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, asset));
+        }
+        FPackageIndex EnsureClass(FPackageIndex packageRef, string name)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ObjectName.ToString() == name
+                    && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                    && imp.OuterIndex.Index == packageRef.Index)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, name, false, asset));
+        }
+        return EnsureClass(EnsurePackage(pkgPath), objName);
+    }
+
+    int changed = 0;
+
+    void SetNamedFloat(string name, float value)
+    {
+        foreach (var exp in asset.Exports.OfType<NormalExport>())
+        {
+            if (exp.Data == null) continue;
+            foreach (var prop in exp.Data)
+            {
+                if (prop is FloatPropertyData fp && fp.Name.ToString() == name)
+                {
+                    fp.Value = value;
+                    changed++;
+                    return;
+                }
+            }
+        }
+    }
+
+    if (rootEl.TryGetProperty("growth_rate", out var growthEl)
+        && growthEl.ValueKind == System.Text.Json.JsonValueKind.Number)
+        SetNamedFloat("Growth Rate", (float)growthEl.GetDouble());
+    if (rootEl.TryGetProperty("production_rate", out var productionEl)
+        && productionEl.ValueKind == System.Text.Json.JsonValueKind.Number)
+        SetNamedFloat("ResourceProductionRate", (float)productionEl.GetDouble());
+
+    if (rootEl.TryGetProperty("seed_drop_count", out var seedEl)
+        && seedEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+    {
+        var seedMap = FindMapNamed(asset, "SeedDropCount");
+        if (seedMap != null)
+        {
+            foreach (var stage in seedEl.EnumerateObject())
+            {
+                foreach (var kv in seedMap.Value)
+                {
+                    string stageName = kv.Key is EnumPropertyData en ? en.Value.ToString() : "";
+                    if (stageName == stage.Name && kv.Value is IntPropertyData ic)
+                    {
+                        ic.Value = stage.Value.GetInt32();
+                        changed++;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (rootEl.TryGetProperty("drops", out var dropsEl)
+        && dropsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+    {
+        var dropMap = FindMapNamed(asset, "ResourcesToDrop");
+        if (dropMap == null)
+        {
+            Console.Error.WriteLine("No ResourcesToDrop map found.");
+            return 4;
+        }
+        foreach (var stage in dropsEl.EnumerateArray())
+        {
+            string stageName = stage.TryGetProperty("stage", out var sn) ? (sn.GetString() ?? "") : "";
+            if (stageName.Length == 0) continue;
+            foreach (var kv in dropMap.Value)
+            {
+                string found = kv.Key is EnumPropertyData en ? en.Value.ToString() : "";
+                if (found != stageName || kv.Value is not StructPropertyData sv)
+                    continue;
+                ArrayPropertyData? arr = null;
+                foreach (var field in sv.Value)
+                {
+                    if (field is ArrayPropertyData candidate
+                        && candidate.Name.ToString() == "PlantDropList")
+                    {
+                        arr = candidate;
+                        break;
+                    }
+                }
+                if (arr == null) continue;
+                StructPropertyData? template = arr.Value.OfType<StructPropertyData>().FirstOrDefault();
+                var rows = new List<PropertyData>();
+                if (stage.TryGetProperty("items", out var itemsEl)
+                    && itemsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var item in itemsEl.EnumerateArray())
+                    {
+                        string objectPath = item.TryGetProperty("object_path", out var op)
+                            ? (op.GetString() ?? "") : "";
+                        float chance = item.TryGetProperty("chance", out var ce)
+                            ? (float)ce.GetDouble() : 1.0f;
+                        if (objectPath.Length == 0) continue;
+                        int itemRef;
+                        try
+                        {
+                            itemRef = EnsureImportLocal(objectPath).Index;
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine($"Could not import {objectPath}: {ex.Message}");
+                            return 4;
+                        }
+                        StructPropertyData row;
+                        if (template != null)
+                        {
+                            row = (StructPropertyData)template.Clone();
+                            row.Name = template.Name;
+                            row.StructType = template.StructType;
+                            foreach (var p in row.Value)
+                            {
+                                if (p.Name.ToString() == "ItemToDrop" && p is ObjectPropertyData o)
+                                    o.Value = new FPackageIndex(itemRef);
+                                else if (p.Name.ToString() == "DropChance" && p is FloatPropertyData fc)
+                                    fc.Value = chance;
+                            }
+                        }
+                        else
+                        {
+                            row = new StructPropertyData(
+                                new FName(asset, "PlantDropList"),
+                                new FName(asset, "PlantDropData"));
+                            row.Value.Add(new ObjectPropertyData(new FName(asset, "ItemToDrop"))
+                            {
+                                Value = new FPackageIndex(itemRef)
+                            });
+                            row.Value.Add(new FloatPropertyData(new FName(asset, "DropChance"))
+                            {
+                                Value = chance
+                            });
+                        }
+                        rows.Add(row);
+                    }
+                }
+                arr.Value = rows.ToArray();
+                changed++;
+                break;
+            }
+        }
+    }
+
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, changed }));
+    return 0;
+}
+
 if (command == "add-import")
 {
     if (args.Length < 3)
@@ -2257,6 +2562,18 @@ object DumpProp(PropertyData prop, int depth)
 
 Console.Error.WriteLine($"Unknown command: {command}");
 return 2;
+
+MapPropertyData? FindMapNamed(UAsset asset, string name)
+{
+    foreach (var exp in asset.Exports)
+    {
+        if (exp is not NormalExport ne || ne.Data == null) continue;
+        foreach (var prop in ne.Data)
+            if (prop is MapPropertyData m && m.Name.ToString() == name)
+                return m;
+    }
+    return null;
+}
 
 MapPropertyData? FindTradeMap(UAsset asset)
 {

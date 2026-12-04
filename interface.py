@@ -155,6 +155,19 @@ Drag a recipe dot left or right to reorder recipes inside its category.
 Printer categories come from the game's item catalog, so they only move within
 their own catalog group.</p>
 
+<h3>Tappable Plants, step by step</h3>
+<ol>
+  <li>Pick a plant from the list at the top.</li>
+  <li>Seed plants show a <b>Growth rate</b>. Higher numbers grow faster.</li>
+  <li>Resource plants show a <b>Production rate</b> and a drop list.</li>
+  <li>Edit a drop's <b>Chance</b>, pick a different item, or use
+      <b>+ Add Drop</b> and the <b>✕</b> button to add and remove drops.</li>
+  <li>Click <b>Save</b> when you are done.</li>
+</ol>
+<p>Drops are split by life stage: <b>FullyGrown</b> items drop when the plant is
+ready, and <b>Wilting</b> items drop from a used plant. Use <b>Revert
+Changes</b> to put the plant files back to the game's values.</p>
+
 <h3>Changed your mind?</h3>
 <ul>
   <li><b>Cancel</b> closes the editor. In the printer editor, unsaved changes
@@ -874,8 +887,16 @@ class AOYWindow(QMainWindow):
                          if base == "BackpackRail"
                          or base.startswith("Printer_Breadboards_")
                          or base in printer_owned]
+        plant_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("plants", [])
+            if rel
+        }
+        plant_bases = [base for base in parts if base in plant_owned]
         other_bases = [base for base in parts
-                       if base != trade_base and base not in printer_bases]
+                       if base != trade_base
+                       and base not in printer_bases
+                       and base not in plant_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -894,6 +915,9 @@ class AOYWindow(QMainWindow):
         if printer_bases or editors.get("printers"):
             modules.append(("Printers", "Recipe editor",
                             self.edit_printer_recipes, "printers"))
+        if plant_bases or editors.get("plants"):
+            modules.append(("Plants", "Tappable editor",
+                            self.edit_tappable_plants, "plants"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -977,23 +1001,25 @@ class AOYWindow(QMainWindow):
         revert = menu.addAction("Revert Changes")
         revert.setEnabled(saved)
         revert.triggered.connect(lambda _checked=False: self._revert_tile_editor(kind))
-        menu.addSeparator()
-        compat = menu.addAction("Compatibility Mode")
-        compat.setCheckable(True)
-        compat.setChecked(self._compat_enabled(kind))
-        compat.setToolTip(
-            "Avoid overwriting shared printer assets when possible."
-            if kind == "printers"
-            else "Limit trade saves to value changes only.")
-        compat.toggled.connect(lambda checked: self._set_compat_enabled(kind, checked))
-        compat.toggled.connect(
-            lambda checked: self._explain_compat(kind) if checked else None)
+        if kind in ("printers", "trade"):
+            menu.addSeparator()
+            compat = menu.addAction("Compatibility Mode")
+            compat.setCheckable(True)
+            compat.setChecked(self._compat_enabled(kind))
+            compat.setToolTip(
+                "Avoid overwriting shared printer assets when possible."
+                if kind == "printers"
+                else "Limit trade saves to value changes only.")
+            compat.toggled.connect(
+                lambda checked: self._set_compat_enabled(kind, checked))
+            compat.toggled.connect(
+                lambda checked: self._explain_compat(kind) if checked else None)
         menu.exec(tile.mapToGlobal(pos))
 
     def _revert_tile_editor(self, kind: str) -> None:
         if self.active_mod is None:
             return
-        label = "printer" if kind == "printers" else "trade"
+        label = {"printers": "printer", "trade": "trade"}.get(kind, "plant")
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -2960,6 +2986,372 @@ class AOYWindow(QMainWindow):
         dialog.exec()
         if reopen_printers["value"]:
             self.edit_printer_recipes()
+
+    def edit_tappable_plants(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            plants = core.list_tappable_plants()
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Tappable Plants", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not plants:
+            QMessageBox.information(self, "Tappable Plants",
+                                    "No tappable plants were found.")
+            return
+
+        try:
+            resources = core.resource_trade_items()
+        except (ValueError, OSError):
+            resources = []
+        item_choices: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
+        for entry in resources:
+            path = str(entry.get("path") or "")
+            if not path or path in seen_paths:
+                continue
+            seen_paths.add(path)
+            item_choices.append((entry.get("display_name")
+                                 or core.pretty_item_name(entry["name"]), path))
+        item_choices.sort(key=lambda pair: pair[0].casefold())
+
+        def choice_for(path: str, name: str) -> tuple[str, str]:
+            if path and path not in seen_paths:
+                item_choices.append((name or core.pretty_item_name(path.rsplit("/", 1)[-1]),
+                                     path))
+                seen_paths.add(path)
+            return (name or core.pretty_item_name(path.rsplit("/", 1)[-1]), path)
+
+        edits: dict[str, dict] = {}
+        current = {"plant": None}
+        plants_by_rel = {plant["rel"]: plant for plant in plants}
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Tappable Plants")
+        dialog.setMinimumSize(900, 640)
+        layout = QVBoxLayout(dialog)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Plant:"))
+        plant_picker = QComboBox()
+        plant_picker.setMinimumWidth(320)
+        for plant in plants:
+            plant_picker.addItem(plant["name"].replace("_", " "))
+        top.addWidget(plant_picker)
+        top.addStretch(1)
+        layout.addLayout(top)
+
+        list_label = QLabel("")
+        list_label.setObjectName("detailTitle")
+        layout.addWidget(list_label)
+
+        detail_host = QWidget()
+        detail_layout = QVBoxLayout(detail_host)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(detail_host, 1)
+
+        def clear_layout(target) -> None:
+            while target.count():
+                item = target.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.deleteLater()
+                    continue
+                sub = item.layout()
+                if sub is not None:
+                    clear_layout(sub)
+                    sub.deleteLater()
+
+        def add_drop_row(stage: str, name: str, path: str, chance: float) -> None:
+            drops_table = current.get("table")
+            if drops_table is None:
+                return
+            row = drops_table.rowCount()
+            drops_table.insertRow(row)
+            stage_item = QTableWidgetItem(stage)
+            stage_item.setFlags(stage_item.flags() & ~Qt.ItemIsEditable)
+            drops_table.setItem(row, 0, stage_item)
+            picker = QComboBox()
+            label, value = choice_for(path, name)
+            seen: set[str] = set()
+            all_choices = [{"name": label, "path": value}]
+            for display, choice_path in item_choices:
+                if choice_path in seen:
+                    continue
+                seen.add(choice_path)
+                all_choices.append({"name": display, "path": choice_path})
+            for choice in sorted(all_choices, key=lambda c: c["name"].casefold()):
+                picker.addItem(choice["name"], choice["path"])
+            index = picker.findData(value)
+            if index >= 0:
+                picker.setCurrentIndex(index)
+            drops_table.setCellWidget(row, 1, picker)
+            spin = QDoubleSpinBox()
+            spin.setDecimals(3)
+            spin.setRange(0.0, 1.0)
+            spin.setSingleStep(0.05)
+            spin.setValue(float(chance))
+            drops_table.setCellWidget(row, 2, spin)
+            remove_btn = QPushButton("✕")
+            remove_btn.setObjectName("rowbtn")
+            remove_btn.clicked.connect(
+                lambda _checked=False, b=remove_btn: remove_row(b))
+            drops_table.setCellWidget(row, 3, remove_btn)
+
+        def remove_row(button: QPushButton) -> None:
+            drops_table = current.get("table")
+            if drops_table is None:
+                return
+            for row in range(drops_table.rowCount()):
+                if drops_table.cellWidget(row, 3) is button:
+                    drops_table.removeRow(row)
+                    return
+
+        def stage_names() -> list[str]:
+            names = []
+            plant = current["plant"]
+            for drop in (plant.get("drops") or []) if plant else []:
+                if drop["stage"] not in names:
+                    names.append(drop["stage"])
+            drops_table = current.get("table")
+            if drops_table is not None:
+                for row in range(drops_table.rowCount()):
+                    item = drops_table.item(row, 0)
+                    if item is not None and item.text() not in names:
+                        names.append(item.text())
+            return names
+
+        def commit_current() -> None:
+            plant = current["plant"]
+            if not plant:
+                return
+            growth = current.get("growth_spin")
+            production = current.get("prod_spin")
+            payload: dict = {}
+            if plant.get("growth_rate") is not None and growth is not None:
+                payload["growth_rate"] = float(growth.value())
+            if plant.get("production_rate") is not None and production is not None:
+                payload["production_rate"] = float(production.value())
+            if any(plant.get("drops") or []):
+                grouped: dict[str, list[dict]] = {stage: [] for stage in stage_names()}
+                drops_table = current.get("table")
+                if drops_table is not None:
+                    for row in range(drops_table.rowCount()):
+                        stage_item = drops_table.item(row, 0)
+                        picker = drops_table.cellWidget(row, 1)
+                        spin = drops_table.cellWidget(row, 2)
+                        if stage_item is None or picker is None or spin is None:
+                            continue
+                        grouped.setdefault(stage_item.text(), []).append({
+                            "object_path": str(picker.currentData() or ""),
+                            "chance": float(spin.value()),
+                        })
+                payload["drops"] = [
+                    {"stage": stage, "items": items}
+                    for stage, items in grouped.items()]
+            if payload:
+                edits[plant["rel"]] = payload
+
+        def show_plant(plant: dict) -> None:
+            clear_layout(detail_layout)
+            current["growth_spin"] = None
+            current["prod_spin"] = None
+            current["table"] = None
+            list_label.setText(plant["name"].replace("_", " "))
+            if plant.get("growth_rate") is not None:
+                growth_spin = QDoubleSpinBox()
+                growth_spin.setDecimals(4)
+                growth_spin.setRange(0.0001, 100.0)
+                growth_spin.setSingleStep(0.01)
+                growth_spin.setValue(float(plant["growth_rate"]))
+                current["growth_spin"] = growth_spin
+                form = QHBoxLayout()
+                form.addWidget(QLabel("Growth rate:"))
+                form.addWidget(growth_spin)
+                form.addStretch(1)
+                detail_layout.addLayout(form)
+            if plant.get("production_rate") is not None:
+                prod_spin = QDoubleSpinBox()
+                prod_spin.setDecimals(4)
+                prod_spin.setRange(0.0, 100.0)
+                prod_spin.setSingleStep(0.01)
+                prod_spin.setValue(float(plant["production_rate"]))
+                current["prod_spin"] = prod_spin
+                form = QHBoxLayout()
+                form.addWidget(QLabel("Production rate:"))
+                form.addWidget(prod_spin)
+                form.addStretch(1)
+                detail_layout.addLayout(form)
+            if plant.get("drops"):
+                drops_table = QTableWidget(0, 4)
+                drops_table.setHorizontalHeaderLabels(
+                    ["Stage", "Dropped item", "Chance", ""])
+                drops_table.horizontalHeader().setSectionResizeMode(
+                    0, QHeaderView.ResizeToContents)
+                drops_table.horizontalHeader().setSectionResizeMode(
+                    1, QHeaderView.Stretch)
+                drops_table.horizontalHeader().setSectionResizeMode(
+                    2, QHeaderView.Fixed)
+                drops_table.setColumnWidth(2, 110)
+                drops_table.horizontalHeader().setSectionResizeMode(
+                    3, QHeaderView.Fixed)
+                drops_table.setColumnWidth(3, 40)
+                drops_table.verticalHeader().setVisible(False)
+                current["table"] = drops_table
+                hint = QLabel("Items each life stage drops when tapped.")
+                hint.setObjectName("detailHint")
+                hint.setWordWrap(True)
+                detail_layout.addWidget(hint)
+                for drop in plant["drops"]:
+                    for entry in drop.get("items") or []:
+                        add_drop_row(drop["stage"], entry.get("item_name") or "",
+                                     entry.get("item_path") or "",
+                                     float(entry.get("chance") or 0))
+                detail_layout.addWidget(drops_table, 1)
+                add_row = QHBoxLayout()
+                add_btn = QPushButton("+ Add Drop")
+                add_btn.setObjectName("rowbtn")
+
+                def on_add() -> None:
+                    stages = stage_names()
+                    if not stages:
+                        return
+                    form = QDialog(dialog)
+                    form.setWindowTitle("Add Drop")
+                    form_layout = QFormLayout(form)
+                    stage_pick = QComboBox()
+                    for stage in stages:
+                        stage_pick.addItem(stage)
+                    item_pick = QComboBox()
+                    for display, path in item_choices:
+                        item_pick.addItem(display, path)
+                    chance = QDoubleSpinBox()
+                    chance.setDecimals(3)
+                    chance.setRange(0.0, 1.0)
+                    chance.setSingleStep(0.05)
+                    chance.setValue(1.0)
+                    form_layout.addRow("Stage:", stage_pick)
+                    form_layout.addRow("Item:", item_pick)
+                    form_layout.addRow("Chance:", chance)
+                    form_buttons = QDialogButtonBox(
+                        QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                    form_layout.addRow(form_buttons)
+                    form_buttons.accepted.connect(form.accept)
+                    form_buttons.rejected.connect(form.reject)
+                    if form.exec() != QDialog.Accepted:
+                        return
+                    add_drop_row(stage_pick.currentText(),
+                                 item_pick.currentText(),
+                                 str(item_pick.currentData() or ""),
+                                 float(chance.value()))
+
+                add_btn.clicked.connect(on_add)
+                add_row.addWidget(add_btn)
+                add_row.addStretch(1)
+                detail_layout.addLayout(add_row)
+            else:
+                note = QLabel("This seed does not drop items; edit its growth rate.")
+                note.setObjectName("detailHint")
+                detail_layout.addWidget(note)
+            detail_layout.addStretch(1)
+
+        committed = {"ready": False}
+
+        def on_plant_changed(index: int) -> None:
+            if committed["ready"]:
+                commit_current()
+            plant = plants[index]
+            current["plant"] = plant
+            show_plant(plant)
+
+        plant_picker.currentIndexChanged.connect(on_plant_changed)
+
+        preset_row = QHBoxLayout()
+        try:
+            saved_plants = bool(core.read_workspace_editors(
+                self.active_mod).get("plants"))
+        except (ValueError, OSError):
+            saved_plants = False
+        revert_btn = QPushButton("Revert Changes")
+        revert_btn.setObjectName("rowbtn")
+        revert_btn.setEnabled(saved_plants)
+        revert_btn.setToolTip(
+            "Remove this mod's saved plant files and go back to the game's values.")
+        preset_row.addWidget(revert_btn)
+        preset_row.addStretch(1)
+        layout.addLayout(preset_row)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        reopen_plants = {"value": False}
+
+        def on_revert() -> None:
+            if QMessageBox.question(
+                    dialog, "Revert Plant Changes",
+                    "Remove the tappable plant files this mod saved and go back "
+                    "to the game's values?\n\nThis cannot be undone.") != QMessageBox.Yes:
+                return
+            try:
+                removed = core.revert_workspace_editor(self.active_mod, "plants")
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Revert Plant Changes", str(exc))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Plant Changes Reverted",
+                f"Removed {len(removed)} staged plant file(s). "
+                "The editor will reopen with the game's values.")
+            reopen_plants["value"] = True
+            dialog.accept()
+
+        revert_btn.clicked.connect(on_revert)
+
+        def on_save() -> None:
+            commit_current()
+            if not edits:
+                dialog.accept()
+                return
+            owned: set[str] = set()
+            errors: list[str] = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for rel, payload in edits.items():
+                    try:
+                        core.stage_game_asset(self.active_mod, rel)
+                        path = core.mod_game_asset(self.active_mod, rel)
+                        core.set_tappable_plant(path, payload)
+                        owned.add(rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{Path(rel).name}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(
+                    dialog, "Could Not Save Tappable Plants",
+                    "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "plants", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Tappable Plants",
+                f"Saved changes to {len(owned)} plant file(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        committed["ready"] = True
+        on_plant_changed(0)
+        dialog.exec()
+        if reopen_plants["value"]:
+            self.edit_tappable_plants()
 
     def _build_mod_pak(self):
         """Rebuild the integrator, pak the active mod, and return the .pak path."""
