@@ -250,6 +250,269 @@ if (!File.Exists(path))
     return 1;
 }
 
+if (command == "ensure-int-batch")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade ensure-int-batch <ops.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read batch operations: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Batch operations must be a JSON array.");
+        return 2;
+    }
+    var assets = new Dictionary<string, UAsset>(StringComparer.OrdinalIgnoreCase);
+    int applied = 0;
+    foreach (var op in doc.RootElement.EnumerateArray())
+    {
+        string file = Path.GetFullPath(op.GetProperty("file").GetString() ?? "");
+        string exportName = op.GetProperty("export").GetString() ?? "";
+        string propName = op.GetProperty("prop").GetString() ?? "";
+        int intVal = op.GetProperty("value").GetInt32();
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"Not found: {file}");
+            return 4;
+        }
+        if (!assets.TryGetValue(file, out var batchAsset))
+        {
+            batchAsset = new UAsset(file, EngineVersion.VER_UE4_27);
+            assets[file] = batchAsset;
+        }
+        NormalExport? targetExport = null;
+        foreach (var e in batchAsset.Exports)
+        {
+            if (e is not NormalExport candidate)
+                continue;
+            string candidateName = candidate.ObjectName.ToString();
+            if (candidateName == exportName
+                || (exportName == "*" && candidateName.StartsWith("ItemCatalogData", StringComparison.Ordinal)))
+            {
+                targetExport = candidate;
+                break;
+            }
+        }
+        if (targetExport?.Data == null)
+        {
+            Console.Error.WriteLine($"No such export: {exportName} in {file}");
+            return 4;
+        }
+        IntPropertyData? existing = null;
+        foreach (var prop in targetExport.Data)
+        {
+            if (prop is IntPropertyData ip && ip.Name.ToString() == propName)
+            {
+                existing = ip;
+                break;
+            }
+        }
+        if (existing != null)
+        {
+            existing.Value = intVal;
+        }
+        else
+        {
+            batchAsset.AddNameReference(new FString("IntProperty"));
+            targetExport.Data.Add(new IntPropertyData(new FName(batchAsset, propName))
+            {
+                Value = intVal
+            });
+        }
+        applied++;
+    }
+    try
+    {
+        foreach (var pair in assets)
+            pair.Value.Write(pair.Key);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        applied,
+        files = assets.Count,
+    }));
+    return 0;
+}
+
+if (command == "recipe-set")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade recipe-set <file.uasset> <ExportName> <ingredients.json>");
+        return 2;
+    }
+    UAsset recipeAsset;
+    try
+    {
+        recipeAsset = new UAsset(path, EngineVersion.VER_UE4_27);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad export path: {args[2]}");
+        return 2;
+    }
+    var ingArr = Navigate(recipeAsset, steps, out string? navError) as ArrayPropertyData;
+    if (ingArr == null)
+    {
+        Console.Error.WriteLine(navError ?? "No ConstructionRecipe.Ingredients array found.");
+        return 4;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[3]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read ingredients: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Ingredients must be a JSON array.");
+        return 2;
+    }
+
+    FPackageIndex EnsureImportLocal(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Object path must include a package and object name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < recipeAsset.Imports.Count; i++)
+            {
+                var imp = recipeAsset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return recipeAsset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, recipeAsset));
+        }
+        FPackageIndex EnsureClass(FPackageIndex packageRef, string name)
+        {
+            for (int i = 0; i < recipeAsset.Imports.Count; i++)
+            {
+                var imp = recipeAsset.Imports[i];
+                if (imp.ObjectName.ToString() == name
+                    && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                    && imp.OuterIndex.Index == packageRef.Index)
+                    return new FPackageIndex(-i - 1);
+            }
+            return recipeAsset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, name, false, recipeAsset));
+        }
+        return EnsureClass(EnsurePackage(pkgPath), objName);
+    }
+
+    StructPropertyData? template = null;
+    foreach (var el in ingArr.Value)
+        if (el is StructPropertyData st) { template = st; break; }
+
+    StructPropertyData MakeRow(int itemRef, float count)
+    {
+        StructPropertyData row;
+        if (template != null)
+        {
+            row = (StructPropertyData)template.Clone();
+            row.Name = template.Name;
+            row.StructType = template.StructType;
+            foreach (var p in row.Value)
+            {
+                if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData op)
+                    op.Value = new FPackageIndex(itemRef);
+                else if (p.Name.ToString() == "Count" && p is FloatPropertyData fp)
+                    fp.Value = count;
+            }
+            return row;
+        }
+        row = new StructPropertyData(
+            new FName(recipeAsset, "Ingredients"),
+            new FName(recipeAsset, "ItemRecipeIngredient"));
+        row.Value.Add(new ObjectPropertyData(new FName(recipeAsset, "ItemType"))
+        {
+            Value = new FPackageIndex(itemRef)
+        });
+        row.Value.Add(new FloatPropertyData(new FName(recipeAsset, "Count"))
+        {
+            Value = count
+        });
+        return row;
+    }
+
+    var rows = new List<PropertyData>();
+    foreach (var entry in doc.RootElement.EnumerateArray())
+    {
+        int itemRef = 0;
+        if (entry.TryGetProperty("item_ref", out var refEl)
+            && refEl.ValueKind == System.Text.Json.JsonValueKind.Number)
+            itemRef = refEl.GetInt32();
+        string objectPath = entry.TryGetProperty("object_path", out var pathEl)
+            ? (pathEl.GetString() ?? "") : "";
+        if (itemRef == 0 && objectPath.Length > 0)
+        {
+            try
+            {
+                itemRef = EnsureImportLocal(objectPath).Index;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Could not import {objectPath}: {ex.Message}");
+                return 4;
+            }
+        }
+        if (itemRef >= 0)
+        {
+            Console.Error.WriteLine("Ingredient item_ref must reference an import (negative).");
+            return 4;
+        }
+        float count = entry.TryGetProperty("count", out var countEl)
+            ? (float)countEl.GetDouble() : 1.0f;
+        rows.Add(MakeRow(itemRef, count));
+    }
+    ingArr.Value = rows.ToArray();
+    try
+    {
+        recipeAsset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        export = args[2],
+        ingredients = rows.Count,
+    }));
+    return 0;
+}
+
 UAsset asset;
 try
 {

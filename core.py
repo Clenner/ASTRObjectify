@@ -2051,6 +2051,7 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
         raise ValueError(f"Unknown printer: {printer}") from exc
     staged_rel: set[str] = set()
     touched: list[str] = []
+    ops: list[dict] = []
 
     def write(package: str, export: str, prop: str, value: int) -> None:
         rel = _game_rel_for_package(package)
@@ -2060,7 +2061,12 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
             stage_game_asset(workspace_path, rel, root)
             staged_rel.add(rel)
         staged = mod_game_asset(workspace_path, rel, root)
-        _aoytrade_json("ensure-int", staged, export or "*", prop, value)
+        ops.append({
+            "file": str(staged),
+            "export": export or "*",
+            "prop": prop,
+            "value": int(value),
+        })
         touched.append(rel)
 
     counters: dict[str, int] = {}
@@ -2098,6 +2104,8 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
             package = item_path.rsplit("/", 1)[0]
             write(package, entry.get("catalog_export") or "*",
                   "VariationSequenceNumber", new_variation)
+    if ops:
+        apply_catalog_int_ops(ops)
     return touched
 
 
@@ -2274,6 +2282,53 @@ def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:
     if item_ref == 0:
         raise ValueError(f"Could not import recipe item: {object_path}")
     return item_ref
+
+
+def set_recipe_ingredients(asset_path: str | Path, export: str,
+                           desired: list[dict], timeout: int = 300) -> dict:
+    """Replace a recipe's ingredient list in one AOYTrade process.
+
+    ``desired`` entries accept ``item_ref`` and/or ``item_path`` (an object
+    path the helper imports on demand) plus ``count``.
+    """
+    payload = []
+    for entry in desired:
+        ref = entry.get("item_ref")
+        try:
+            ref = int(ref) if ref is not None else 0
+        except (TypeError, ValueError):
+            ref = 0
+        payload.append({
+            "item_ref": ref,
+            "object_path": str(entry.get("item_path") or ""),
+            "count": float(entry.get("count", 1)),
+        })
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("recipe-set",
+                              Path(asset_path).expanduser().resolve(),
+                              export, payload_file, timeout=timeout)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
+def apply_catalog_int_ops(ops: list[dict], timeout: int = 300) -> dict:
+    """Apply many ``ensure-int`` operations in one AOYTrade process."""
+    if not ops:
+        return {}
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(ops, fh)
+        ops_file = Path(fh.name)
+    try:
+        return _aoytrade_json("ensure-int-batch", ops_file, timeout=timeout)
+    finally:
+        ops_file.unlink(missing_ok=True)
 
 
 def add_recipe_ingredient(asset_path: str | Path, export: str, item_ref: int,

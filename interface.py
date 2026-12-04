@@ -1204,10 +1204,11 @@ class AOYWindow(QMainWindow):
             return f"{ratio_in / ratio_out:.4f}".rstrip("0").rstrip(".")
 
         live_sections = list(sections)
-        labels = [s["label"] for s in live_sections]
-        default_label = "Fault Finder" if "Fault Finder" in labels else labels[-1]
+        default_section = next(
+            (sec for sec in live_sections if sec["label"] == "Fault Finder"),
+            live_sections[-1])
 
-        state = {"label": default_label, "index": 0}
+        state = {"key": default_section["key_ref"], "index": 0}
         edits: dict[str, float] = {}
         structure_changed = {"value": False}
         compat_mode = bool(self.active_mod is not None
@@ -1303,12 +1304,12 @@ class AOYWindow(QMainWindow):
 
         def current_section() -> dict:
             for sec in live_sections:
-                if sec["label"] == state["label"]:
+                if sec["key_ref"] == state["key"]:
                     return sec
             return live_sections[0]
 
-        def select_section(label: str) -> None:
-            state["label"] = label
+        def select_section(key_ref: int) -> None:
+            state["key"] = key_ref
             state["index"] = 0
             refresh()
 
@@ -1360,7 +1361,7 @@ class AOYWindow(QMainWindow):
 
         def refresh() -> None:
             section = current_section()
-            state["label"] = section["label"]
+            state["key"] = section["key_ref"]
             rows = section["rows"]
             if rows:
                 state["index"] = min(max(state["index"], 0), len(rows) - 1)
@@ -1375,9 +1376,9 @@ class AOYWindow(QMainWindow):
                 button.setText(sec.get("display_label") or sec["label"])
                 button.setCheckable(True)
                 button.setObjectName("navbtn")
-                button.setChecked(sec["label"] == state["label"])
+                button.setChecked(sec["key_ref"] == state["key"])
                 button.clicked.connect(
-                    lambda _c=False, l=sec["label"]: select_section(l))
+                    lambda _c=False, key=sec["key_ref"]: select_section(key))
                 top_row.addWidget(button)
             top_row.addStretch(1)
 
@@ -1488,20 +1489,20 @@ class AOYWindow(QMainWindow):
             add_one.setEnabled(not compat_mode)
             add_one.setToolTip("Turn off Compatibility Mode to add a trade.")
             add_one.clicked.connect(
-                lambda _c=False, l=section["label"]: add_trade(l))
+                lambda _c=False, k=section["key_ref"]: add_trade(k))
             actions.addWidget(add_one)
             add_all = QPushButton("+ Add All Resources")
             add_all.setObjectName("rowbtn")
             add_all.setEnabled(not compat_mode)
             add_all.setToolTip("Turn off Compatibility Mode to add resources.")
             add_all.clicked.connect(
-                lambda _c=False, l=section["label"]: add_all_resources(l))
+                lambda _c=False, k=section["key_ref"]: add_all_resources(k))
             actions.addWidget(add_all)
             del_trade = QPushButton("- Delete Trade")
             del_trade.setObjectName("rowbtn")
             del_trade.setEnabled(current_row is not None and not compat_mode)
             del_trade.clicked.connect(
-                lambda _c=False, l=section["label"], r=current_row: delete_trade(l, r))
+                lambda _c=False, k=section["key_ref"], r=current_row: delete_trade(k, r))
             actions.addWidget(del_trade)
             actions.addSpacing(12)
             new_cat = QPushButton("+ New Category")
@@ -1514,7 +1515,7 @@ class AOYWindow(QMainWindow):
             del_cat.setObjectName("rowbtn")
             del_cat.setEnabled(len(live_sections) > 1 and not compat_mode)
             del_cat.clicked.connect(
-                lambda _c=False, l=section["label"]: delete_category(l))
+                lambda _c=False, k=section["key_ref"]: delete_category(k))
             actions.addWidget(del_cat)
             actions.addSpacing(12)
             help_btn = QPushButton("Help")
@@ -1525,7 +1526,7 @@ class AOYWindow(QMainWindow):
             detail_col.addLayout(actions)
             detail_col.addStretch(1)
 
-        def reload_sections(select_label: str | None = None,
+        def reload_sections(select_key: int | None = None,
                             select_index: int = 0) -> None:
             nonlocal live_sections
             try:
@@ -1533,10 +1534,10 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
-            labels_now = [s["label"] for s in live_sections]
-            pick = select_label if select_label in labels_now else (
-                state["label"] if state["label"] in labels_now else labels_now[0])
-            state["label"] = pick
+            keys_now = [s["key_ref"] for s in live_sections]
+            pick = select_key if select_key in keys_now else (
+                state["key"] if state["key"] in keys_now else keys_now[0])
+            state["key"] = pick
             state["index"] = max(0, select_index)
             refresh()
 
@@ -1560,16 +1561,19 @@ class AOYWindow(QMainWindow):
                     shutil.copy2(sibling, target)
             return game_rel
 
-        def section_position(label: str) -> tuple[list, int | None]:
+        def section_display(sec: dict) -> str:
+            return sec.get("display_label") or sec.get("label") or "?"
+
+        def section_position(key_ref: int) -> tuple[list, int | None]:
             current = enrich(core.read_trade_sections(table))
             for pos, sec in enumerate(current):
-                if sec["label"] == label:
+                if sec["key_ref"] == key_ref:
                     return current, pos
             return current, None
 
         resource_catalog: list[dict] | None = None
 
-        def add_all_resources(label: str) -> None:
+        def add_all_resources(key_ref: int) -> None:
             nonlocal resource_catalog
             if resource_catalog is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -1585,22 +1589,23 @@ class AOYWindow(QMainWindow):
                                         "No resource items were found in the game files.")
                 return
             try:
-                current, pos = section_position(label)
+                current, pos = section_position(key_ref)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
             if pos is None:
                 return
+            display = section_display(current[pos])
             existing = {(row.get("leaf") or "").casefold() for row in current[pos]["rows"]}
             pending = [entry for entry in resource_catalog
                        if entry["name"].casefold() not in existing]
             if not pending:
                 QMessageBox.information(dialog, "Add Resources",
-                                        f"Every resource item is already in {label}.")
+                                        f"Every resource item is already in {display}.")
                 return
             if QMessageBox.question(
                     dialog, "Add Resources",
-                    f"Add {len(pending)} resource item(s) to {label}?\n\n"
+                    f"Add {len(pending)} resource item(s) to {display}?\n\n"
                     "Values follow the game's scrap balance (2x scrap value)."
             ) != QMessageBox.Yes:
                 return
@@ -1615,19 +1620,20 @@ class AOYWindow(QMainWindow):
                 QApplication.restoreOverrideCursor()
             structure_changed["value"] = True
             self._refresh_workspace()
-            reload_sections(label)
+            reload_sections(key_ref)
             QMessageBox.information(dialog, "Add Resources",
-                                    f"Added {len(pending)} resource item(s) to {label}.")
+                                    f"Added {len(pending)} resource item(s) to {display}.")
 
-        def add_trade(label: str) -> None:
+        def add_trade(key_ref: int) -> None:
             nonlocal resource_catalog
             try:
-                current, pos = section_position(label)
+                current, pos = section_position(key_ref)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
             if pos is None:
                 return
+            display = section_display(current[pos])
             owned = {row["ref"] for row in current[pos]["rows"]}
             section_names = {(row.get("leaf") or row["display"]).casefold()
                              for row in current[pos]["rows"]}
@@ -1665,8 +1671,7 @@ class AOYWindow(QMainWindow):
                                         "Every known item is already in this section.")
                 return
             form = QDialog(dialog)
-            form.setWindowTitle(
-                f"Add Trade \u2014 {current[pos].get('display_label') or label}")
+            form.setWindowTitle(f"Add Trade \u2014 {display}")
             form.setMinimumWidth(340)
             form_layout = QFormLayout(form)
             picker = QComboBox()
@@ -1702,32 +1707,37 @@ class AOYWindow(QMainWindow):
                 return
             structure_changed["value"] = True
             self._refresh_workspace()
-            reload_sections(label)
+            reload_sections(key_ref)
 
-        def delete_trade(label: str, row: dict | None) -> None:
+        def delete_trade(key_ref: int, row: dict | None) -> None:
             if row is None:
-                return
-            if QMessageBox.question(
-                    dialog, "Delete Trade",
-                    f"Remove {row.get('display_name') or row['display']} from {label}?") != QMessageBox.Yes:
                 return
             try:
                 target = stage_target()
-                current, pos = section_position(label)
+                current, pos = section_position(key_ref)
                 if pos is None:
                     return
+                display = section_display(current[pos])
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
+                return
+            if QMessageBox.question(
+                    dialog, "Delete Trade",
+                    f"Remove {row.get('display_name') or row['display']} from {display}?") != QMessageBox.Yes:
+                return
+            try:
                 sections = core.remove_trade_row(target, pos, row["ref"])
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Delete Trade", str(exc))
                 return
             new_index = max(0, state["index"] - 1)
             for sec in sections:
-                if sec["label"] == label:
+                if sec["key_ref"] == key_ref:
                     new_index = min(new_index, max(0, sec["count"] - 1))
                     break
             structure_changed["value"] = True
             self._refresh_workspace()
-            reload_sections(label, new_index)
+            reload_sections(key_ref, new_index)
 
         def add_category() -> None:
             nonlocal resource_catalog
@@ -1794,22 +1804,22 @@ class AOYWindow(QMainWindow):
             structure_changed["value"] = True
             self._refresh_workspace()
             if sections:
-                reload_sections(sections[-1]["label"])
+                reload_sections(sections[-1]["key_ref"])
 
-        def delete_category(label: str) -> None:
+        def delete_category(key_ref: int) -> None:
             try:
                 target = stage_target()
-                current, pos = section_position(label)
+                current, pos = section_position(key_ref)
                 if pos is None:
                     return
                 count = len(current[pos]["rows"])
+                display = section_display(current[pos])
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Read Trade Values", str(exc))
                 return
             if QMessageBox.question(
                     dialog, "Delete Category",
-                    f"Delete {current[pos].get('display_label') or label} "
-                    f"and its {count} trade(s)?") != QMessageBox.Yes:
+                    f"Delete {display} and its {count} trade(s)?") != QMessageBox.Yes:
                 return
             try:
                 core.remove_trade_section(target, pos)
@@ -2825,32 +2835,8 @@ class AOYWindow(QMainWindow):
         refresh()
 
         def apply_recipe_diff(path: Path, export: str, desired: list) -> None:
-            resolved: list[dict] = []
-            imported: dict[str, int] = {}
-            for entry in desired:
-                ref = entry.get("item_ref")
-                if not ref and entry.get("item_path"):
-                    item_path = str(entry["item_path"])
-                    ref = imported.get(item_path)
-                    if ref is None:
-                        ref = core.ensure_recipe_import(path, item_path)
-                        imported[item_path] = ref
-                resolved.append({**entry, "item_ref": ref})
-            current = core.read_asset_recipe(path, export)
-            desired_by_ref = {d["item_ref"]: d for d in resolved}
-            for index, old in enumerate(current):
-                new = desired_by_ref.get(old["item_ref"])
-                if new is not None and abs(float(old["count"]) - float(new["count"])) > 1e-6:
-                    core.set_recipe_count(path, export, index, float(new["count"]))
-            current_refs = {old["item_ref"] for old in current}
-            for new in resolved:
-                if new["item_ref"] not in current_refs:
-                    core.add_recipe_ingredient(path, export, int(new["item_ref"]),
-                                               float(new["count"]))
-            for index in sorted(
-                    (i for i, old in enumerate(current)
-                     if old["item_ref"] not in desired_by_ref), reverse=True):
-                core.remove_recipe_ingredient(path, export, index)
+            # One AOYTrade process applies imports, counts, adds and removals.
+            core.set_recipe_ingredients(path, export, desired)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         layout.addWidget(buttons)
