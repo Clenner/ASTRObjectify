@@ -1385,33 +1385,48 @@ if (command == "recipe")
         StructPropertyData? template = null;
         foreach (var el in ingArr.Value)
             if (el is StructPropertyData st) { template = st; break; }
-        if (template == null)
+        StructPropertyData copy;
+        if (template != null)
         {
-            Console.Error.WriteLine("Cannot add an ingredient: no existing ingredient to use as a template.");
-            return 4;
-        }
-        // Clone the template row (FAQ: copy an ItemRecipeIngredient row then adjust fields).
-        var copy = (StructPropertyData)template.Clone();
-        copy.Name = template.Name;
-        copy.StructType = template.StructType;
-        bool fieldsReset = false;
-        foreach (var p in copy.Value)
-        {
-            if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData cop)
+            // Clone the template row (FAQ: copy an ItemRecipeIngredient row then adjust fields).
+            copy = (StructPropertyData)template.Clone();
+            copy.Name = template.Name;
+            copy.StructType = template.StructType;
+            bool fieldsReset = false;
+            foreach (var p in copy.Value)
             {
-                cop.Value = new FPackageIndex(newRef);
-                fieldsReset = true;
+                if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData cop)
+                {
+                    cop.Value = new FPackageIndex(newRef);
+                    fieldsReset = true;
+                }
+                else if (p.Name.ToString() == "Count" && p is FloatPropertyData ccf)
+                {
+                    ccf.Value = newCount;
+                    fieldsReset = true;
+                }
             }
-            else if (p.Name.ToString() == "Count" && p is FloatPropertyData ccf)
+            if (!fieldsReset)
             {
-                ccf.Value = newCount;
-                fieldsReset = true;
+                Console.Error.WriteLine("Template ingredient lacks ItemType/Count; cannot add.");
+                return 4;
             }
         }
-        if (!fieldsReset)
+        else
         {
-            Console.Error.WriteLine("Template ingredient lacks ItemType/Count; cannot add.");
-            return 4;
+            // Recipes with zero ingredients have no row to clone. Build the
+            // ItemRecipeIngredient row directly so the first ingredient works.
+            copy = new StructPropertyData(
+                new FName(asset, "Ingredients"),
+                new FName(asset, "ItemRecipeIngredient"));
+            copy.Value.Add(new ObjectPropertyData(new FName(asset, "ItemType"))
+            {
+                Value = new FPackageIndex(newRef)
+            });
+            copy.Value.Add(new FloatPropertyData(new FName(asset, "Count"))
+            {
+                Value = newCount
+            });
         }
         var dst = new PropertyData[ingArr.Value.Length + 1];
         Array.Copy(ingArr.Value, dst, ingArr.Value.Length);

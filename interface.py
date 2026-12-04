@@ -24,7 +24,9 @@ try:
         QLabel,
         QLineEdit,
         QMainWindow,
+        QMenu,
         QMessageBox,
+        QProgressDialog,
         QPushButton,
         QScrollArea,
         QSpinBox,
@@ -77,6 +79,8 @@ DISCORD_USER_ID = ""
 DISCORD_PROFILE_URL = (f"https://discord.com/users/{DISCORD_USER_ID}"
                        if DISCORD_USER_ID else "")
 SUPPORT_EMAIL = "clennersupport@gmail.com"
+# Marks a printer save that changed only integrator additions in metadata.json.
+PRINTER_METADATA_MARKER = "__printer_metadata__"
 
 HELP_BODY = """
 <h2>ASTRObjectify Editor Guide</h2>
@@ -263,6 +267,7 @@ class AOYWindow(QMainWindow):
         self.active_mod = None
         self.settings = QSettings("AOY", "ASTRObjectify")
         self.recent_button: QPushButton | None = None
+        self._prepare_game_files()
 
         self.screens = QStackedWidget()
         self.setCentralWidget(self.screens)
@@ -405,6 +410,30 @@ class AOYWindow(QMainWindow):
         footer.addWidget(self.recent_button, alignment=Qt.AlignRight)
         layout.addLayout(footer)
         return page
+
+    def _prepare_game_files(self) -> None:
+        """Extract the game on first launch with a visible progress window."""
+        try:
+            pending = core.game_extraction_pending()
+        except Exception:
+            pending = False
+        if not pending:
+            return
+        progress = QProgressDialog(
+            "Preparing Astroneer game files...\n\nThis can take a minute.",
+            "", 0, 0, self)
+        progress.setWindowTitle("ASTRObjectify")
+        progress.setWindowModality(Qt.ApplicationModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.show()
+        QApplication.processEvents()
+        try:
+            core.ensure_game_extracted()
+        except Exception:
+            pass
+        finally:
+            progress.close()
 
     def _get_recent_mod_path(self) -> Path | None:
         try:
@@ -858,30 +887,34 @@ class AOYWindow(QMainWindow):
         file_bases = [base for base in other_bases
                       if base not in item_bases and base not in blueprint_bases]
 
-        modules: list[tuple[str, str, object]] = []
+        modules: list[tuple[str, str, object, str | None]] = []
         if trade_base in parts:
             modules.append(("Trade Platform", "Trade values",
-                            self._open_trade_module))
-        if printer_bases:
+                            self._open_trade_module, "trade"))
+        if printer_bases or editors.get("printers"):
             modules.append(("Printers", "Recipe editor",
-                            self.edit_printer_recipes))
+                            self.edit_printer_recipes, "printers"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
-                            lambda: self.show_part_list("Items", item_bases)))
+                            lambda: self.show_part_list("Items", item_bases), None))
         if blueprint_bases:
             modules.append(("Blueprints", f"{len(blueprint_bases)} blueprint file(s)",
-                            lambda: self.show_part_list("Blueprints", blueprint_bases)))
+                            lambda: self.show_part_list("Blueprints", blueprint_bases), None))
         if file_bases:
             modules.append(("Files", f"{len(file_bases)} asset(s)",
-                            lambda: self.show_part_list("Files", file_bases)))
+                            lambda: self.show_part_list("Files", file_bases), None))
 
         columns = 4
-        for index, (heading, subtitle, action) in enumerate(modules):
+        for index, (heading, subtitle, action, kind) in enumerate(modules):
             tile = QPushButton(f"{heading}\n\n{subtitle}")
             tile.setObjectName("module")
             tile.setFixedSize(170, 170)
             tile.setToolTip(f"{heading.replace(chr(10), ' ')} \u2014 {subtitle}")
             tile.clicked.connect(lambda _checked=False, a=action: a())
+            if kind:
+                tile.setContextMenuPolicy(Qt.CustomContextMenu)
+                tile.customContextMenuRequested.connect(
+                    lambda pos, t=tile, k=kind: self._show_tile_menu(t, pos, k))
             self.tiles_grid.addWidget(tile, index // columns, index % columns)
         self.tiles_grid.setColumnStretch(columns, 1)
         self.tiles_grid.setRowStretch((len(modules) + columns - 1) // columns, 1)
@@ -890,6 +923,92 @@ class AOYWindow(QMainWindow):
         table = self._mod_trade_table()
         if table is not None:
             self.edit_trade_values(table)
+
+    def _compat_key(self, kind: str) -> str:
+        name = self.active_mod.name if self.active_mod is not None else ""
+        return f"compatibility/{name}/{kind}"
+
+    def _compat_enabled(self, kind: str) -> bool:
+        if self.active_mod is None:
+            return False
+        try:
+            value = self.settings.value(self._compat_key(kind), False)
+        except Exception:
+            return False
+        if isinstance(value, str):
+            return value.strip().lower() in ("1", "true", "yes", "on")
+        return bool(value)
+
+    def _set_compat_enabled(self, kind: str, enabled: bool) -> None:
+        if self.active_mod is None:
+            return
+        try:
+            self.settings.setValue(self._compat_key(kind), bool(enabled))
+            self.settings.sync()
+        except Exception:
+            pass
+
+    def _explain_compat(self, kind: str) -> None:
+        if kind == "printers":
+            QMessageBox.information(
+                self, "Printer Compatibility Mode",
+                "When this is on and a save only adds recipes, AOY writes the "
+                "additions to metadata.json instead of overwriting the vanilla "
+                "printer asset. That keeps the mod compatible with other mods "
+                "that add items to the same printer.\n\n"
+                "Removing or reordering printer items still needs the printer "
+                "asset and will ask before falling back.")
+            return
+        QMessageBox.information(
+            self, "Trade Compatibility Mode",
+            "Trade values live in one shared table, so a trade mod cannot be "
+            "fully conflict-free. Compatibility Mode limits saves to value "
+            "changes only: adding, deleting, or reordering categories and "
+            "trades is disabled while it is on.")
+
+    def _show_tile_menu(self, tile: QPushButton, pos, kind: str) -> None:
+        if self.active_mod is None:
+            return
+        try:
+            saved = bool(core.read_workspace_editors(self.active_mod).get(kind))
+        except (ValueError, OSError):
+            saved = False
+        menu = QMenu(self)
+        revert = menu.addAction("Revert Changes")
+        revert.setEnabled(saved)
+        revert.triggered.connect(lambda _checked=False: self._revert_tile_editor(kind))
+        menu.addSeparator()
+        compat = menu.addAction("Compatibility Mode")
+        compat.setCheckable(True)
+        compat.setChecked(self._compat_enabled(kind))
+        compat.setToolTip(
+            "Avoid overwriting shared printer assets when possible."
+            if kind == "printers"
+            else "Limit trade saves to value changes only.")
+        compat.toggled.connect(lambda checked: self._set_compat_enabled(kind, checked))
+        compat.toggled.connect(
+            lambda checked: self._explain_compat(kind) if checked else None)
+        menu.exec(tile.mapToGlobal(pos))
+
+    def _revert_tile_editor(self, kind: str) -> None:
+        if self.active_mod is None:
+            return
+        label = "printer" if kind == "printers" else "trade"
+        if QMessageBox.question(
+                self, f"Revert {label.title()} Changes",
+                f"Remove the {label} changes this mod saved and go back to the "
+                "game's values?\n\nThis cannot be undone.") != QMessageBox.Yes:
+            return
+        try:
+            removed = core.revert_workspace_editor(self.active_mod, kind)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, f"Could Not Revert {label.title()} Changes",
+                                 str(exc))
+            return
+        self._refresh_workspace()
+        QMessageBox.information(
+            self, f"{label.title()} Changes Reverted",
+            f"Removed {len(removed)} staged {label} file(s).")
 
     def show_part_list(self, title: str, bases: list[str]) -> None:
         if not bases:
@@ -1071,8 +1190,8 @@ class AOYWindow(QMainWindow):
         def decompose(value: float) -> tuple[int, int]:
             best = (0, 1)
             best_err = abs(value)
-            for ratio_in in range(0, 10):
-                for ratio_out in range(1, 10):
+            for ratio_in in range(0, 100):
+                for ratio_out in range(1, 100):
                     err = abs(ratio_in / ratio_out - value)
                     if err < best_err - 1e-9 or (
                             abs(err - best_err) <= 1e-9
@@ -1091,6 +1210,8 @@ class AOYWindow(QMainWindow):
         state = {"label": default_label, "index": 0}
         edits: dict[str, float] = {}
         structure_changed = {"value": False}
+        compat_mode = bool(self.active_mod is not None
+                           and self._compat_enabled("trade"))
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
@@ -1113,6 +1234,14 @@ class AOYWindow(QMainWindow):
         top_row.setSpacing(8)
         top_scroll.setWidget(top_host)
         layout.addWidget(top_scroll)
+        if compat_mode:
+            compat_note = QLabel(
+                "Compatibility Mode is on: value edits only. Turn it off by "
+                "right-clicking the Trade Platform tile to add, delete, or "
+                "reorder categories and trades.")
+            compat_note.setObjectName("warning")
+            compat_note.setWordWrap(True)
+            layout.addWidget(compat_note)
 
         # Game-style carousels: a vertical row picker on the left and a
         # horizontal item picker below, framing the selected trade row.
@@ -1241,7 +1370,8 @@ class AOYWindow(QMainWindow):
             # Top row: one button per section (drag to reorder).
             clear(top_row)
             for index, sec in enumerate(live_sections):
-                button = ReorderButton(index, move_section, kind="section")
+                button = ReorderButton(index, move_section, draggable=not compat_mode,
+                                       kind="section")
                 button.setText(sec.get("display_label") or sec["label"])
                 button.setCheckable(True)
                 button.setObjectName("navbtn")
@@ -1274,7 +1404,7 @@ class AOYWindow(QMainWindow):
             col_bar.addStretch(1)
             if groups:
                 for flat, row in groups[gp]["entries"]:
-                    marker = ReorderButton(flat, move_row)
+                    marker = ReorderButton(flat, move_row, draggable=not compat_mode)
                     marker.setCheckable(True)
                     marker.setFixedSize(18, 18)
                     marker.setObjectName("pip")
@@ -1322,12 +1452,12 @@ class AOYWindow(QMainWindow):
                 form_row = QHBoxLayout()
                 form_row.addWidget(QLabel("Input:"))
                 in_spin = QSpinBox()
-                in_spin.setRange(0, 9)
+                in_spin.setRange(0, 99)
                 in_spin.setValue(start_in)
                 form_row.addWidget(in_spin)
                 form_row.addWidget(QLabel("Gets:"))
                 out_spin = QSpinBox()
-                out_spin.setRange(1, 9)
+                out_spin.setRange(1, 99)
                 out_spin.setValue(start_out)
                 form_row.addWidget(out_spin)
                 form_row.addWidget(QLabel("Value:"))
@@ -1355,28 +1485,34 @@ class AOYWindow(QMainWindow):
             actions = QHBoxLayout()
             add_one = QPushButton("+ Add Trade")
             add_one.setObjectName("rowbtn")
+            add_one.setEnabled(not compat_mode)
+            add_one.setToolTip("Turn off Compatibility Mode to add a trade.")
             add_one.clicked.connect(
                 lambda _c=False, l=section["label"]: add_trade(l))
             actions.addWidget(add_one)
             add_all = QPushButton("+ Add All Resources")
             add_all.setObjectName("rowbtn")
+            add_all.setEnabled(not compat_mode)
+            add_all.setToolTip("Turn off Compatibility Mode to add resources.")
             add_all.clicked.connect(
                 lambda _c=False, l=section["label"]: add_all_resources(l))
             actions.addWidget(add_all)
             del_trade = QPushButton("- Delete Trade")
             del_trade.setObjectName("rowbtn")
-            del_trade.setEnabled(current_row is not None)
+            del_trade.setEnabled(current_row is not None and not compat_mode)
             del_trade.clicked.connect(
                 lambda _c=False, l=section["label"], r=current_row: delete_trade(l, r))
             actions.addWidget(del_trade)
             actions.addSpacing(12)
             new_cat = QPushButton("+ New Category")
             new_cat.setObjectName("rowbtn")
+            new_cat.setEnabled(not compat_mode)
+            new_cat.setToolTip("Turn off Compatibility Mode to add a category.")
             new_cat.clicked.connect(add_category)
             actions.addWidget(new_cat)
             del_cat = QPushButton("- Delete Category")
             del_cat.setObjectName("rowbtn")
-            del_cat.setEnabled(len(live_sections) > 1)
+            del_cat.setEnabled(len(live_sections) > 1 and not compat_mode)
             del_cat.clicked.connect(
                 lambda _c=False, l=section["label"]: delete_category(l))
             actions.addWidget(del_cat)
@@ -1539,11 +1675,11 @@ class AOYWindow(QMainWindow):
                 picker.addItem(display, (ref, path, internal))
             form_layout.addRow("Item:", picker)
             form_in = QSpinBox()
-            form_in.setRange(0, 9)
+            form_in.setRange(0, 99)
             form_in.setValue(1)
             form_layout.addRow("Input:", form_in)
             form_out = QSpinBox()
-            form_out.setRange(1, 9)
+            form_out.setRange(1, 99)
             form_out.setValue(1)
             form_layout.addRow("Gets:", form_out)
             form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1732,6 +1868,10 @@ class AOYWindow(QMainWindow):
         import_btn = QPushButton("Import Preset...")
         export_btn.clicked.connect(on_export_preset)
         import_btn.clicked.connect(on_import_preset)
+        import_btn.setEnabled(not compat_mode)
+        if compat_mode:
+            import_btn.setToolTip(
+                "Turn off Compatibility Mode to import a structural preset.")
         preset_row.addWidget(export_btn)
         preset_row.addWidget(import_btn)
         preset_row.addStretch(1)
@@ -1790,6 +1930,13 @@ class AOYWindow(QMainWindow):
             if (not edits and not order_changed
                     and not structure_changed["value"]):
                 dialog.accept()
+                return
+            if compat_mode and (order_changed or structure_changed["value"]):
+                QMessageBox.warning(
+                    dialog, "Compatibility Mode",
+                    "Compatibility Mode only allows trade value changes. "
+                    "Turn it off by right-clicking the Trade Platform tile "
+                    "before adding, deleting, or reordering.")
                 return
             try:
                 target = stage_target()
@@ -1851,11 +1998,18 @@ class AOYWindow(QMainWindow):
         try:
             all_items = {name: core.effective_printer_recipes(name, self.active_mod)
                          for name in printers}
+            vanilla_items = {name: core.effective_printer_recipes(name, None)
+                             for name in printers}
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
             return
         finally:
             QApplication.restoreOverrideCursor()
+        vanilla_refs = {
+            name: [entry.get("blueprint_path") for entry in vanilla_items[name]
+                   if entry.get("blueprint_path")]
+            for name in printers
+        }
 
         # Union of every craftable blueprint the game printers know about.
         catalog: dict[str, dict] = {}
@@ -1873,13 +2027,8 @@ class AOYWindow(QMainWindow):
             return
 
         # Blueprints the stock game printer ships (drives the "added" flag).
-        try:
-            game_refs = {name: {entry.get("blueprint_path")
-                                for entry in core.read_printer_recipes(name)}
-                         for name in printers}
-        except (ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
-            return
+        game_refs = {name: set(vanilla_refs[name]) for name in printers}
+        compat_mode = self._compat_enabled("printers")
 
         def build_items(printer: str) -> list[dict]:
             items = [dict(entry, mod=entry.get("blueprint_path") not in game_refs[printer])
@@ -1989,6 +2138,15 @@ class AOYWindow(QMainWindow):
         dialog.setWindowTitle("Printer Recipes")
         dialog.setMinimumSize(760, 540)
         layout = QVBoxLayout(dialog)
+        if compat_mode:
+            compat_note = QLabel(
+                "Compatibility Mode is on: adding recipes keeps them in "
+                "metadata.json instead of overwriting the vanilla printer "
+                "asset. Removing or reordering items will ask before using "
+                "the full printer asset.")
+            compat_note.setObjectName("warning")
+            compat_note.setWordWrap(True)
+            layout.addWidget(compat_note)
 
         # Top row: one button per printer.
         top_scroll = QScrollArea()
@@ -2361,17 +2519,60 @@ class AOYWindow(QMainWindow):
             used_refs = {g["item_ref"] for g in current}
             import_paths = {entry["item_ref"]: str(entry.get("object_path") or "")
                             for entry in available}
+            available_choices = [
+                {"item_ref": entry.get("item_ref"),
+                 "object_path": str(entry.get("object_path") or ""),
+                 "item_name": str(entry.get("item_name") or "")}
+                for entry in available
+            ]
+            known_paths = {choice["object_path"] for choice in available_choices
+                           if choice["object_path"]}
+            extra_choices: list[dict] = []
+
+            def add_extra(path: str, name: str, display: str = "") -> None:
+                path = str(path or "")
+                if not path.startswith("/Game/Items/") or path in known_paths:
+                    return
+                known_paths.add(path)
+                extra_choices.append({
+                    "item_ref": None,
+                    "object_path": path,
+                    "item_name": name or path.rsplit("/", 1)[-1],
+                    "display_name": display or name,
+                })
+
+            for entry in catalog.values():
+                add_extra(entry.get("item_path") or "",
+                          entry.get("item_name") or "",
+                          entry.get("display_name") or "")
+            try:
+                for entry in core.resource_trade_items():
+                    add_extra(entry.get("path") or "", entry.get("name") or "",
+                              entry.get("display_name") or "")
+            except (ValueError, OSError):
+                pass
+
             display_names = core.item_display_names(
-                [{"item_path": path} for path in import_paths.values()
-                 if path.startswith("/Game/")])
+                [{"item_path": choice["object_path"]}
+                 for choice in available_choices + extra_choices
+                 if choice.get("object_path", "").startswith("/Game/")])
+
+            def display_for_path(path: str, fallback: str = "") -> str:
+                package = path.rsplit("/", 1)[0] if path else ""
+                return display_names.get(package) or core.pretty_item_name(
+                    fallback or path.rsplit("/", 1)[-1] or "?")
 
             def display_for_ref(ref) -> str:
                 path = import_paths.get(ref) or ""
-                package = path.rsplit("/", 1)[0] if path else ""
-                return (display_names.get(package)
-                        or core.pretty_item_name(next(
-                            (e.get("item_name") for e in available
-                             if e.get("item_ref") == ref), "") or "?"))
+                entry = next((e for e in available if e.get("item_ref") == ref), {})
+                return display_for_path(path, str(entry.get("item_name") or ""))
+
+            def display_for_choice(choice: dict) -> str:
+                if choice.get("item_ref") is not None:
+                    return display_for_ref(choice["item_ref"])
+                return (choice.get("display_name")
+                        or display_for_path(str(choice.get("object_path") or ""),
+                                            str(choice.get("item_name") or "")))
 
             form = QDialog(dialog)
             form.setWindowTitle(
@@ -2393,12 +2594,13 @@ class AOYWindow(QMainWindow):
             table.verticalHeader().setDefaultSectionSize(32)
             form_layout.addWidget(table, 1)
 
-            def add_ingredient_row(name: str, ref: int, count: float) -> None:
+            def add_ingredient_row(name: str, ref: int | None, count: float,
+                                   item_path: str = "") -> None:
                 row = table.rowCount()
                 table.insertRow(row)
                 cell = QTableWidgetItem(name)
                 cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
-                cell.setData(Qt.UserRole, ref)
+                cell.setData(Qt.UserRole, {"ref": ref, "path": item_path})
                 table.setItem(row, 0, cell)
                 spin = QDoubleSpinBox()
                 spin.setDecimals(2)
@@ -2417,26 +2619,32 @@ class AOYWindow(QMainWindow):
                         table.removeRow(row)
                         return
 
+            used_paths = {import_paths.get(g.get("item_ref"), "") for g in current}
+            used_paths.discard("")
             for ingredient in current:
-                add_ingredient_row(display_for_ref(ingredient.get("item_ref", 0)),
-                                   ingredient.get("item_ref", 0),
-                                   ingredient.get("count", 1))
+                ref = ingredient.get("item_ref", 0)
+                add_ingredient_row(display_for_ref(ref), ref,
+                                   ingredient.get("count", 1),
+                                   import_paths.get(ref, ""))
 
             add_row = QHBoxLayout()
             picker = QComboBox()
-            choices = [entry for entry in available
+            choices = [entry for entry in available_choices
                        if entry.get("item_ref") not in used_refs]
-            for entry in sorted(choices,
-                                key=lambda e: display_for_ref(e.get("item_ref")).casefold()):
-                picker.addItem(display_for_ref(entry.get("item_ref")),
-                               entry.get("item_ref"))
+            choices += [entry for entry in extra_choices
+                        if entry.get("object_path") not in used_paths]
+            for entry in sorted(choices, key=lambda e: display_for_choice(e).casefold()):
+                picker.addItem(display_for_choice(entry), entry)
             add_row.addWidget(picker, 1)
 
             def on_add_ingredient() -> None:
-                ref = picker.currentData()
-                if ref is None:
+                choice = picker.currentData()
+                if not choice:
                     return
-                add_ingredient_row(picker.currentText(), int(ref), 1.0)
+                add_ingredient_row(display_for_choice(choice),
+                                   choice.get("item_ref"),
+                                   1.0,
+                                   choice.get("object_path") or "")
                 picker.removeItem(picker.currentIndex())
 
             add_btn = QPushButton("＋ Add Ingredient")
@@ -2455,8 +2663,10 @@ class AOYWindow(QMainWindow):
                 spin = table.cellWidget(row, 1)
                 if cell is None or spin is None:
                     continue
+                data = cell.data(Qt.UserRole) or {}
                 desired.append({
-                    "item_ref": cell.data(Qt.UserRole),
+                    "item_ref": data.get("ref"),
+                    "item_path": data.get("path") or "",
                     "item_name": cell.text(),
                     "count": float(spin.value()),
                 })
@@ -2615,14 +2825,25 @@ class AOYWindow(QMainWindow):
         refresh()
 
         def apply_recipe_diff(path: Path, export: str, desired: list) -> None:
+            resolved: list[dict] = []
+            imported: dict[str, int] = {}
+            for entry in desired:
+                ref = entry.get("item_ref")
+                if not ref and entry.get("item_path"):
+                    item_path = str(entry["item_path"])
+                    ref = imported.get(item_path)
+                    if ref is None:
+                        ref = core.ensure_recipe_import(path, item_path)
+                        imported[item_path] = ref
+                resolved.append({**entry, "item_ref": ref})
             current = core.read_asset_recipe(path, export)
-            desired_by_ref = {d["item_ref"]: d for d in desired}
+            desired_by_ref = {d["item_ref"]: d for d in resolved}
             for index, old in enumerate(current):
                 new = desired_by_ref.get(old["item_ref"])
                 if new is not None and abs(float(old["count"]) - float(new["count"])) > 1e-6:
                     core.set_recipe_count(path, export, index, float(new["count"]))
             current_refs = {old["item_ref"] for old in current}
-            for new in desired:
+            for new in resolved:
                 if new["item_ref"] not in current_refs:
                     core.add_recipe_ingredient(path, export, int(new["item_ref"]),
                                                float(new["count"]))
@@ -2639,9 +2860,39 @@ class AOYWindow(QMainWindow):
                 dialog.accept()
                 return
 
+            changed: dict[str, tuple[list, list, bool]] = {}
+            for printer in printers:
+                groups = grouped_recipes(printer)
+                ordered = [entry for group in groups
+                           for _flat, entry in group["entries"]]
+                desired_refs = [entry["blueprint_path"] for entry in ordered
+                                if entry.get("blueprint_path")]
+                if (desired_refs == initial_refs[printer]
+                        and printer not in state["order_changed"]):
+                    continue
+                vanilla = set(vanilla_refs.get(printer) or [])
+                filtered = [ref for ref in desired_refs if ref in vanilla]
+                baseline = [ref for ref in initial_refs[printer] if ref in vanilla]
+                add_only = vanilla <= set(desired_refs) and filtered == baseline
+                changed[printer] = (groups, desired_refs, add_only)
+
+            if compat_mode and changed:
+                exact = [name for name, (_g, _r, add_only) in changed.items()
+                         if not add_only]
+                if exact:
+                    answer = QMessageBox.question(
+                        dialog, "Compatibility Mode",
+                        "This save removes or reorders items for:\n  "
+                        + "\n  ".join(exact)
+                        + "\n\nCompatibility Mode cannot keep those changes "
+                          "conflict-free. Overwrite the printer asset instead?")
+                    if answer != QMessageBox.Yes:
+                        return
+
             staged: set[str] = set()
             owned: set[str] = set()
             errors: list[str] = []
+            compatible: list[str] = []
 
             def staged_path(game_rel: str) -> Path:
                 if game_rel not in staged:
@@ -2657,12 +2908,20 @@ class AOYWindow(QMainWindow):
                         apply_recipe_diff(path, export, desired)
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
-                for printer in printers:
-                    groups = grouped_recipes(printer)
-                    ordered = [entry for group in groups
-                               for _flat, entry in group["entries"]]
-                    desired_refs = [entry["blueprint_path"] for entry in ordered
-                                    if entry.get("blueprint_path")]
+                for printer, (groups, desired_refs, add_only) in changed.items():
+                    if compat_mode and add_only:
+                        vanilla = set(vanilla_refs.get(printer) or [])
+                        desired_additions = [ref for ref in desired_refs
+                                             if ref not in vanilla]
+                        if (set(desired_additions)
+                                != set(additions.get(printer) or [])):
+                            try:
+                                core.set_printer_additions(
+                                    self.active_mod, printer, desired_additions)
+                            except (ValueError, OSError) as exc:
+                                errors.append(f"{printer} additions: {exc}")
+                        compatible.append(printer)
+                        continue
                     if desired_refs != initial_refs[printer]:
                         try:
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
@@ -2690,14 +2949,21 @@ class AOYWindow(QMainWindow):
                     dialog, "Could Not Save Printer Recipes",
                     "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
                 return
+            if compatible and not owned:
+                owned.add(PRINTER_METADATA_MARKER)
             try:
                 core.mark_workspace_editor(self.active_mod, "printers", owned)
             except (ValueError, OSError):
                 pass
             self._refresh_workspace()
-            message = (f"Saved {len(recipe_edits)} recipe(s) and updated "
-                       "the mod's printer items.")
-            if state["order_changed"]:
+            message = f"Saved {len(recipe_edits)} recipe(s)."
+            if compatible:
+                message += (" Compatibility Mode kept the new recipes in "
+                            "metadata.json without overwriting the vanilla "
+                            "printer asset.")
+            if changed and len(changed) > len(compatible):
+                message += " Updated the mod's printer items."
+            if state["order_changed"] and len(changed) > len(compatible):
                 message += (" The new category/item order was written into the "
                             "item catalog as well.")
             QMessageBox.information(dialog, "Printer Recipes", message)

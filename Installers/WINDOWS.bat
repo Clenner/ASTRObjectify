@@ -5,7 +5,8 @@ set "ROOT=%CD%\"
 
 echo AOY installer: everything it downloads goes into "%ROOT%local\"
 echo except Python 3.10+ ^(winget, user scope^), PySide6 ^(pip^),
-echo and the .NET 6 Desktop Runtime ^(winget, required by CAS^).
+echo the .NET 6 Desktop Runtime ^(winget, required by CAS^),
+echo and the .NET 8 SDK ^(winget, required to build AOYTrade^).
 echo Unreal Engine 4.27 is optional and is never installed without asking.
 echo.
 
@@ -122,8 +123,10 @@ if not exist "%ROOT%local\CAS" (
     )
 )
 
+set "DOTNET_CMD=dotnet"
 where dotnet >nul 2>&1
-dotnet --list-runtimes 2>nul | findstr /i /r /c:"Microsoft.WindowsDesktop.App 6\." >nul
+if errorlevel 1 if exist "%ProgramFiles%\dotnet\dotnet.exe" set "DOTNET_CMD=%ProgramFiles%\dotnet\dotnet.exe"
+"%DOTNET_CMD%" --list-runtimes 2>nul | findstr /i /r /c:"Microsoft.WindowsDesktop.App 6\." >nul
 if errorlevel 1 (
     echo Installing the .NET 6 Desktop Runtime required by CAS...
     winget install --exact --id Microsoft.DotNet.DesktopRuntime.6 --silent --accept-package-agreements --accept-source-agreements
@@ -132,15 +135,24 @@ if errorlevel 1 (
         pause
         exit /b 1
     )
+    if exist "%ProgramFiles%\dotnet\dotnet.exe" set "DOTNET_CMD=%ProgramFiles%\dotnet\dotnet.exe"
 )
 
-dotnet --list-sdks >nul 2>&1
-if not errorlevel 1 (
-    if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
-        echo Building AOYTrade UAssetAPI helper...
-        dotnet publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
-        if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
+if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
+    "%DOTNET_CMD%" --list-sdks 2>nul | findstr /i /r /c:"^8\." >nul
+    if errorlevel 1 (
+        echo Installing the .NET 8 SDK required to build AOYTrade...
+        winget install --exact --id Microsoft.DotNet.SDK.8 --silent --accept-package-agreements --accept-source-agreements
+        if errorlevel 1 (
+            echo ERROR: .NET 8 SDK installation failed.
+            pause
+            exit /b 1
+        )
+        if exist "%ProgramFiles%\dotnet\dotnet.exe" set "DOTNET_CMD=%ProgramFiles%\dotnet\dotnet.exe"
     )
+    echo Building AOYTrade UAssetAPI helper...
+    "%DOTNET_CMD%" publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
+    if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
 )
 
 if not exist "%ROOT%local\UEAssetToolkit-Fixes" (
@@ -257,18 +269,32 @@ if exist "%ROOT%local\UEAssetToolkit-Fixes\AssetDumper\AssetDumper.uplugin" (
     echo [MISSING] UEAssetToolkit AssetDumper plugin is not staged.
     set "CHECK_FAIL=1"
 )
-where dotnet >nul 2>&1
+if not defined DOTNET_CMD set "DOTNET_CMD=dotnet"
+"%DOTNET_CMD%" --version >nul 2>&1
 if errorlevel 1 (
     echo [MISSING] .NET is not on PATH.
     set "CHECK_FAIL=1"
 ) else (
-    dotnet --list-runtimes 2>nul | findstr /i /r /c:"Microsoft.WindowsDesktop.App 6\." >nul
+    "%DOTNET_CMD%" --list-runtimes 2>nul | findstr /i /r /c:"Microsoft.WindowsDesktop.App 6\." >nul
     if errorlevel 1 (
         echo [MISSING] .NET 6 Desktop Runtime is not detected.
         set "CHECK_FAIL=1"
     ) else (
         echo [OK] .NET 6 Desktop Runtime is installed.
     )
+    "%DOTNET_CMD%" --list-runtimes 2>nul | findstr /i /r /c:"Microsoft.NETCore.App 8\." >nul
+    if errorlevel 1 (
+        echo [MISSING] .NET 8 Runtime is not detected ^(needed by AOYTrade^).
+        set "CHECK_FAIL=1"
+    ) else (
+        echo [OK] .NET 8 Runtime is installed.
+    )
+)
+if exist "%ROOT%local\AOYTrade\AOYTrade.dll" (
+    echo [OK] AOYTrade helper is built in local\AOYTrade.
+) else (
+    echo [MISSING] AOYTrade helper was not built in local\AOYTrade.
+    set "CHECK_FAIL=1"
 )
 if exist "%UE_CMD%" (
     echo [OK] Unreal Engine 4.27 command-line editor found: "%UE_CMD%"

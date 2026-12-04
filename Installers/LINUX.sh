@@ -147,6 +147,12 @@ except Exception:
     rm -f "$CAS_ZIP"
 fi
 
+DOTNET_DIR="$HOME/.dotnet"
+if [ -x "$DOTNET_DIR/dotnet" ]; then
+    export PATH="$DOTNET_DIR:$PATH"
+    export DOTNET_ROOT="$DOTNET_DIR"
+fi
+
 DOTNET_FOUND=0
 if command -v dotnet >/dev/null 2>&1; then
     if dotnet --list-runtimes 2>/dev/null | grep -q -E "Microsoft\.(WindowsDesktop|NETCore)\.App 6\."; then
@@ -155,7 +161,6 @@ if command -v dotnet >/dev/null 2>&1; then
 fi
 if [ "$DOTNET_FOUND" -eq 0 ]; then
     echo ".NET 6 runtime not detected. Installing locally via dotnet-install script..."
-    DOTNET_DIR="$HOME/.dotnet"
     mkdir -p "$DOTNET_DIR"
     if curl -sSL "https://dot.net/v1/dotnet-install.sh" -o /tmp/dotnet-install.sh; then
         bash /tmp/dotnet-install.sh --channel 6.0 --runtime dotnet --install-dir "$DOTNET_DIR" --no-path >/dev/null 2>&1 || true
@@ -177,12 +182,24 @@ if [ "$DOTNET_FOUND" -eq 0 ]; then
     echo "Install it manually (e.g. rerun this installer) or via Microsoft's dotnet-install script."
 fi
 
-if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks >/dev/null 2>&1; then
-    if [ -f "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" ]; then
+if [ -f "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" ]; then
+    if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | grep -q '^8\.'; then
+        echo "Installing the .NET 8 SDK required to build AOYTrade..."
+        mkdir -p "$DOTNET_DIR"
+        if curl -sSL "https://dot.net/v1/dotnet-install.sh" -o /tmp/dotnet-install-sdk.sh; then
+            bash /tmp/dotnet-install-sdk.sh --channel 8.0 --install-dir "$DOTNET_DIR" --no-path >/dev/null 2>&1 || true
+            rm -f /tmp/dotnet-install-sdk.sh
+        fi
+        export PATH="$DOTNET_DIR:$PATH"
+        export DOTNET_ROOT="$DOTNET_DIR"
+    fi
+    if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks 2>/dev/null | grep -q '^8\.'; then
         echo "Building AOYTrade UAssetAPI helper..."
         if ! dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -o "$ROOT_DIR/local/AOYTrade" --nologo -v q; then
             echo "WARNING: AOYTrade build failed; trade editing will be unavailable."
         fi
+    else
+        echo "WARNING: .NET 8 SDK is unavailable; trade editing will be unavailable."
     fi
 fi
 
@@ -406,6 +423,20 @@ if [ "$DOTNET_FOUND" -eq 1 ]; then
     echo "[OK] .NET 6 Runtime detected."
 else
     echo "[WARNING] .NET 6 Runtime not detected on PATH."
+fi
+
+if command -v dotnet >/dev/null 2>&1 && dotnet --list-runtimes 2>/dev/null | grep -q 'Microsoft.NETCore.App 8\.'; then
+    echo "[OK] .NET 8 Runtime detected."
+else
+    echo "[MISSING] .NET 8 Runtime not detected (needed by AOYTrade)."
+    CHECK_FAIL=1
+fi
+
+if [ -f "$ROOT_DIR/local/AOYTrade/AOYTrade.dll" ]; then
+    echo "[OK] AOYTrade helper is built in local/AOYTrade."
+else
+    echo "[MISSING] AOYTrade helper was not built in local/AOYTrade."
+    CHECK_FAIL=1
 fi
 
 if [ -n "$UE_CMD" ] && [ -f "$UE_CMD" ]; then

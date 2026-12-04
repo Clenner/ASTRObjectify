@@ -12,15 +12,6 @@ from pathlib import Path
 from typing import Sequence
 
 
-def _clear_pycache() -> None:
-    cache = Path(__file__).resolve().parent / "__pycache__"
-    if cache.is_dir():
-        shutil.rmtree(cache, ignore_errors=True)
-
-
-_clear_pycache()
-
-
 def find_game_pak() -> Path | None:
     override = os.environ.get("AOY_GAME_PAK")
     if override and Path(override).expanduser().is_file():
@@ -116,7 +107,27 @@ def get_extracted_game_path(root: str | Path | None = None) -> Path:
     return (base / "local" / "Astro-WindowsNoEditor").resolve()
 
 
-def _ensure_game_extracted() -> Path | None:
+def game_extraction_pending() -> bool:
+    """True when startup should extract or refresh the game files."""
+    target_dir = get_extracted_game_path()
+    game_pak = find_game_pak()
+    if not target_dir.is_dir() or not any(target_dir.iterdir()):
+        return True
+    if not game_pak:
+        return False
+    stamp_file = target_dir / ".pak_stamp.json"
+    if not stamp_file.is_file():
+        return False
+    try:
+        stamp = json.loads(stamp_file.read_text(encoding="utf-8"))
+        pak_stat = game_pak.stat()
+        return (stamp.get("mtime") != pak_stat.st_mtime
+                or stamp.get("size") != pak_stat.st_size)
+    except (OSError, json.JSONDecodeError):
+        return True
+
+
+def ensure_game_extracted() -> Path | None:
     target_dir = get_extracted_game_path()
     game_pak = find_game_pak()
     stamp_file = target_dir / ".pak_stamp.json"
@@ -175,9 +186,6 @@ def _ensure_game_extracted() -> Path | None:
             pass
         return target_dir
     return None
-
-
-_ensure_game_extracted()
 
 
 @dataclass(frozen=True)
@@ -686,6 +694,15 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
         _write_json(marker, data)
     else:
         marker.unlink(missing_ok=True)
+
+    # A compatible printer save writes only integrator additions, so clear
+    # those too when the printer editor is reverted.
+    if editor == "printers":
+        for printer in PRINTER_TARGETS:
+            try:
+                set_printer_additions(workspace, printer, [], root)
+            except (ValueError, OSError):
+                pass
 
     # Remove folders that became empty, but never the package root itself.
     for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
@@ -1616,8 +1633,8 @@ def effective_printer_recipes(printer: str, workspace_path: str | Path | None = 
             ingredients = read_asset_recipe(staged, export)
         except (ValueError, OSError):
             continue
-        if ingredients:
-            item["ingredients"] = ingredients
+        # An intentionally emptied ingredient list must survive a reopen too.
+        item["ingredients"] = ingredients
     return items
 
 
@@ -2246,6 +2263,19 @@ def set_recipe_count(asset_path: str | Path, export: str, index: int, count: flo
     _uassetapi_mutate("recipe", asset_path, export, "set-count", int(index), float(count))
 
 
+def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:
+    """Add an item-type import to a recipe asset and return its reference."""
+    asset = Path(asset_path).expanduser().resolve()
+    data = _aoytrade_json("add-import", asset, object_path)
+    try:
+        item_ref = int(data.get("item_ref", 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Could not import recipe item: {object_path}") from exc
+    if item_ref == 0:
+        raise ValueError(f"Could not import recipe item: {object_path}")
+    return item_ref
+
+
 def add_recipe_ingredient(asset_path: str | Path, export: str, item_ref: int,
                           count: float) -> None:
     _uassetapi_mutate("recipe", asset_path, export, "add", int(item_ref), float(count))
@@ -2357,23 +2387,40 @@ def check_setup(root: str | Path | None = None) -> list[Check]:
         checks.append(Check(plugin, enabled,
                             "Copied and enabled in AOYAssetProject" if enabled else "Not copied/enabled in AOYAssetProject"))
 
-    for tool, filename in (("repak", "repak.exe"), ("unpak", "unpak.bat"), ("repack", "repack.bat")):
+    windows = sys.platform.startswith("win")
+    tool_files = (("repak", "repak.exe"), ("unpak", "unpak.bat"), ("repack", "repack.bat")) \
+        if windows else (("repak", "repak"), ("unpak", "unpak.sh"), ("repack", "repack.sh"))
+    for tool, filename in tool_files:
         tool_file = local / filename
         checks.append(Check(tool, tool_file.is_file(),
                             str(tool_file) if tool_file.is_file() else f"Not found in {tool_file}"))
 
     dotnet = shutil.which("dotnet")
-    runtime_ok = False
+    runtimes: list[str] = []
     if dotnet:
         try:
             result = subprocess.run([dotnet, "--list-runtimes"], capture_output=True,
                                     text=True, timeout=10, check=False)
-            runtime_ok = any("Microsoft.WindowsDesktop.App 6." in line
-                             for line in result.stdout.splitlines())
+            runtimes = result.stdout.splitlines()
         except (OSError, subprocess.TimeoutExpired):
             pass
-    checks.append(Check(".NET 6 Desktop Runtime", runtime_ok,
-                        "Runtime detected" if runtime_ok else "Not detected on PATH"))
+    cas_runtime_ok = any(
+        line.startswith("Microsoft.WindowsDesktop.App 6.")
+        or line.startswith("Microsoft.NETCore.App 6.")
+        for line in runtimes)
+    checks.append(Check(".NET 6 Runtime", cas_runtime_ok,
+                        "Detected (CAS)" if cas_runtime_ok else "Not detected on PATH"))
+    trade_runtime_ok = any(line.startswith("Microsoft.NETCore.App 8.")
+                           for line in runtimes)
+    checks.append(Check(".NET 8 Runtime", trade_runtime_ok,
+                        "Detected (AOYTrade)" if trade_runtime_ok
+                        else "Not detected on PATH"))
+    trade_helper = local / "AOYTrade" / "AOYTrade.dll"
+    if not trade_helper.is_file():
+        trade_helper = root_path / "tools" / "AOYTrade" / "bin" / "Release" / "net8.0" / "AOYTrade.dll"
+    checks.append(Check("AOYTrade helper", trade_helper.is_file(),
+                        str(trade_helper) if trade_helper.is_file()
+                        else "Not built; run the installer"))
 
     game_pak = find_game_pak()
     checks.append(Check("Astroneer game pak", game_pak is not None,

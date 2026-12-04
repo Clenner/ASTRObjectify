@@ -24,6 +24,9 @@ A cross-platform mod manager for **Astroneer**.
 3. Run `./LINUX.sh`
 
 The installer downloads and stages everything it needs into `local/`.
+On Windows it installs Python, PySide6, the .NET 6 Desktop Runtime for CAS,
+and the .NET 8 SDK used to build the AOYTrade helper. Linux installs the
+matching runtimes/SDK locally under `~/.dotnet`.
 Unreal Engine 4.27 is optional and only needed for advanced asset cooking, not trade mods.
 
 ## Run
