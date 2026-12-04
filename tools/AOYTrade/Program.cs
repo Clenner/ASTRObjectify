@@ -2192,6 +2192,7 @@ if (command == "mission-build")
         return 2;
     }
     ArrayPropertyData? missionsArray = null;
+    NormalExport? missionExport = null;
     foreach (var exp in asset.Exports.OfType<NormalExport>())
     {
         if (exp.Data == null) continue;
@@ -2200,6 +2201,7 @@ if (command == "mission-build")
             if (prop is ArrayPropertyData arr && prop.Name.ToString() == "MissionsData")
             {
                 missionsArray = arr;
+                missionExport = exp;
                 break;
             }
         }
@@ -2366,6 +2368,9 @@ if (command == "mission-build")
     }
     missionsArray.Value = built.ToArray();
     string output = Path.GetFullPath(args[3]);
+    string outputStem = Path.GetFileNameWithoutExtension(output);
+    if (missionExport != null && outputStem.Length > 0)
+        missionExport.ObjectName = new FName(asset, outputStem);
     try
     {
         Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
