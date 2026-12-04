@@ -908,11 +908,18 @@ class AOYWindow(QMainWindow):
             if rel
         }
         generator_bases = [base for base in parts if base in generator_owned]
+        mission_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("missions", [])
+            if rel
+        }
+        mission_bases = [base for base in parts if base in mission_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
                        and base not in plant_bases
-                       and base not in generator_bases]
+                       and base not in generator_bases
+                       and base not in mission_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -937,6 +944,9 @@ class AOYWindow(QMainWindow):
         if plant_bases or editors.get("plants"):
             modules.append(("Tapper", "Plant drops and speed",
                             self.edit_tappable_plants, "plants"))
+        if mission_bases or editors.get("missions"):
+            modules.append(("Missions", "Mission creator",
+                            self.edit_missions, "missions"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -1039,7 +1049,8 @@ class AOYWindow(QMainWindow):
         if self.active_mod is None:
             return
         label = {"printers": "printer", "trade": "trade",
-                 "generators": "generator", "plants": "tapper"}.get(kind, kind)
+                 "generators": "generator", "plants": "tapper",
+                 "missions": "mission"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -3042,6 +3053,10 @@ class AOYWindow(QMainWindow):
         title_edit.setPlaceholderText("Mission title shown in the log")
         icon_edit = QLineEdit()
         icon_edit.setPlaceholderText("/Game/... icon asset path (leave blank for default)")
+        icon_browse = QPushButton("Choose...")
+        icon_row = QHBoxLayout()
+        icon_row.addWidget(icon_edit, 1)
+        icon_row.addWidget(icon_browse)
         description_edit = QLineEdit()
         description_edit.setPlaceholderText("Mission description")
         category_edit = QLineEdit()
@@ -3051,7 +3066,7 @@ class AOYWindow(QMainWindow):
         dependencies_edit = QLineEdit()
         dependencies_edit.setPlaceholderText("Comma-separated mission IDs")
         form.addRow("Title:", title_edit)
-        form.addRow("Symbol:", icon_edit)
+        form.addRow("Symbol:", icon_row)
         form.addRow("Description:", description_edit)
         form.addRow("Category:", category_edit)
         form.addRow("Priority:", priority_spin)
@@ -3251,9 +3266,36 @@ class AOYWindow(QMainWindow):
             del missions[index]
             refresh_picker(max(0, index - 1))
 
+        def choose_icon() -> None:
+            try:
+                icons = core.list_mission_icons()
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Read Icons", str(exc))
+                return
+            if not icons:
+                QMessageBox.information(dialog, "Choose Icon",
+                                        "No game icons were found.")
+                return
+            picker_dialog = QDialog(dialog)
+            picker_dialog.setWindowTitle("Choose Mission Icon")
+            picker_dialog.setMinimumWidth(520)
+            picker_layout = QVBoxLayout(picker_dialog)
+            icon_picker = QComboBox()
+            for icon in icons:
+                icon_picker.addItem(icon["name"], icon["path"])
+            picker_layout.addWidget(icon_picker)
+            picker_buttons = QDialogButtonBox(
+                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            picker_layout.addWidget(picker_buttons)
+            picker_buttons.accepted.connect(picker_dialog.accept)
+            picker_buttons.rejected.connect(picker_dialog.reject)
+            if picker_dialog.exec() == QDialog.Accepted:
+                icon_edit.setText(str(icon_picker.currentData() or ""))
+
         mission_picker.currentIndexChanged.connect(on_pick)
         add_mission.clicked.connect(on_new)
         delete_mission.clicked.connect(on_delete)
+        icon_browse.clicked.connect(choose_icon)
 
         def on_save() -> None:
             commit()
@@ -3277,6 +3319,9 @@ class AOYWindow(QMainWindow):
                     db_out,
                     "/Game/Missions/AOYCustomMissions/AOYCustomMissions",
                     db_out)
+                core.mark_workspace_editor(
+                    self.active_mod, "missions", [mission_rel, db_rel])
+                self._refresh_workspace()
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(
                     dialog, "Could Not Build Missions",

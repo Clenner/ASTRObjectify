@@ -612,7 +612,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators"):
+    for editor in ("printers", "trade", "plants", "generators", "missions"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -622,7 +622,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -657,7 +657,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -2357,6 +2357,23 @@ def write_mission_plan(workspace_path: str | Path, data: dict,
     if not isinstance(data, dict) or not isinstance(data.get("missions"), list):
         raise ValueError("Mission plan must contain a missions list.")
     _write_json(workspace / MISSION_PLAN_FILE, data)
+
+
+def list_mission_icons(root: str | Path | None = None) -> list[dict]:
+    """List existing game icon textures as importable object paths."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    icon_root = content / "UI" / "Textures" / "Icons"
+    if not icon_root.is_dir():
+        return []
+    icons = []
+    for path in sorted(icon_root.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+        rel = path.relative_to(content).with_suffix("")
+        obj = rel.name
+        icons.append({
+            "name": pretty_item_name(obj),
+            "path": "/Game/" + rel.as_posix() + "/" + obj,
+        })
+    return icons
 
 
 def build_mission_asset(template_path: str | Path, missions: list[dict],
