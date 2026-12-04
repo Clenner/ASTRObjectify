@@ -1,6 +1,8 @@
 try:
     import sys
     import json
+    import shutil
+    import tempfile
     from pathlib import Path
 
     import core
@@ -67,62 +69,128 @@ CREDITS = (
     "Lynk",
 )
 
+DISCORD_HANDLE = "jamee6232"
+# Discord only supports direct profile links for numeric user IDs. Until one is
+# configured, the Report an Issue button copies the handle and opens Discord so
+# people can add it from Friends > Add Friend.
+DISCORD_USER_ID = ""
+DISCORD_PROFILE_URL = (f"https://discord.com/users/{DISCORD_USER_ID}"
+                       if DISCORD_USER_ID else "")
+SUPPORT_EMAIL = "clennersupport@gmail.com"
+
 HELP_BODY = """
-<h2>ASTRObjectify Help</h2>
+<h2>ASTRObjectify Editor Guide</h2>
+<p><b>New here?</b> Start with the quick start below. You do not need to know
+anything about Unreal files &mdash; the editor handles the technical part.</p>
 
-<h3>Workspace modules</h3>
-<p>After opening a mod, the square tiles are editor modules, not raw files:</p>
+<h3>Quick start (about one minute)</h3>
+<ol>
+  <li><b>Open a mod.</b> Use <b>Edit Existing Mod</b> on the home screen, or
+      make a new one.</li>
+  <li><b>Pick what to change.</b> Click the <b>Trade Platform</b> or
+      <b>Printers</b> tile. Before your first save, use
+      <b>Registry &rarr; Recipes</b> in the menu instead.</li>
+  <li><b>Make your change.</b> Use the + and - buttons, type new values, or
+      drag the dots/buttons to move things around.</li>
+  <li><b>Save.</b> Click <b>Save</b> at the bottom of the editor. Nothing is
+      added to the mod until you save.</li>
+  <li><b>Export.</b> Choose <b>File &rarr; Export...</b>, then click
+      <b>Install to Game</b> if you want AOY to copy the finished pak into your
+      mods folder for you.</li>
+</ol>
+<p><b>Tip:</b> A tile only appears after that editor has saved something. If
+the workspace is empty, the mod is still clean &mdash; there is nothing to
+undo.</p>
+
+<h3>What the tiles mean</h3>
 <ul>
-  <li><b>Trade Platform</b> &mdash; appears once the mod has a staged trade table;
-      click it to reopen the trade editor.</li>
-  <li><b>Printers</b> &mdash; appears once the mod has staged printer or recipe
-      files; click it to reopen the printer editor.</li>
-  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; staged assets the
-      editors do not own, grouped for inspection.</li>
+  <li><b>Trade Platform</b> &mdash; saved trade values are in this mod. Click
+      the tile to keep editing them.</li>
+  <li><b>Printers</b> &mdash; saved printer recipes or order changes are in
+      this mod. Click the tile to keep editing them.</li>
+  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game files
+      the mod ships. These are for looking around; normal edits appear on the
+      Trade/Printers tiles instead.</li>
 </ul>
 
-<h3>Trade Platform</h3>
+<h3>Trade Platform, step by step</h3>
+<ol>
+  <li>Pick a category from the buttons along the top.</li>
+  <li>Pick a trade from the dots underneath. The selected trade appears in the
+      middle.</li>
+  <li>Change <b>Input</b> and <b>Gets</b> to set the value. The preview updates
+      as you type.</li>
+  <li>Use <b>+ Add Trade</b> to add one item, or <b>+ Add All Resources</b> to
+      fill the category with every resource.</li>
+  <li>Use <b>- Delete Trade</b> for the selected trade, or
+      <b>- Delete Category</b> to remove the whole category.</li>
+  <li>Use <b>+ New Category</b> to make an empty category, then add trades to
+      it. Click <b>Save</b> when you are done.</li>
+</ol>
+<p><b>Moving things:</b> drag a category button onto another category to move
+it. Drag a trade dot onto another dot to reorder it. Drop a dot on a left page
+dot to move it to that page.</p>
+
+<h3>Printers, step by step</h3>
+<ol>
+  <li>Pick a printer from the buttons along the top.</li>
+  <li>Pick a category from the dots on the left, then pick a recipe from the
+      dots underneath.</li>
+  <li>Use <b>Edit Recipe</b> to change ingredient counts, add an ingredient, or
+      remove one.</li>
+  <li>Use <b>+ Add Item</b> to put one more craftable item in this printer, or
+      <b>+ New Category</b> to add a whole game category at once. If the item
+      belongs to a category this printer does not have yet, that new category
+      appears automatically.</li>
+  <li>Use <b>Remove Item</b> for one recipe, or <b>Delete Category</b> to
+      remove every recipe in the selected category.</li>
+  <li>Click <b>Save</b> when you are done.</li>
+</ol>
+<p><b>Moving things:</b> drag a category dot up or down to reorder categories.
+Drag a recipe dot left or right to reorder recipes inside its category.
+Printer categories come from the game's item catalog, so they only move within
+their own catalog group.</p>
+
+<h3>Changed your mind?</h3>
 <ul>
-  <li>The <b>top buttons</b> are categories. Drag one onto another to move it.</li>
-  <li>The <b>bottom dots</b> are recipes in the selected category. Drag to
-      reorder; drop onto a left page dot to move between pages.</li>
-  <li><b>+ New Category</b> adds a category keyed by any resource item. It
-      starts empty, so add trades to it afterwards.</li>
-  <li><b>- Delete Category</b> removes the category and all its recipes.</li>
-  <li><b>+ Add Trade</b> adds a recipe; <b>- Delete Trade</b> removes the
-      selected one. Values are shown as <b>Input : Gets</b>.</li>
+  <li><b>Cancel</b> closes the editor. In the printer editor, unsaved changes
+      are discarded.</li>
+  <li><b>Revert Changes</b> removes the edits that editor already saved and
+      puts the mod back to the game's files. It is the safe way to undo after
+      you have clicked Save.</li>
+  <li><b>- Delete Trade</b>, <b>Remove Item</b> and the other minus buttons
+      only remove things from this mod. They do not change the game itself.</li>
 </ul>
 
-<h3>Printer Recipes</h3>
+<h3>Exporting and installing</h3>
+<p><b>File &rarr; Export...</b> builds the mod pak. When it finishes, click
+<b>Install to Game</b> to copy it into the Astroneer mods folder, or close the
+window and copy the file yourself. Reordering a printer can make the pak a
+little larger because the edited item files travel with it.</p>
+
+<h3>Warnings and mod conflicts</h3>
+<p>Trade values live in one shared table. Printer order edits touch shared item
+files. If two mods change the same table or item files, only one can win. Keep
+conflicting mods disabled together, or merge their changes into one mod. AOY
+shows a warning in the editor when an action can affect another mod.</p>
+
+<h3>Deleting a mod</h3>
+<p><b>File &rarr; Delete Mod...</b> removes the whole workspace, including its
+saved edits and exported versions. It asks three times before deleting, so it
+is hard to do by accident.</p>
+
+<h3>Keyboard shortcuts</h3>
 <ul>
-  <li>The <b>top buttons</b> choose the printer.</li>
-  <li>The <b>left dots</b> are catalog categories. Drag to move a category;
-      categories only move within their own catalog tab.</li>
-  <li>The <b>bottom dots</b> are recipes in the selected category. Drag to
-      reorder them.</li>
-  <li><b>+ Add Item</b> adds a recipe. If the item belongs to a catalog row
-      this printer does not have yet, that row becomes a new category.</li>
-  <li><b>Remove Item</b> removes one recipe. <b>Delete Category</b> removes
-      every recipe in the selected row.</li>
+  <li><b>Ctrl+E</b> &mdash; Export</li>
+  <li><b>Ctrl+W</b> &mdash; Close the mod and return home</li>
+  <li><b>Ctrl+M</b> &mdash; Edit metadata</li>
+  <li><b>F5</b> &mdash; Refresh the workspace</li>
+  <li><b>F1</b> &mdash; Open this guide</li>
 </ul>
 
-<h3>How ordering is saved</h3>
-<p>The game's printer panel sorts categories by <b>CategorySequenceNumber</b>
-and recipes by <b>VariationSequenceNumber</b>, not by the printer's blueprint
-array order. When you reorder a printer, AOY writes those numbers into the
-item catalog and stages the affected item assets. The exact blueprint list is
-written too, so membership and order stay in sync.</p>
-
-<h3>Conflicts</h3>
-<p>Trade values live in one shared table, and printer ordering edits shared
-item assets. If two mods edit the same table/items, the mod loader can only
-apply one of them. Keep mods that touch the same trade table or the same
-printer items disabled together, or merge their changes into one mod.</p>
-
-<h3>Export</h3>
-<p><b>File &rarr; Export</b> builds the pak. The export-complete window can
-install it straight into the game's mod folder. Reordering a printer can make
-the pak larger because the modified item assets ship with it.</p>
+<h3>Still stuck?</h3>
+<p>Use <b>Help &rarr; Report an Issue</b>. You can message me on Discord,
+open a GitHub issue, or send an email &mdash; whichever is easiest.</p>
 """
 
 
@@ -224,23 +292,13 @@ class AOYWindow(QMainWindow):
             return action
 
         self.file_menu = self.menuBar().addMenu("File")
-        add_action(self.file_menu, "New Mod...", self.create_new_mod,
-                   QStyle.SP_FileDialogNewFolder, "Ctrl+N")
-        add_action(self.file_menu, "Open Mod...", self.edit_existing_mod,
-                   QStyle.SP_DirOpenIcon, "Ctrl+O")
-        add_action(self.file_menu, "Import Mod...", self.import_mod,
-                   QStyle.SP_DialogOpenButton, "Ctrl+I")
-        self.file_menu.addSeparator()
         add_action(self.file_menu, "Export...", self.export_mod,
                    QStyle.SP_DialogSaveButton, "Ctrl+E")
-        add_action(self.file_menu, "Open Workspace Folder",
-                   self.open_workspace_folder, QStyle.SP_DirOpenIcon,
-                   "Ctrl+Shift+O")
         self.file_menu.addSeparator()
         add_action(self.file_menu, "Close Mod", self.return_home,
                    QStyle.SP_ArrowBack, "Ctrl+W")
-        add_action(self.file_menu, "Exit ASTRObjectify", self.exit_app,
-                   QStyle.SP_DialogCloseButton, "Ctrl+Q")
+        add_action(self.file_menu, "Delete Mod...", self.delete_mod,
+                   QStyle.SP_TrashIcon)
 
         self.edit_menu = self.menuBar().addMenu("Edit")
         add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
@@ -259,16 +317,10 @@ class AOYWindow(QMainWindow):
         add_action(self.help_menu, "Editor Guide", self.show_help,
                    QStyle.SP_DialogHelpButton, "F1")
         self.help_menu.addSeparator()
-        add_action(self.help_menu, "Report an Issue", self.open_issue_page,
+        add_action(self.help_menu, "Report an Issue", self.show_report_issue,
                    QStyle.SP_MessageBoxWarning)
         add_action(self.help_menu, "GitHub Repository", self.open_repository,
                    QStyle.SP_ComputerIcon)
-
-        self.about_menu = self.menuBar().addMenu("About")
-        add_action(self.about_menu, "About ASTRObjectify", self.show_about,
-                   QStyle.SP_MessageBoxInformation)
-        add_action(self.about_menu, "Credits", self.show_credits,
-                   QStyle.SP_FileDialogInfoView)
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
@@ -604,6 +656,87 @@ class AOYWindow(QMainWindow):
         QDesktopServices.openUrl(
             QUrl("https://github.com/Clenner/ASTRObjectify/issues"))
 
+    def show_report_issue(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Report an Issue")
+        dialog.setMinimumWidth(480)
+        layout = QVBoxLayout(dialog)
+
+        title = QLabel("Where do you want to report it?")
+        title.setObjectName("detailTitle")
+        layout.addWidget(title)
+        intro = QLabel(
+            "Pick whichever is easiest. Bug reports, mod conflicts and "
+            "feature ideas are all welcome.")
+        intro.setObjectName("detailHint")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        def add_choice(label: str, detail: str, slot) -> None:
+            button = QPushButton(f"{label}\n{detail}")
+            button.setObjectName("module")
+            button.setMinimumHeight(64)
+            button.clicked.connect(lambda _checked=False: slot())
+            layout.addWidget(button)
+
+        def open_discord() -> None:
+            if DISCORD_PROFILE_URL:
+                QDesktopServices.openUrl(QUrl(DISCORD_PROFILE_URL))
+                return
+            QApplication.clipboard().setText(DISCORD_HANDLE)
+            QDesktopServices.openUrl(QUrl("https://discord.com/app"))
+            QMessageBox.information(
+                dialog, "Discord",
+                f"Your clipboard now has my Discord username: {DISCORD_HANDLE}\n\n"
+                "In Discord, open Friends > Add Friend and paste it.")
+
+        add_choice("Discord", f"Message me: {DISCORD_HANDLE}",
+                   open_discord)
+        add_choice("GitHub Issues", "Open the ASTRObjectify issue page",
+                   self.open_issue_page)
+        add_choice("Email", SUPPORT_EMAIL,
+                   lambda: QDesktopServices.openUrl(QUrl(
+                       f"mailto:{SUPPORT_EMAIL}?subject=ASTRObjectify%20issue")))
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def delete_mod(self):
+        if self.active_mod is None:
+            return
+        target = self.active_mod
+        name = target.name
+        questions = (
+            ("Delete Mod",
+             f'Delete "{name}"?\n\nThis removes the workspace and every file inside it.'),
+            ("Delete Mod - Are You Sure?",
+             "All assets, saved edits, exported versions and backups in this "
+             "workspace will be deleted."),
+            ("Delete Mod - Last Chance",
+             f'This cannot be undone. Click Yes to permanently delete "{name}".'),
+        )
+        for title, text in questions:
+            answer = QMessageBox.warning(
+                self, title, text,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+        try:
+            core.delete_mod_workspace(target)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Delete Mod", str(exc))
+            return
+        try:
+            recent = self.settings.value("recentMod", "", type=str)
+            if recent and Path(recent).expanduser().resolve() == target:
+                self.settings.remove("recentMod")
+        except (OSError, ValueError):
+            pass
+        self.show_home()
+        QMessageBox.information(self, "Mod Deleted", f'"{name}" was deleted.')
+
     def edit_metadata(self):
         if self.active_mod is None:
             return
@@ -893,9 +1026,9 @@ class AOYWindow(QMainWindow):
 
     def edit_trade_values(self, table_path: str | Path,
                           stage_into_mod: str | Path | None = None) -> None:
-        table = Path(table_path)
+        source_table = Path(table_path)
         try:
-            sections = core.read_trade_sections(table)
+            sections = core.read_trade_sections(source_table)
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Trade Values", str(exc))
             return
@@ -903,6 +1036,23 @@ class AOYWindow(QMainWindow):
             QMessageBox.critical(self, "Could Not Read Trade Values",
                                   "No trade sections found in this file.")
             return
+
+        # Edit a throwaway copy so Cancel leaves the mod untouched. The copy
+        # is written into the workspace only when Save succeeds.
+        work_dir: Path | None = None
+        if self.active_mod is not None:
+            try:
+                work_dir = Path(tempfile.mkdtemp(prefix="aoy-trade-edit-"))
+                for sibling in source_table.parent.glob(source_table.stem + ".*"):
+                    if sibling.is_file() and not sibling.is_symlink():
+                        shutil.copy2(sibling, work_dir / sibling.name)
+            except OSError as exc:
+                if work_dir is not None:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                QMessageBox.critical(self, "Could Not Open Trade Table", str(exc))
+                return
+        table = (work_dir / source_table.name if work_dir is not None
+                 else source_table)
 
         def enrich(secs: list[dict]) -> list[dict]:
             names = core.trade_display_names(table)
@@ -940,12 +1090,17 @@ class AOYWindow(QMainWindow):
 
         state = {"label": default_label, "index": 0}
         edits: dict[str, float] = {}
+        structure_changed = {"value": False}
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Trade Platform Recipe")
         dialog.setMinimumSize(760, 540)
         layout = QVBoxLayout(dialog)
+        if work_dir is not None:
+            dialog.finished.connect(
+                lambda _result=0, path=work_dir:
+                shutil.rmtree(path, ignore_errors=True))
 
         # Top row: one button per section.
         top_scroll = QScrollArea()
@@ -1250,18 +1405,24 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def stage_target() -> Path:
-            nonlocal table, stage_into_mod
-            if stage_into_mod is not None:
-                game_rel = core.find_trade_value_table()
-                if game_rel is None:
-                    raise ValueError("Trade table not found in the extracted game files.")
-                core.override_asset_from_game(stage_into_mod, game_rel, mirror=True)
-                staged = self._mod_trade_table()
-                if staged is None:
-                    raise ValueError("Could not stage the trade table into this mod.")
-                table = staged
-                stage_into_mod = None
             return table
+
+        def commit_table() -> str | None:
+            if self.active_mod is None:
+                return None
+            game_rel = core.find_trade_value_table()
+            if game_rel is None:
+                raise ValueError("Trade table not found in the extracted game files.")
+            core.stage_game_asset(self.active_mod, game_rel)
+            destination = core.mod_game_asset(self.active_mod, game_rel)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            for sibling in table.parent.glob(table.stem + ".*"):
+                if not sibling.is_file() or sibling.is_symlink():
+                    continue
+                target = destination.parent / sibling.name
+                if target.resolve() != sibling.resolve():
+                    shutil.copy2(sibling, target)
+            return game_rel
 
         def section_position(label: str) -> tuple[list, int | None]:
             current = enrich(core.read_trade_sections(table))
@@ -1316,6 +1477,7 @@ class AOYWindow(QMainWindow):
                 return
             finally:
                 QApplication.restoreOverrideCursor()
+            structure_changed["value"] = True
             self._refresh_workspace()
             reload_sections(label)
             QMessageBox.information(dialog, "Add Resources",
@@ -1402,6 +1564,7 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Add Trade", str(exc))
                 return
+            structure_changed["value"] = True
             self._refresh_workspace()
             reload_sections(label)
 
@@ -1426,6 +1589,7 @@ class AOYWindow(QMainWindow):
                 if sec["label"] == label:
                     new_index = min(new_index, max(0, sec["count"] - 1))
                     break
+            structure_changed["value"] = True
             self._refresh_workspace()
             reload_sections(label, new_index)
 
@@ -1491,6 +1655,7 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Add Category", str(exc))
                 return
+            structure_changed["value"] = True
             self._refresh_workspace()
             if sections:
                 reload_sections(sections[-1]["label"])
@@ -1515,6 +1680,7 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Delete Category", str(exc))
                 return
+            structure_changed["value"] = True
             self._refresh_workspace()
             reload_sections()
 
@@ -1555,6 +1721,7 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Import Preset", str(exc))
                 return
+            structure_changed["value"] = True
             self._refresh_workspace()
             QMessageBox.information(dialog, "Import Preset",
                                     f"Applied preset '{preset.get('name', '')}' to the current table.")
@@ -1568,9 +1735,46 @@ class AOYWindow(QMainWindow):
         preset_row.addWidget(export_btn)
         preset_row.addWidget(import_btn)
         preset_row.addStretch(1)
+
+        try:
+            saved_trade = bool(core.read_workspace_editors(
+                self.active_mod).get("trade")) if self.active_mod else False
+        except (ValueError, OSError):
+            saved_trade = False
+        revert_btn = QPushButton("Revert Changes")
+        revert_btn.setObjectName("rowbtn")
+        revert_btn.setEnabled(saved_trade)
+        revert_btn.setToolTip(
+            "Remove this mod's saved trade table and go back to the game's values.")
+        preset_row.addWidget(revert_btn)
         layout.addLayout(preset_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         layout.addWidget(buttons)
+
+        reopen_trade = {"value": False}
+
+        def on_revert() -> None:
+            if self.active_mod is None:
+                return
+            if QMessageBox.question(
+                    dialog, "Revert Trade Changes",
+                    "Remove the trade table this mod saved and go back to the "
+                    "game's trade values?\n\nThis cannot be undone.") != QMessageBox.Yes:
+                return
+            try:
+                removed = core.revert_workspace_editor(self.active_mod, "trade")
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Revert Trade Changes", str(exc))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Trade Changes Reverted",
+                f"Removed {len(removed)} staged trade file(s). "
+                "The editor will reopen with the game's values.")
+            reopen_trade["value"] = True
+            dialog.accept()
+
+        revert_btn.clicked.connect(on_revert)
 
         def on_save() -> None:
             try:
@@ -1583,27 +1787,23 @@ class AOYWindow(QMainWindow):
             actual = [(sec["key_ref"], [row["ref"] for row in sec["rows"]])
                       for sec in current]
             order_changed = desired != actual
-            if not edits and not order_changed:
+            if (not edits and not order_changed
+                    and not structure_changed["value"]):
                 dialog.accept()
                 return
             try:
                 target = stage_target()
-            except (ValueError, OSError) as exc:
-                QMessageBox.critical(dialog, "Could Not Stage Trade Table", str(exc))
-                return
-            try:
                 if edits:
                     core.write_trade_values(target, dict(edits))
                 if order_changed:
                     core.set_trade_order(target, live_sections)
+                rel = commit_table()
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Trade Values", str(exc))
                 return
-            if self.active_mod is not None:
+            if self.active_mod is not None and rel:
                 try:
-                    rel = core.workspace_game_rel(self.active_mod, table)
-                    if rel:
-                        core.mark_workspace_editor(self.active_mod, "trade", [rel])
+                    core.mark_workspace_editor(self.active_mod, "trade", [rel])
                 except (ValueError, OSError):
                     pass
             self._refresh_workspace()
@@ -1612,6 +1812,8 @@ class AOYWindow(QMainWindow):
                 saved.append(f"{len(edits)} trade value(s)")
             if order_changed:
                 saved.append("section/row order")
+            if structure_changed["value"]:
+                saved.append("category/trade list")
             QMessageBox.information(dialog, "Trade Values",
                                     "Saved " + " and ".join(saved) + ".")
             dialog.accept()
@@ -1620,6 +1822,10 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         refresh()
         dialog.exec()
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        if reopen_trade["value"]:
+            self.edit_trade_platform()
 
     def edit_printer_recipes(self) -> None:
         if self.active_mod is None:
@@ -1768,6 +1974,15 @@ class AOYWindow(QMainWindow):
 
             open_state[name] = [entry for _idx, entry
                                 in sorted(enumerate(entries), key=sort_key)]
+
+        # Remember the order the editor first shows. A no-op Save must not
+        # stage anything, even though the catalog order can differ from the
+        # raw blueprint array order.
+        initial_refs = {
+            name: [entry.get("blueprint_path") for entry in open_state[name]
+                   if entry.get("blueprint_path")]
+            for name in printers
+        }
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
@@ -2083,7 +2298,19 @@ class AOYWindow(QMainWindow):
             del_cat.setToolTip(
                 "Removes every recipe in the selected category.")
             button_row.addWidget(del_cat)
+            revert_btn = QPushButton("Revert Changes")
+            revert_btn.setObjectName("rowbtn")
+            revert_btn.setEnabled(saved_printers)
+            revert_btn.setToolTip(
+                "Remove this mod's saved printer files and go back to the "
+                "game's recipes.")
+            revert_btn.clicked.connect(revert_saved)
+            button_row.addWidget(revert_btn)
             button_row.addStretch(1)
+            new_cat_btn = QPushButton("+ New Category")
+            new_cat_btn.clicked.connect(
+                lambda _c=False, p=printer: add_category(p))
+            button_row.addWidget(new_cat_btn)
             add_btn = QPushButton("+ Add Item")
             add_btn.clicked.connect(lambda _c=False, p=printer: add_item(p))
             button_row.addWidget(add_btn)
@@ -2236,6 +2463,60 @@ class AOYWindow(QMainWindow):
             recipe_edits[(recipe_file, export)] = desired
             refresh()
 
+        def add_category(printer: str) -> None:
+            present = {entry.get("blueprint_path") for entry in open_state[printer]}
+            rows: dict[str, list[dict]] = {}
+            for path, entry in catalog.items():
+                if not path or path in present:
+                    continue
+                key = entry.get("catalog_row") or "other"
+                rows.setdefault(key, []).append(entry)
+            if not rows:
+                QMessageBox.information(
+                    dialog, "New Category",
+                    "Every known printer category is already in this printer.")
+                return
+
+            form = QDialog(dialog)
+            form.setWindowTitle(f"New Category - {printer}")
+            form.setMinimumWidth(380)
+            form_layout = QFormLayout(form)
+            picker = QComboBox()
+            ordered_rows = sorted(
+                rows.items(),
+                key=lambda item: (
+                    (item[1][0].get("catalog_label") or "Other").casefold(),
+                    (item[1][0].get("catalog_row") or "")))
+            for key, entries in ordered_rows:
+                label = entries[0].get("catalog_label") or "Other"
+                picker.addItem(f"{label} ({len(entries)} item(s))", key)
+            form_layout.addRow("Category:", picker)
+            hint = QLabel(
+                "This adds every item in the chosen category. You can remove "
+                "individual items afterwards.")
+            hint.setObjectName("detailHint")
+            hint.setWordWrap(True)
+            form_layout.addRow(hint)
+            form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            form_layout.addRow(form_buttons)
+            form_buttons.accepted.connect(form.accept)
+            form_buttons.rejected.connect(form.reject)
+            if form.exec() != QDialog.Accepted:
+                return
+
+            entries = rows.get(picker.currentData()) or []
+            if not entries:
+                return
+            start = len(open_state[printer])
+            for source in entries:
+                entry = dict(source)
+                entry["mod"] = True
+                entry["ingredients"] = [dict(g) for g in (source.get("ingredients") or [])]
+                open_state[printer].append(entry)
+            state["index"] = start
+            state["order_changed"].add(printer)
+            refresh()
+
         def add_item(printer: str) -> None:
             present = {entry.get("blueprint_path") for entry in open_state[printer]}
             candidates = [entry for path, entry in catalog.items()
@@ -2303,6 +2584,34 @@ class AOYWindow(QMainWindow):
             state["order_changed"].add(printer)
             refresh()
 
+        try:
+            saved_printers = bool(core.read_workspace_editors(
+                self.active_mod).get("printers")) if self.active_mod else False
+        except (ValueError, OSError):
+            saved_printers = False
+        reopen_printers = {"value": False}
+
+        def revert_saved() -> None:
+            if self.active_mod is None:
+                return
+            if QMessageBox.question(
+                    dialog, "Revert Printer Changes",
+                    "Remove the printer and recipe files this mod saved and go "
+                    "back to the game's recipes?\n\nThis cannot be undone.") != QMessageBox.Yes:
+                return
+            try:
+                removed = core.revert_workspace_editor(self.active_mod, "printers")
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Revert Printer Changes", str(exc))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Printer Changes Reverted",
+                f"Removed {len(removed)} staged printer file(s). "
+                "The editor will reopen with the game's recipes.")
+            reopen_printers["value"] = True
+            dialog.accept()
+
         refresh()
 
         def apply_recipe_diff(path: Path, export: str, desired: list) -> None:
@@ -2326,6 +2635,10 @@ class AOYWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def on_save() -> None:
+            if not recipe_edits and not state["order_changed"]:
+                dialog.accept()
+                return
+
             staged: set[str] = set()
             owned: set[str] = set()
             errors: list[str] = []
@@ -2350,9 +2663,7 @@ class AOYWindow(QMainWindow):
                                for _flat, entry in group["entries"]]
                     desired_refs = [entry["blueprint_path"] for entry in ordered
                                     if entry.get("blueprint_path")]
-                    vanilla_refs = [entry.get("blueprint_path") for entry in all_items[printer]
-                                    if entry.get("blueprint_path")]
-                    if desired_refs != vanilla_refs:
+                    if desired_refs != initial_refs[printer]:
                         try:
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
                             owned.add(core.PRINTER_TARGETS[printer]["asset"])
@@ -2395,6 +2706,8 @@ class AOYWindow(QMainWindow):
         buttons.accepted.connect(on_save)
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
+        if reopen_printers["value"]:
+            self.edit_printer_recipes()
 
     def _build_mod_pak(self):
         """Rebuild the integrator, pak the active mod, and return the .pak path."""

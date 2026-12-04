@@ -312,6 +312,18 @@ def read_mod_metafile(workspace_path: str | Path, root: str | Path | None = None
     }
 
 
+def delete_mod_workspace(workspace_path: str | Path,
+                         root: str | Path | None = None) -> Path:
+    """Delete a mod workspace after checking that it is a real mod folder."""
+    workspace = _resolve_workspace(workspace_path, root)
+    if workspace == _workspace_path(root).resolve():
+        raise ValueError("Refusing to delete the Workspaces folder itself.")
+    if not (workspace / SELECT_MARKER).is_file():
+        raise ValueError("Refusing to delete a folder without a mod select marker.")
+    shutil.rmtree(workspace)
+    return workspace
+
+
 def create_mod_workspace(name: str, root: str | Path | None = None,
                          author: str = "") -> Path:
     mod_id = _validate_mod_id(name)
@@ -627,6 +639,64 @@ def workspace_game_rel(workspace_path: str | Path, asset_path: str | Path,
     except (ValueError, OSError):
         return None
     return rel.as_posix()
+
+
+def revert_workspace_editor(workspace_path: str | Path, editor: str,
+                            root: str | Path | None = None) -> list[str]:
+    """Remove the mod assets a workspace editor saved.
+
+    Only assets listed in the editor's marker are removed, including their
+    ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
+    the workspace tile disappears. Returns the removed game-relative paths.
+    """
+    if editor not in ("printers", "trade"):
+        raise ValueError(f"Unknown workspace editor: {editor}")
+    workspace = _resolve_workspace(workspace_path, root)
+    data = read_workspace_editors(workspace, root)
+    rels = data.get(editor) or []
+    if not rels:
+        return []
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
+    package = (workspace / package_name).resolve()
+    if not package.is_dir():
+        raise FileNotFoundError(f"Package folder not found: {package}")
+
+    removed: list[str] = []
+    parents: set[Path] = set()
+    for rel in rels:
+        relative = Path(str(rel).replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        target = (package / relative).resolve()
+        if package not in target.parents or not target.parent.is_dir():
+            continue
+        parents.add(target.parent)
+        for sibling in target.parent.glob(target.stem + ".*"):
+            if sibling.is_symlink() or not sibling.is_file():
+                continue
+            removed.append(sibling.relative_to(package).as_posix())
+            sibling.unlink()
+
+    data.pop(editor, None)
+    marker = _workspace_editors_path(workspace, root)
+    if data:
+        _write_json(marker, data)
+    else:
+        marker.unlink(missing_ok=True)
+
+    # Remove folders that became empty, but never the package root itself.
+    for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
+        current = parent
+        while current != package and package in current.parents:
+            try:
+                current.rmdir()
+            except OSError:
+                break
+            current = current.parent
+    return sorted(set(removed))
 
 
 def index_game_assets(root: str | Path | None = None) -> list[str]:
