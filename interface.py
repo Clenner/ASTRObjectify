@@ -155,7 +155,17 @@ Drag a recipe dot left or right to reorder recipes inside its category.
 Printer categories come from the game's item catalog, so they only move within
 their own catalog group.</p>
 
-<h3>Tappable Plants, step by step</h3>
+<h3>Generators, step by step</h3>
+<ol>
+  <li>Pick a generator from the list at the top.</li>
+  <li>Change <b>Power output</b> to set how much power it makes.</li>
+  <li>Use the fuel list to choose what the generator burns. Pick a different
+      item, use <b>+ Add Fuel</b> to add one, or the <b>✕</b> button to remove
+      one.</li>
+  <li>Click <b>Save</b> when you are done.</li>
+</ol>
+
+<h3>Tapper, step by step</h3>
 <ol>
   <li>Pick a plant from the list at the top.</li>
   <li>Seed plants show a <b>Growth rate</b>. Higher numbers grow faster.</li>
@@ -195,15 +205,6 @@ shows a warning in the editor when an action can affect another mod.</p>
 <p><b>File &rarr; Delete Mod...</b> removes the whole workspace, including its
 saved edits and exported versions. It asks three times before deleting, so it
 is hard to do by accident.</p>
-
-<h3>Keyboard shortcuts</h3>
-<ul>
-  <li><b>Ctrl+E</b> &mdash; Export</li>
-  <li><b>Ctrl+W</b> &mdash; Close the mod and return home</li>
-  <li><b>Ctrl+M</b> &mdash; Edit metadata</li>
-  <li><b>F5</b> &mdash; Refresh the workspace</li>
-  <li><b>F1</b> &mdash; Open this guide</li>
-</ul>
 
 <h3>Still stuck?</h3>
 <p>Use <b>Help &rarr; Report an Issue</b>. You can message me on Discord,
@@ -311,29 +312,37 @@ class AOYWindow(QMainWindow):
 
         self.file_menu = self.menuBar().addMenu("File")
         add_action(self.file_menu, "Export...", self.export_mod,
-                   QStyle.SP_DialogSaveButton, "Ctrl+E")
+                   QStyle.SP_DialogSaveButton)
         self.file_menu.addSeparator()
         add_action(self.file_menu, "Close Mod", self.return_home,
-                   QStyle.SP_ArrowBack, "Ctrl+W")
+                   QStyle.SP_ArrowBack)
         add_action(self.file_menu, "Delete Mod...", self.delete_mod,
                    QStyle.SP_TrashIcon)
 
         self.edit_menu = self.menuBar().addMenu("Edit")
         add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
-                   QStyle.SP_FileDialogDetailedView, "Ctrl+M")
+                   QStyle.SP_FileDialogDetailedView)
         add_action(self.edit_menu, "Refresh Workspace", self._refresh_workspace,
-                   QStyle.SP_BrowserReload, "F5")
+                   QStyle.SP_BrowserReload)
 
         self.registry_menu = self.menuBar().addMenu("Registry")
         recipes_menu = self.registry_menu.addMenu("Recipes")
-        add_action(recipes_menu, "Trade Platform...", self.edit_trade_platform,
-                   QStyle.SP_ArrowRight, "Ctrl+Shift+T")
-        add_action(recipes_menu, "Printers...", self.edit_printer_recipes,
-                   QStyle.SP_ComputerIcon, "Ctrl+Shift+P")
+        add_action(recipes_menu, "Trade Platform", self.edit_trade_platform,
+                   QStyle.SP_ArrowRight)
+        add_action(recipes_menu, "Printers", self.edit_printer_recipes,
+                   QStyle.SP_ComputerIcon)
+        power_menu = self.registry_menu.addMenu("Power Generation")
+        add_action(power_menu, "Generators", self.edit_generators,
+                   QStyle.SP_ArrowRight)
+        resource_menu = self.registry_menu.addMenu("Resource Generation")
+        add_action(resource_menu, "Tapper", self.edit_tappable_plants,
+                   QStyle.SP_ArrowRight)
+        add_action(self.registry_menu, "Missions", self.show_missions_placeholder,
+                   QStyle.SP_MessageBoxInformation)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
-                   QStyle.SP_DialogHelpButton, "F1")
+                   QStyle.SP_DialogHelpButton)
         self.help_menu.addSeparator()
         add_action(self.help_menu, "Report an Issue", self.show_report_issue,
                    QStyle.SP_MessageBoxWarning)
@@ -893,10 +902,17 @@ class AOYWindow(QMainWindow):
             if rel
         }
         plant_bases = [base for base in parts if base in plant_owned]
+        generator_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("generators", [])
+            if rel
+        }
+        generator_bases = [base for base in parts if base in generator_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
-                       and base not in plant_bases]
+                       and base not in plant_bases
+                       and base not in generator_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -915,8 +931,11 @@ class AOYWindow(QMainWindow):
         if printer_bases or editors.get("printers"):
             modules.append(("Printers", "Recipe editor",
                             self.edit_printer_recipes, "printers"))
+        if generator_bases or editors.get("generators"):
+            modules.append(("Generators", "Fuel and power",
+                            self.edit_generators, "generators"))
         if plant_bases or editors.get("plants"):
-            modules.append(("Plants", "Tappable editor",
+            modules.append(("Tapper", "Plant drops and speed",
                             self.edit_tappable_plants, "plants"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
@@ -1019,7 +1038,8 @@ class AOYWindow(QMainWindow):
     def _revert_tile_editor(self, kind: str) -> None:
         if self.active_mod is None:
             return
-        label = {"printers": "printer", "trade": "trade"}.get(kind, "plant")
+        label = {"printers": "printer", "trade": "trade",
+                 "generators": "generator", "plants": "tapper"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -2986,6 +3006,304 @@ class AOYWindow(QMainWindow):
         dialog.exec()
         if reopen_printers["value"]:
             self.edit_printer_recipes()
+
+    def show_missions_placeholder(self) -> None:
+        QMessageBox.information(
+            self, "Missions",
+            "The missions editor is not built yet. It is next on the list.")
+
+    def edit_generators(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            generators = core.list_generators()
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Generators", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not generators:
+            QMessageBox.information(self, "Generators",
+                                    "No fuel generators were found.")
+            return
+
+        try:
+            resources = core.resource_trade_items()
+        except (ValueError, OSError):
+            resources = []
+        item_choices: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
+        for entry in resources:
+            path = str(entry.get("path") or "")
+            if not path or path in seen_paths:
+                continue
+            seen_paths.add(path)
+            item_choices.append((entry.get("display_name")
+                                 or core.pretty_item_name(entry["name"]), path))
+        item_choices.sort(key=lambda pair: pair[0].casefold())
+
+        def add_choice(path: str, name: str) -> None:
+            if path and path not in seen_paths:
+                seen_paths.add(path)
+                item_choices.append((name or core.pretty_item_name(
+                    path.rsplit("/", 1)[-1]), path))
+
+        edits: dict[str, dict] = {}
+        current = {"generator": None}
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Generators")
+        dialog.setMinimumSize(820, 560)
+        layout = QVBoxLayout(dialog)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Generator:"))
+        picker = QComboBox()
+        picker.setMinimumWidth(260)
+        for generator in generators:
+            picker.addItem(generator["name"].replace("_", " "))
+        top.addWidget(picker)
+        top.addStretch(1)
+        layout.addLayout(top)
+
+        label = QLabel("")
+        label.setObjectName("detailTitle")
+        layout.addWidget(label)
+
+        detail_host = QWidget()
+        detail_layout = QVBoxLayout(detail_host)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(detail_host, 1)
+
+        def clear_layout(target) -> None:
+            while target.count():
+                item = target.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.deleteLater()
+                    continue
+                sub = item.layout()
+                if sub is not None:
+                    clear_layout(sub)
+                    sub.deleteLater()
+
+        def commit_current() -> None:
+            generator = current.get("generator")
+            power = current.get("power_spin")
+            table = current.get("table")
+            if not generator or power is None or table is None:
+                return
+            fuel_items = []
+            for row in range(table.rowCount()):
+                item_picker = table.cellWidget(row, 0)
+                if item_picker is None:
+                    continue
+                path = str(item_picker.currentData() or "")
+                if path:
+                    fuel_items.append(path)
+            edits[generator["rel"]] = {
+                "power_output": float(power.value()),
+                "fuel_rel": generator["fuel_rel"],
+                "fuel_items": fuel_items,
+            }
+
+        def remove_row(button: QPushButton) -> None:
+            table = current.get("table")
+            if table is None:
+                return
+            for row in range(table.rowCount()):
+                if table.cellWidget(row, 1) is button:
+                    table.removeRow(row)
+                    return
+
+        def add_fuel_row(name: str, path: str) -> None:
+            table = current.get("table")
+            if table is None:
+                return
+            row = table.rowCount()
+            table.insertRow(row)
+            item_picker = QComboBox()
+            add_choice(path, name)
+            seen: set[str] = set()
+            choices = [{"name": name, "path": path}]
+            for display, choice_path in item_choices:
+                if choice_path in seen:
+                    continue
+                seen.add(choice_path)
+                choices.append({"name": display, "path": choice_path})
+            for choice in sorted(choices, key=lambda c: c["name"].casefold()):
+                item_picker.addItem(choice["name"], choice["path"])
+            index = item_picker.findData(path)
+            if index >= 0:
+                item_picker.setCurrentIndex(index)
+            table.setCellWidget(row, 0, item_picker)
+            remove_btn = QPushButton("✕")
+            remove_btn.setObjectName("rowbtn")
+            remove_btn.clicked.connect(
+                lambda _checked=False, b=remove_btn: remove_row(b))
+            table.setCellWidget(row, 1, remove_btn)
+
+        def show_generator(generator: dict) -> None:
+            clear_layout(detail_layout)
+            current["power_spin"] = None
+            current["table"] = None
+            label.setText(generator["name"].replace("_", " "))
+            power = QDoubleSpinBox()
+            power.setDecimals(2)
+            power.setRange(0.0, 100000.0)
+            power.setValue(float(generator.get("power_output") or 0))
+            current["power_spin"] = power
+            power_row = QHBoxLayout()
+            power_row.addWidget(QLabel("Power output:"))
+            power_row.addWidget(power)
+            power_row.addStretch(1)
+            detail_layout.addLayout(power_row)
+
+            hint = QLabel("Items this generator accepts as fuel.")
+            hint.setObjectName("detailHint")
+            hint.setWordWrap(True)
+            detail_layout.addWidget(hint)
+            table = QTableWidget(0, 2)
+            table.setHorizontalHeaderLabels(["Fuel item", ""])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, 40)
+            table.verticalHeader().setVisible(False)
+            current["table"] = table
+            for entry in generator.get("fuel_items") or []:
+                add_fuel_row(entry.get("item_name") or "",
+                             entry.get("item_path") or "")
+            detail_layout.addWidget(table, 1)
+
+            add_row = QHBoxLayout()
+            add_btn = QPushButton("+ Add Fuel")
+            add_btn.setObjectName("rowbtn")
+
+            def on_add() -> None:
+                form = QDialog(dialog)
+                form.setWindowTitle("Add Fuel")
+                form_layout = QFormLayout(form)
+                item_picker = QComboBox()
+                for display, path in item_choices:
+                    item_picker.addItem(display, path)
+                form_layout.addRow("Fuel item:", item_picker)
+                form_buttons = QDialogButtonBox(
+                    QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                form_layout.addRow(form_buttons)
+                form_buttons.accepted.connect(form.accept)
+                form_buttons.rejected.connect(form.reject)
+                if form.exec() != QDialog.Accepted:
+                    return
+                add_fuel_row(item_picker.currentText(),
+                             str(item_picker.currentData() or ""))
+
+            add_btn.clicked.connect(on_add)
+            add_row.addWidget(add_btn)
+            add_row.addStretch(1)
+            detail_layout.addLayout(add_row)
+            detail_layout.addStretch(1)
+
+        committed = {"ready": False}
+
+        def on_changed(index: int) -> None:
+            if committed["ready"]:
+                commit_current()
+            generator = generators[index]
+            current["generator"] = generator
+            show_generator(generator)
+
+        picker.currentIndexChanged.connect(on_changed)
+
+        preset_row = QHBoxLayout()
+        try:
+            saved_generators = bool(core.read_workspace_editors(
+                self.active_mod).get("generators"))
+        except (ValueError, OSError):
+            saved_generators = False
+        revert_btn = QPushButton("Revert Changes")
+        revert_btn.setObjectName("rowbtn")
+        revert_btn.setEnabled(saved_generators)
+        revert_btn.setToolTip(
+            "Remove this mod's saved generator files and go back to the game's values.")
+        preset_row.addWidget(revert_btn)
+        preset_row.addStretch(1)
+        layout.addLayout(preset_row)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        reopen_generators = {"value": False}
+
+        def on_revert() -> None:
+            if QMessageBox.question(
+                    dialog, "Revert Generator Changes",
+                    "Remove the generator files this mod saved and go back to "
+                    "the game's values?\n\nThis cannot be undone.") != QMessageBox.Yes:
+                return
+            try:
+                removed = core.revert_workspace_editor(self.active_mod, "generators")
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Revert Generator Changes", str(exc))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Generator Changes Reverted",
+                f"Removed {len(removed)} staged generator file(s). "
+                "The editor will reopen with the game's values.")
+            reopen_generators["value"] = True
+            dialog.accept()
+
+        revert_btn.clicked.connect(on_revert)
+
+        def on_save() -> None:
+            commit_current()
+            if not edits:
+                dialog.accept()
+                return
+            owned: set[str] = set()
+            errors: list[str] = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for rel, payload in edits.items():
+                    try:
+                        core.stage_game_asset(self.active_mod, rel)
+                        component = core.mod_game_asset(self.active_mod, rel)
+                        core.set_generator_power(component, payload["power_output"])
+                        owned.add(rel)
+                        fuel_rel = payload.get("fuel_rel") or ""
+                        if fuel_rel:
+                            core.stage_game_asset(self.active_mod, fuel_rel)
+                            fuel_path = core.mod_game_asset(self.active_mod, fuel_rel)
+                            core.set_generator_fuel(fuel_path, payload.get("fuel_items") or [])
+                            owned.add(fuel_rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{Path(rel).name}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(
+                    dialog, "Could Not Save Generators",
+                    "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "generators", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Generators",
+                f"Saved changes to {len(edits)} generator(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        committed["ready"] = True
+        on_changed(0)
+        dialog.exec()
+        if reopen_generators["value"]:
+            self.edit_generators()
 
     def edit_tappable_plants(self) -> None:
         if self.active_mod is None:

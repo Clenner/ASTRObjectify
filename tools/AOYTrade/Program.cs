@@ -244,10 +244,101 @@ if (command == "display-names")
     return 0;
 }
 
-if (command != "plants" && !File.Exists(path))
+if (command != "plants" && command != "generators" && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
     return 1;
+}
+
+if (command == "generators")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade generators <content-root>");
+        return 2;
+    }
+    string contentRoot = path;
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Not a directory: {contentRoot}");
+        return 1;
+    }
+    string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+    var fuelFiles = new List<string>();
+    foreach (var dir in new[] { "Components_Small", "Components_Medium", "Components_Large", "Components_XL" })
+    {
+        string full = Path.Combine(contentRoot, dir);
+        if (Directory.Exists(full))
+            fuelFiles.AddRange(Directory.EnumerateFiles(full, "*_FuelTypes.uasset", SearchOption.TopDirectoryOnly));
+    }
+    var generators = new List<object>();
+    foreach (var fuelFile in fuelFiles.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+    {
+        string componentFile = Path.Combine(
+            Path.GetDirectoryName(fuelFile) ?? "",
+            Path.GetFileName(fuelFile).Replace("_FuelTypes.uasset", ".uasset"));
+        if (!File.Exists(componentFile))
+            continue;
+        UAsset fuelAsset;
+        UAsset componentAsset;
+        try
+        {
+            fuelAsset = new UAsset(fuelFile, EngineVersion.VER_UE4_27);
+            componentAsset = new UAsset(componentFile, EngineVersion.VER_UE4_27);
+        }
+        catch { continue; }
+
+        float? power = null;
+        foreach (var exp in componentAsset.Exports.OfType<NormalExport>())
+        {
+            if (exp.Data == null) continue;
+            foreach (var prop in exp.Data)
+            {
+                if (prop is not FloatPropertyData fp) continue;
+                if (fp.Name.ToString() == "Power Output")
+                {
+                    power = fp.Value;
+                    break;
+                }
+                if (power == null && fp.Name.ToString() == "NetPowerOutput")
+                    power = fp.Value;
+            }
+            if (power != null) break;
+        }
+
+        var fuelItems = new List<object>();
+        foreach (var exp in fuelAsset.Exports.OfType<NormalExport>())
+        {
+            if (exp.Data == null) continue;
+            foreach (var prop in exp.Data)
+            {
+                if (prop is not ArrayPropertyData arr || prop.Name.ToString() != "ItemTypes")
+                    continue;
+                foreach (var el in arr.Value.OfType<ObjectPropertyData>())
+                {
+                    fuelItems.Add(new
+                    {
+                        item_ref = el.Value.Index,
+                        item_name = ImportName(fuelAsset, el.Value.Index),
+                        item_path = ImportPackagePath(fuelAsset, el.Value.Index),
+                    });
+                }
+            }
+        }
+
+        generators.Add(new
+        {
+            name = Path.GetFileName(componentFile).Replace(".uasset", ""),
+            file = Path.GetFullPath(componentFile),
+            rel = Path.GetRelativePath(gameRoot, componentFile).Replace('\\', '/'),
+            fuel_file = Path.GetFullPath(fuelFile),
+            fuel_rel = Path.GetRelativePath(gameRoot, fuelFile).Replace('\\', '/'),
+            power_output = power,
+            fuel_items = fuelItems,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, generators }));
+    return 0;
 }
 
 if (command == "plants")
@@ -1907,6 +1998,174 @@ if (command == "ensure-int")
         value = intVal,
         added,
     }));
+    return 0;
+}
+
+if (command == "generator-power")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade generator-power <file.uasset> <settings.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read settings: {ex.Message}");
+        return 2;
+    }
+    if (!doc.RootElement.TryGetProperty("power_output", out var powerEl)
+        || powerEl.ValueKind != System.Text.Json.JsonValueKind.Number)
+    {
+        Console.Error.WriteLine("power_output must be a number.");
+        return 2;
+    }
+    float power = (float)powerEl.GetDouble();
+    int changed = 0;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is FloatPropertyData fp
+                && (fp.Name.ToString() == "Power Output"
+                    || fp.Name.ToString() == "NetPowerOutput"))
+            {
+                fp.Value = power;
+                changed++;
+            }
+        }
+    }
+    if (changed == 0)
+    {
+        Console.Error.WriteLine("No power output property found.");
+        return 4;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, changed }));
+    return 0;
+}
+
+if (command == "generator-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade generator-set <fuel_types.uasset> <settings.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read settings: {ex.Message}");
+        return 2;
+    }
+    if (!doc.RootElement.TryGetProperty("fuel_items", out var itemsEl)
+        || itemsEl.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("fuel_items must be an array of object paths.");
+        return 2;
+    }
+
+    FPackageIndex EnsureImportLocal(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Object path must include a package and object name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, asset));
+        }
+        FPackageIndex EnsureClass(FPackageIndex packageRef, string name)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ObjectName.ToString() == name
+                    && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                    && imp.OuterIndex.Index == packageRef.Index)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, name, false, asset));
+        }
+        return EnsureClass(EnsurePackage(pkgPath), objName);
+    }
+
+    ArrayPropertyData? targetArray = null;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ArrayPropertyData arr && arr.Name.ToString() == "ItemTypes")
+            {
+                targetArray = arr;
+                break;
+            }
+        }
+        if (targetArray != null) break;
+    }
+    if (targetArray == null)
+    {
+        Console.Error.WriteLine("No ItemTypes array found.");
+        return 4;
+    }
+
+    var rows = new List<PropertyData>();
+    foreach (var item in itemsEl.EnumerateArray())
+    {
+        string objectPath = item.GetString() ?? "";
+        if (objectPath.Length == 0) continue;
+        try
+        {
+            rows.Add(new ObjectPropertyData(new FName(asset, "ItemTypes"))
+            {
+                Value = EnsureImportLocal(objectPath)
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Could not import {objectPath}: {ex.Message}");
+            return 4;
+        }
+    }
+    targetArray.Value = rows.ToArray();
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, fuel_items = rows.Count }));
     return 0;
 }
 

@@ -612,7 +612,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants"):
+    for editor in ("printers", "trade", "plants", "generators"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -622,7 +622,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants"):
+    if editor not in ("printers", "trade", "plants", "generators"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -657,7 +657,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants"):
+    if editor not in ("printers", "trade", "plants", "generators"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -2277,6 +2277,44 @@ def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     data = _aoytrade_json("plants", content)
     plants = data.get("plants", [])
     return plants if isinstance(plants, list) else []
+
+
+def list_generators(root: str | Path | None = None) -> list[dict]:
+    """Return the game's fuel generators with power output and fuel items."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    data = _aoytrade_json("generators", content)
+    generators = data.get("generators", [])
+    return generators if isinstance(generators, list) else []
+
+
+def set_generator_fuel(fuel_path: str | Path, item_paths: list[str]) -> dict:
+    """Replace one generator's fuel item list."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump({"fuel_items": [str(path) for path in item_paths]}, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("generator-set",
+                              Path(fuel_path).expanduser().resolve(),
+                              payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
+def set_generator_power(component_path: str | Path, power: float) -> dict:
+    """Set one generator's power output."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump({"power_output": float(power)}, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("generator-power",
+                              Path(component_path).expanduser().resolve(),
+                              payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
 
 
 def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:
