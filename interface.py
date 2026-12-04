@@ -1067,8 +1067,10 @@ class AOYWindow(QMainWindow):
         grid = QGridLayout()
         grid.setSpacing(10)
         columns = 4
-        for index, base in enumerate(sorted(bases, key=str.casefold)):
-            button = QPushButton(base.replace("_", " "))
+        for index, base in enumerate(sorted(
+                bases, key=lambda value: core.friendly_asset_name(value).casefold())):
+            button = QPushButton(core.friendly_asset_name(base))
+            button.setToolTip(base)
             button.setMinimumSize(150, 64)
             button.clicked.connect(
                 lambda _checked=False, key=base: (
@@ -1087,7 +1089,7 @@ class AOYWindow(QMainWindow):
             return
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle(base.replace("_", " "))
+        dialog.setWindowTitle(core.friendly_asset_name(base))
         dialog.setMinimumWidth(480)
         layout = QVBoxLayout(dialog)
         lines = "\n".join(f"{kind}: {ref}" for ref, kind in entries)
@@ -3358,7 +3360,8 @@ class AOYWindow(QMainWindow):
         plant_picker = QComboBox()
         plant_picker.setMinimumWidth(320)
         for plant in plants:
-            plant_picker.addItem(plant["name"].replace("_", " "))
+            plant_picker.addItem(plant.get("display_name")
+                                 or plant["name"].replace("_", " "))
         top.addWidget(plant_picker)
         top.addStretch(1)
         layout.addLayout(top)
@@ -3480,7 +3483,8 @@ class AOYWindow(QMainWindow):
             current["growth_spin"] = None
             current["prod_spin"] = None
             current["table"] = None
-            list_label.setText(plant["name"].replace("_", " "))
+            list_label.setText(plant.get("display_name")
+                              or plant["name"].replace("_", " "))
             if plant.get("growth_rate") is not None:
                 growth_spin = QDoubleSpinBox()
                 growth_spin.setDecimals(4)
@@ -3527,7 +3531,9 @@ class AOYWindow(QMainWindow):
                 detail_layout.addWidget(hint)
                 for drop in plant["drops"]:
                     for entry in drop.get("items") or []:
-                        add_drop_row(drop["stage"], entry.get("item_name") or "",
+                        add_drop_row(drop["stage"],
+                                     entry.get("display_name")
+                                     or entry.get("item_name") or "",
                                      entry.get("item_path") or "",
                                      float(entry.get("chance") or 0))
                 detail_layout.addWidget(drops_table, 1)

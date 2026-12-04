@@ -863,6 +863,66 @@ def pretty_item_name(leaf: str) -> str:
     return ITEM_NAME_OVERRIDES.get(text, text) or leaf
 
 
+ASSET_NAME_OVERRIDES = {
+    "BreadboardPrinter_T1": "Small Printer",
+    "BreadboardPrinter_T2": "Medium Printer",
+    "BreadboardPrinter_T3": "Large Printer",
+    "Printer_Breadboards_T1": "Small Printer",
+    "Printer_Breadboards_T2": "Medium Printer",
+    "Printer_Breadboards_T3": "Large Printer",
+    "Oxygenator_T1": "Portable Oxygenator",
+    "Oxygenator_T2": "Oxygenator",
+    "Breadboard_Tier2": "Medium Platform B",
+    "Breadboard_Tier3": "Large Platform B",
+    "BackpackRail": "Backpack",
+}
+
+TAPPABLE_NAME_OVERRIDES = {
+    "TappablePOI_Arid_Round_a": "Arid Round Plant",
+    "TappablePOI_Exotic_Rolling_a": "Exotic Rolling Plant",
+    "TappablePOI_Radiated_Dunes_a": "Radiated Dunes Plant",
+    "TappablePOI_Terran_Forests_a": "Terran Forest Plant",
+    "TappablePOI_Tundra_Thawed_a": "Tundra Thawed Plant",
+    "Seed_Tappable_Arid_Cactus_a": "Arid Cactus Seed",
+    "Seed_Tappable_Exotic_Tree_a": "Exotic Tree Seed",
+    "Seed_Tappable_Radiated_Tree_a": "Radiated Tree Seed",
+    "Seed_Tappable_Terran_Tree_a": "Terran Tree Seed",
+    "Seed_Tappable_Tundra_Plant_a": "Tundra Plant Seed",
+    "Seed_Tappable_Tundra_a": "Tundra Plant Seed",
+}
+
+
+def friendly_asset_name(base: str) -> str:
+    """Readable name for a staged workspace asset base."""
+    name = str(base or "")
+    return ASSET_NAME_OVERRIDES.get(name) or pretty_item_name(name)
+
+
+def tappable_display_name(stem: str) -> str:
+    """Readable plant name such as 'Terran Tree Seed'."""
+    name = str(stem or "")
+    if name in TAPPABLE_NAME_OVERRIDES:
+        return TAPPABLE_NAME_OVERRIDES[name]
+    if name.startswith("Seed_Tappable_"):
+        body = name[len("Seed_Tappable_"):]
+        if body.endswith("_a"):
+            body = body[:-2]
+        return f"{pretty_item_name(body)} Seed"
+    if name.startswith("TappablePOI_"):
+        body = name[len("TappablePOI_"):]
+        if body.endswith("_a"):
+            body = body[:-2]
+        return f"{pretty_item_name(body)} Plant"
+    return pretty_item_name(name)
+
+
+def tappable_item_display_name(item_name: str) -> str:
+    name = str(item_name or "")
+    if name.startswith("ItemType_"):
+        name = name[len("ItemType_"):]
+    return tappable_display_name(name)
+
+
 ITEM_NAME_OVERRIDES = {
     "Nano Carbon Alloy": "Nanocarbon Alloy",
     "NanoCarbonAlloy": "Nanocarbon Alloy",
@@ -2276,7 +2336,15 @@ def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
     data = _aoytrade_json("plants", content)
     plants = data.get("plants", [])
-    return plants if isinstance(plants, list) else []
+    if not isinstance(plants, list):
+        return []
+    for plant in plants:
+        plant["display_name"] = tappable_display_name(plant.get("name") or "")
+        for drop in plant.get("drops") or []:
+            for item in drop.get("items") or []:
+                item["display_name"] = tappable_item_display_name(
+                    item.get("item_name") or "")
+    return plants
 
 
 def list_generators(root: str | Path | None = None) -> list[dict]:
