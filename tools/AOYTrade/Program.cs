@@ -2169,6 +2169,220 @@ if (command == "generator-set")
     return 0;
 }
 
+if (command == "mission-build")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade mission-build <template.uasset> <missions.json> <output.uasset>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read missions: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Mission plan must contain a missions array.");
+        return 2;
+    }
+    ArrayPropertyData? missionsArray = null;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ArrayPropertyData arr && prop.Name.ToString() == "MissionsData")
+            {
+                missionsArray = arr;
+                break;
+            }
+        }
+        if (missionsArray != null) break;
+    }
+    if (missionsArray == null)
+    {
+        Console.Error.WriteLine("No MissionsData array found in the template.");
+        return 4;
+    }
+    StructPropertyData? missionTemplate = missionsArray.Value.OfType<StructPropertyData>().FirstOrDefault();
+    StructPropertyData? objectiveTemplate = missionTemplate?.Value
+        .OfType<ArrayPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "Objectives")?
+        .Value.OfType<StructPropertyData>().FirstOrDefault();
+    PropertyData? rewardKeyTemplate = null;
+    PropertyData? rewardValueTemplate = null;
+    var rewardMapTemplate = missionTemplate?.Value.OfType<MapPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "Rewards");
+    if (rewardMapTemplate != null)
+    {
+        foreach (var kv in rewardMapTemplate.Value)
+        {
+            rewardKeyTemplate = kv.Key;
+            rewardValueTemplate = kv.Value;
+            break;
+        }
+    }
+
+    FPackageIndex EnsureImportLocal(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2) throw new ArgumentException("Object path needs a package and name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, asset));
+        }
+        FPackageIndex EnsureClass(FPackageIndex packageRef, string name)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ObjectName.ToString() == name
+                    && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                    && imp.OuterIndex.Index == packageRef.Index)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, name, false, asset));
+        }
+        return EnsureClass(EnsurePackage(pkgPath), objName);
+    }
+
+    PropertyData? FindProp(StructPropertyData mission, string name)
+        => mission.Value.FirstOrDefault(p => p.Name.ToString() == name);
+
+    var built = new List<PropertyData>();
+    foreach (var entry in doc.RootElement.EnumerateArray())
+    {
+        if (missionTemplate == null)
+        {
+            Console.Error.WriteLine("No mission template found.");
+            return 4;
+        }
+        var mission = (StructPropertyData)missionTemplate.Clone();
+        mission.Name = missionTemplate.Name;
+        mission.StructType = missionTemplate.StructType;
+        string mid = entry.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+        string title = entry.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "") : "";
+        string desc = entry.TryGetProperty("description", out var dEl) ? (dEl.GetString() ?? "") : "";
+        string cat = entry.TryGetProperty("category", out var cEl) ? (cEl.GetString() ?? "Crafting") : "Crafting";
+        string icon = entry.TryGetProperty("icon", out var iEl) ? (iEl.GetString() ?? "") : "";
+        int priority = entry.TryGetProperty("priority", out var pEl) ? pEl.GetInt32() : 1000;
+        if (FindProp(mission, "MissionId") is NamePropertyData midProp)
+            midProp.Value = new FName(asset, mid);
+        if (FindProp(mission, "MissionCatagory") is NamePropertyData catProp)
+            catProp.Value = new FName(asset, cat);
+        if (FindProp(mission, "Title") is TextPropertyData titleProp)
+            titleProp.Value = new FString(title, System.Text.Encoding.UTF8);
+        if (FindProp(mission, "Decription") is TextPropertyData descProp)
+            descProp.Value = new FString(desc, System.Text.Encoding.UTF8);
+        if (FindProp(mission, "MissionLogPriority") is IntPropertyData priProp)
+            priProp.Value = priority;
+        if (icon.Length > 0 && FindProp(mission, "NotificationIcon") is ObjectPropertyData iconProp)
+        {
+            try { iconProp.Value = EnsureImportLocal(icon); }
+            catch (Exception ex) { Console.Error.WriteLine($"Icon import failed: {ex.Message}"); }
+        }
+        if (FindProp(mission, "PrerequisitMissions") is ArrayPropertyData prereq)
+        {
+            var reqs = new List<PropertyData>();
+            if (entry.TryGetProperty("dependencies", out var depsEl)
+                && depsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var dep in depsEl.EnumerateArray())
+                {
+                    string depId = dep.GetString() ?? "";
+                    if (depId.Length == 0) continue;
+                    reqs.Add(new NamePropertyData(new FName(asset, "PrerequisitMissions"))
+                    {
+                        Value = new FName(asset, depId)
+                    });
+                }
+            }
+            prereq.Value = reqs.ToArray();
+        }
+        if (FindProp(mission, "Objectives") is ArrayPropertyData objs && objectiveTemplate != null)
+        {
+            var rows = new List<PropertyData>();
+            if (entry.TryGetProperty("tasks", out var tasksEl)
+                && tasksEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var task in tasksEl.EnumerateArray())
+                {
+                    var obj = (StructPropertyData)objectiveTemplate.Clone();
+                    obj.Name = objectiveTemplate.Name;
+                    obj.StructType = objectiveTemplate.StructType;
+                    if (FindProp(obj, "Description") is TextPropertyData td)
+                        td.Value = new FString(task.TryGetProperty("description", out var tdEl)
+                            ? (tdEl.GetString() ?? "") : "", System.Text.Encoding.UTF8);
+                    if (FindProp(obj, "Value") is FloatPropertyData fv)
+                        fv.Value = task.TryGetProperty("value", out var fvEl)
+                            ? (float)fvEl.GetDouble() : 1.0f;
+                    if (FindProp(obj, "StartingValue") is FloatPropertyData sv)
+                        sv.Value = 0;
+                    rows.Add(obj);
+                }
+            }
+            objs.Value = rows.ToArray();
+        }
+        if (FindProp(mission, "Rewards") is MapPropertyData rewardMap)
+        {
+            rewardMap.Value.Clear();
+            if (rewardKeyTemplate != null && rewardValueTemplate != null
+                && entry.TryGetProperty("rewards", out var rewardsEl)
+                && rewardsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var reward in rewardsEl.EnumerateArray())
+                {
+                    string itemPath = reward.TryGetProperty("item_path", out var ip)
+                        ? (ip.GetString() ?? "") : "";
+                    if (itemPath.Length == 0) continue;
+                    int count = reward.TryGetProperty("count", out var ce)
+                        ? ce.GetInt32() : 1;
+                    var key = (ObjectPropertyData)rewardKeyTemplate.Clone();
+                    key.Value = EnsureImportLocal(itemPath);
+                    var val = (IntPropertyData)rewardValueTemplate.Clone();
+                    val.Value = count;
+                    rewardMap.Value.Add(key, val);
+                }
+            }
+        }
+        built.Add(mission);
+    }
+    missionsArray.Value = built.ToArray();
+    string output = Path.GetFullPath(args[3]);
+    try
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
+        asset.Write(output);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = output, missions = built.Count,
+    }));
+    return 0;
+}
+
 if (command == "plant-set")
 {
     if (args.Length < 3)

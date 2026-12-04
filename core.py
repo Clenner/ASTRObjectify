@@ -2359,6 +2359,23 @@ def write_mission_plan(workspace_path: str | Path, data: dict,
     _write_json(workspace / MISSION_PLAN_FILE, data)
 
 
+def build_mission_asset(template_path: str | Path, missions: list[dict],
+                        output_path: str | Path) -> dict:
+    """Build a mission asset from a template and a mission plan list."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(missions, fh)
+        missions_file = Path(fh.name)
+    try:
+        return _aoytrade_json("mission-build",
+                              Path(template_path).expanduser().resolve(),
+                              missions_file,
+                              Path(output_path).expanduser().resolve())
+    finally:
+        missions_file.unlink(missing_ok=True)
+
+
 def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     """Return the game's tappable seed and POI plants with their settings."""
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
