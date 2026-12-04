@@ -27,6 +27,7 @@ try:
         QScrollArea,
         QSpinBox,
         QStackedWidget,
+        QStyle,
         QTableWidget,
         QTableWidgetItem,
         QVBoxLayout,
@@ -58,24 +59,12 @@ recipes and trade values, then export a ready-to-play package.</p>
   <li><b>About</b> &mdash; this window: what each button does, plus the credits.</li>
   <li><b>Exit</b> &mdash; close ASTRObjectify.</li>
 </ul>
-
-<h3>Inside a mod</h3>
-<ul>
-  <li><b>File &rarr; Export</b> &mdash; build the mod, save its <b>.pak</b>, and
-      offer to install it into the game from the export window.</li>
-  <li><b>Edit &rarr; Edit Metadata</b> &mdash; change the mod's priority, name,
-      version and author.</li>
-  <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what items
-      are worth when trading.</li>
-  <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer recipes and
-      choose which items each printer can make.</li>
-</ul>
 """
 
 CREDITS = (
-    ("OpenCode", "AI coding agent (implementation, tooling and UI)."),
-    ("Clenner0", ""),
-    ("Lynk", ""),
+    "OpenCode",
+    "Clenner0",
+    "Lynk",
 )
 
 HELP_BODY = """
@@ -84,11 +73,12 @@ HELP_BODY = """
 <h3>Workspace modules</h3>
 <p>After opening a mod, the square tiles are editor modules, not raw files:</p>
 <ul>
-  <li><b>Mod Metadata</b> &mdash; name, version, author, priority.</li>
-  <li><b>Trade Platform Recipe</b> &mdash; appears once the mod has a staged trade table.</li>
-  <li><b>Printer Recipes</b> &mdash; appears once the mod has a staged printer.</li>
-  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; the rest of what the
-      mod ships, grouped for inspection.</li>
+  <li><b>Trade Platform</b> &mdash; appears once the mod has a staged trade table;
+      click it to reopen the trade editor.</li>
+  <li><b>Printers</b> &mdash; appears once the mod has staged printer or recipe
+      files; click it to reopen the printer editor.</li>
+  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; staged assets the
+      editors do not own, grouped for inspection.</li>
 </ul>
 
 <h3>Trade Platform</h3>
@@ -222,30 +212,63 @@ class AOYWindow(QMainWindow):
         self.screens.addWidget(self.home_screen)
         self.screens.addWidget(self.workspace_screen)
 
+        style = self.style()
+
+        def add_action(menu, text, slot, icon=None, shortcut=None):
+            action = menu.addAction(text)
+            if icon is not None:
+                action.setIcon(style.standardIcon(icon))
+            if shortcut:
+                action.setShortcut(shortcut)
+            action.triggered.connect(slot)
+            return action
+
         self.file_menu = self.menuBar().addMenu("File")
-        export_action = self.file_menu.addAction("Export")
-        export_action.triggered.connect(self.export_mod)
+        add_action(self.file_menu, "New Mod...", self.create_new_mod,
+                   QStyle.SP_FileDialogNewFolder, "Ctrl+N")
+        add_action(self.file_menu, "Open Mod...", self.edit_existing_mod,
+                   QStyle.SP_DirOpenIcon, "Ctrl+O")
+        add_action(self.file_menu, "Import Mod...", self.import_mod,
+                   QStyle.SP_DialogOpenButton, "Ctrl+I")
         self.file_menu.addSeparator()
-        exit_action = self.file_menu.addAction("Close")
-        exit_action.triggered.connect(self.return_home)
+        add_action(self.file_menu, "Export...", self.export_mod,
+                   QStyle.SP_DialogSaveButton, "Ctrl+E")
+        add_action(self.file_menu, "Open Workspace Folder",
+                   self.open_workspace_folder, QStyle.SP_DirOpenIcon,
+                   "Ctrl+Shift+O")
+        self.file_menu.addSeparator()
+        add_action(self.file_menu, "Close Mod", self.return_home,
+                   QStyle.SP_ArrowBack, "Ctrl+W")
+        add_action(self.file_menu, "Exit ASTRObjectify", self.exit_app,
+                   QStyle.SP_DialogCloseButton, "Ctrl+Q")
 
         self.edit_menu = self.menuBar().addMenu("Edit")
-        edit_metadata_action = self.edit_menu.addAction("Edit Metadata")
-        edit_metadata_action.triggered.connect(self.edit_metadata)
+        add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
+                   QStyle.SP_FileDialogDetailedView, "Ctrl+M")
+        add_action(self.edit_menu, "Refresh Workspace", self._refresh_workspace,
+                   QStyle.SP_BrowserReload, "F5")
+
         self.registry_menu = self.menuBar().addMenu("Registry")
         recipes_menu = self.registry_menu.addMenu("Recipes")
-        trade_action = recipes_menu.addAction("Trade Platform")
-        trade_action.triggered.connect(self.edit_trade_platform)
-        printer_action = recipes_menu.addAction("Printers")
-        printer_action.triggered.connect(self.edit_printer_recipes)
+        add_action(recipes_menu, "Trade Platform...", self.edit_trade_platform,
+                   QStyle.SP_ArrowRight, "Ctrl+Shift+T")
+        add_action(recipes_menu, "Printers...", self.edit_printer_recipes,
+                   QStyle.SP_ComputerIcon, "Ctrl+Shift+P")
+
         self.help_menu = self.menuBar().addMenu("Help")
-        help_action = self.help_menu.addAction("Editor Guide")
-        help_action.triggered.connect(lambda: self.show_help())
+        add_action(self.help_menu, "Editor Guide", self.show_help,
+                   QStyle.SP_DialogHelpButton, "F1")
         self.help_menu.addSeparator()
-        about_action = self.help_menu.addAction("About")
-        about_action.triggered.connect(lambda: self.show_about())
-        credits_action = self.help_menu.addAction("Credits")
-        credits_action.triggered.connect(lambda: self.show_credits())
+        add_action(self.help_menu, "Report an Issue", self.open_issue_page,
+                   QStyle.SP_MessageBoxWarning)
+        add_action(self.help_menu, "GitHub Repository", self.open_repository,
+                   QStyle.SP_ComputerIcon)
+
+        self.about_menu = self.menuBar().addMenu("About")
+        add_action(self.about_menu, "About ASTRObjectify", self.show_about,
+                   QStyle.SP_MessageBoxInformation)
+        add_action(self.about_menu, "Credits", self.show_credits,
+                   QStyle.SP_FileDialogInfoView)
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
@@ -277,12 +300,16 @@ class AOYWindow(QMainWindow):
             QLabel#warning { color: #e8c46a; }
             QLabel#detailTitle { font-size: 22px; font-weight: 600; }
             QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
-            QMenuBar { background-color: #222733; color: #eef1f7; }
-            QMenuBar::item { background-color: #222733; padding: 4px 10px; border: 1px solid #303746; }
-            QMenuBar::item:selected { background-color: #303746; }
-            QMenu { background-color: #222733; color: #eef1f7; }
-            QMenu::item { padding: 7px 28px 7px 12px; }
-            QMenu::item:selected { background-color: #303746; }
+            QMenuBar { background-color: #171b24; color: #eef1f7; padding: 2px 6px; border-bottom: 1px solid #2b3242; }
+            QMenuBar::item { background: transparent; padding: 6px 12px; border-radius: 6px; margin: 2px; }
+            QMenuBar::item:selected { background-color: #2a3345; }
+            QMenuBar::item:pressed { background-color: #34405a; }
+            QMenu { background-color: #1d2330; color: #eef1f7; border: 1px solid #33405a; padding: 6px; }
+            QMenu::item { padding: 7px 28px 7px 30px; border-radius: 6px; }
+            QMenu::item:selected { background-color: #2e436b; }
+            QMenu::item:disabled { color: #6b7280; }
+            QMenu::separator { height: 1px; background: #33405a; margin: 6px 10px; }
+            QMenu::icon { padding-left: 8px; }
         """)
         self.show_home()
 
@@ -554,11 +581,8 @@ class AOYWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         intro = QLabel("ASTRObjectify wouldn't exist without:")
         layout.addWidget(intro)
-        for name, role in CREDITS:
-            line = f"<b>{name}</b>"
-            if role:
-                line += f" &mdash; {role}"
-            label = QLabel(line)
+        for name in CREDITS:
+            label = QLabel(f"<b>{name}</b>")
             label.setTextFormat(Qt.RichText)
             label.setWordWrap(True)
             layout.addWidget(label)
@@ -566,6 +590,19 @@ class AOYWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         layout.addWidget(buttons)
         dialog.exec()
+
+    def open_workspace_folder(self):
+        if self.active_mod is None:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.active_mod)))
+
+    def open_repository(self):
+        QDesktopServices.openUrl(
+            QUrl("https://github.com/Clenner/ASTRObjectify"))
+
+    def open_issue_page(self):
+        QDesktopServices.openUrl(
+            QUrl("https://github.com/Clenner/ASTRObjectify/issues"))
 
     def edit_metadata(self):
         if self.active_mod is None:
@@ -644,6 +681,8 @@ class AOYWindow(QMainWindow):
             item = self.tiles_grid.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
         for column in range(8):
             self.tiles_grid.setColumnStretch(column, 0)
@@ -660,9 +699,19 @@ class AOYWindow(QMainWindow):
 
         parts = dict(self._part_groups)
         trade_base = core.TRADE_VALUE_TABLE_LEAF
+        try:
+            editors = core.read_workspace_editors(self.active_mod)
+        except (ValueError, OSError):
+            editors = {}
+        printer_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("printers", [])
+            if rel
+        }
         printer_bases = [base for base in parts
                          if base == "BackpackRail"
-                         or base.startswith("Printer_Breadboards_")]
+                         or base.startswith("Printer_Breadboards_")
+                         or base in printer_owned]
         other_bases = [base for base in parts
                        if base != trade_base and base not in printer_bases]
 
@@ -676,16 +725,12 @@ class AOYWindow(QMainWindow):
         file_bases = [base for base in other_bases
                       if base not in item_bases and base not in blueprint_bases]
 
-        mod_name = metafile.get("mod_name") or self.active_mod.name
-        version = metafile.get("version") or ""
-        modules: list[tuple[str, str, object]] = [
-            ("Mod Metadata", f"{mod_name} {version}".strip(), self.edit_metadata),
-        ]
+        modules: list[tuple[str, str, object]] = []
         if trade_base in parts:
-            modules.append(("Trade Platform\nRecipe", "Trade values",
+            modules.append(("Trade Platform", "Trade values",
                             self._open_trade_module))
         if printer_bases:
-            modules.append(("Printer\nRecipes", f"{len(printer_bases)} printer file(s)",
+            modules.append(("Printers", "Recipe editor",
                             self.edit_printer_recipes))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
@@ -1554,6 +1599,13 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Trade Values", str(exc))
                 return
+            if self.active_mod is not None:
+                try:
+                    rel = core.workspace_game_rel(self.active_mod, table)
+                    if rel:
+                        core.mark_workspace_editor(self.active_mod, "trade", [rel])
+                except (ValueError, OSError):
+                    pass
             self._refresh_workspace()
             saved = []
             if edits:
@@ -2275,6 +2327,7 @@ class AOYWindow(QMainWindow):
 
         def on_save() -> None:
             staged: set[str] = set()
+            owned: set[str] = set()
             errors: list[str] = []
 
             def staged_path(game_rel: str) -> Path:
@@ -2302,11 +2355,13 @@ class AOYWindow(QMainWindow):
                     if desired_refs != vanilla_refs:
                         try:
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
+                            owned.add(core.PRINTER_TARGETS[printer]["asset"])
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer}: {exc}")
                     if printer in state["order_changed"]:
                         try:
-                            core.apply_printer_catalog_order(self.active_mod, printer, groups)
+                            owned.update(core.apply_printer_catalog_order(
+                                self.active_mod, printer, groups))
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer} order: {exc}")
                     # The printer asset now carries membership; drop stale integrator adds.
@@ -2318,11 +2373,16 @@ class AOYWindow(QMainWindow):
             finally:
                 QApplication.restoreOverrideCursor()
 
+            owned.update(staged)
             if errors:
                 QMessageBox.critical(
                     dialog, "Could Not Save Printer Recipes",
                     "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
                 return
+            try:
+                core.mark_workspace_editor(self.active_mod, "printers", owned)
+            except (ValueError, OSError):
+                pass
             self._refresh_workspace()
             message = (f"Saved {len(recipe_edits)} recipe(s) and updated "
                        "the mod's printer items.")

@@ -572,6 +572,63 @@ def list_mod_parts(package_dir: str | Path) -> dict[str, list[tuple[str, str]]]:
     return {base: sorted(entries) for base, entries in sorted(parts.items())}
 
 
+WORKSPACE_EDITORS_FILE = ".aoy_editors.json"
+
+
+def _workspace_editors_path(workspace_path: str | Path,
+                            root: str | Path | None = None) -> Path:
+    workspace = _resolve_workspace(workspace_path, root)
+    return workspace / WORKSPACE_EDITORS_FILE
+
+
+def read_workspace_editors(workspace_path: str | Path,
+                           root: str | Path | None = None) -> dict[str, list[str]]:
+    """Return the game assets last written by each workspace editor."""
+    path = _workspace_editors_path(workspace_path, root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for editor in ("printers", "trade"):
+        values = data.get(editor)
+        if isinstance(values, list):
+            result[editor] = [value for value in values if isinstance(value, str)]
+    return result
+
+
+def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
+                          root: str | Path | None = None) -> None:
+    """Remember which assets an editor owns so the workspace can group them."""
+    if editor not in ("printers", "trade"):
+        raise ValueError(f"Unknown workspace editor: {editor}")
+    incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
+    if not incoming:
+        return
+    path = _workspace_editors_path(workspace_path, root)
+    data = read_workspace_editors(workspace_path, root)
+    current = set(data.get(editor) or [])
+    current.update(incoming)
+    data[editor] = sorted(current)
+    _write_json(path, data)
+
+
+def workspace_game_rel(workspace_path: str | Path, asset_path: str | Path,
+                       root: str | Path | None = None) -> str | None:
+    """Return a mod asset's game-relative path, or None when it is outside."""
+    workspace = _resolve_workspace(workspace_path, root)
+    try:
+        metafile = read_mod_metafile(workspace, root)
+        package_name = metafile.get("package_folder") or ""
+        package = (workspace / package_name).resolve()
+        rel = Path(asset_path).expanduser().resolve().relative_to(package)
+    except (ValueError, OSError):
+        return None
+    return rel.as_posix()
+
+
 def index_game_assets(root: str | Path | None = None) -> list[str]:
     extracted = get_extracted_game_path(root)
     if not extracted.is_dir():
