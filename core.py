@@ -2376,6 +2376,15 @@ def build_mission_asset(template_path: str | Path, missions: list[dict],
         missions_file.unlink(missing_ok=True)
 
 
+def register_mission_asset(db_path: str | Path, mission_object_path: str,
+                           output_path: str | Path) -> dict:
+    """Register a mission asset in PSActivityDatabase's BaseMissionChain."""
+    return _aoytrade_json("mission-register",
+                          Path(db_path).expanduser().resolve(),
+                          mission_object_path,
+                          Path(output_path).expanduser().resolve())
+
+
 def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     """Return the game's tappable seed and POI plants with their settings."""
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()

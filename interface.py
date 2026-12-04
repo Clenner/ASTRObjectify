@@ -3263,8 +3263,29 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Missions", str(exc))
                 return
-            QMessageBox.information(dialog, "Missions",
-                                    f"Saved {len(missions)} mission(s).")
+            try:
+                template = (core.get_extracted_game_path() / "Astro" / "Content"
+                            / "Missions" / "MissionTrailhead02-Gateways.uasset")
+                mission_rel = "Astro/Content/Missions/AOYCustomMissions.uasset"
+                mission_out = core.mod_game_asset(self.active_mod, mission_rel)
+                mission_out.parent.mkdir(parents=True, exist_ok=True)
+                core.build_mission_asset(template, missions, mission_out)
+                db_rel = "Astro/Content/Platforms/PS/PSActivityDatabase.uasset"
+                core.stage_game_asset(self.active_mod, db_rel)
+                db_out = core.mod_game_asset(self.active_mod, db_rel)
+                core.register_mission_asset(
+                    db_out,
+                    "/Game/Missions/AOYCustomMissions/AOYCustomMissions",
+                    db_out)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(
+                    dialog, "Could Not Build Missions",
+                    f"The mission plan was saved, but the game asset could not "
+                    f"be built:\n\n{exc}")
+                return
+            QMessageBox.information(
+                dialog, "Missions",
+                f"Saved {len(missions)} mission(s) and built the mission asset.")
             dialog.accept()
 
         buttons.accepted.connect(on_save)

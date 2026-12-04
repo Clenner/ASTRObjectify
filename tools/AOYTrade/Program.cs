@@ -2383,6 +2383,121 @@ if (command == "mission-build")
     return 0;
 }
 
+if (command == "mission-register")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade mission-register <db.uasset> <mission_asset_path> <output.uasset>");
+        return 2;
+    }
+    string missionPath = args[2].Replace('\\', '/');
+    string missionName = missionPath.TrimEnd('/').Split('/')[^1];
+    string missionPkg = "/" + string.Join('/', missionPath.Trim('/').Split('/').SkipLast(1));
+    MapPropertyData? chainMap = null;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is MapPropertyData mp && prop.Name.ToString() == "PSActivityMissionChainData")
+            {
+                chainMap = mp;
+                break;
+            }
+        }
+        if (chainMap != null) break;
+    }
+    if (chainMap == null)
+    {
+        Console.Error.WriteLine("No PSActivityMissionChainData map found.");
+        return 4;
+    }
+    StructPropertyData? baseStruct = null;
+    foreach (var kv in chainMap.Value)
+    {
+        string key = kv.Key is EnumPropertyData en ? en.Value.ToString() : "";
+        if (key == "EAstroPSActivity::BaseMissionChain" && kv.Value is StructPropertyData sv)
+        {
+            baseStruct = sv;
+            break;
+        }
+    }
+    if (baseStruct == null)
+    {
+        Console.Error.WriteLine("BaseMissionChain entry not found.");
+        return 4;
+    }
+    SetPropertyData? chains = null;
+    foreach (var field in baseStruct.Value)
+    {
+        if (field is SetPropertyData set && field.Name.ToString() == "MissionChains")
+        {
+            chains = set;
+            break;
+        }
+    }
+    if (chains == null)
+    {
+        Console.Error.WriteLine("MissionChains set not found.");
+        return 4;
+    }
+    FPackageIndex EnsurePackage(string pkg)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+            new FPackageIndex(0), pkg, false, asset));
+    }
+    FPackageIndex packageRef = EnsurePackage(missionPkg);
+    FPackageIndex objectRef = new FPackageIndex(0);
+    for (int i = 0; i < asset.Imports.Count; i++)
+    {
+        var imp = asset.Imports[i];
+        if (imp.ObjectName.ToString() == missionName
+            && imp.ClassName?.ToString() == "AstroMissionDataAsset"
+            && imp.OuterIndex.Index == packageRef.Index)
+        {
+            objectRef = new FPackageIndex(-i - 1);
+            break;
+        }
+    }
+    if (objectRef.Index == 0)
+    {
+        objectRef = asset.AddImport(new Import("/Script/Astro",
+            "AstroMissionDataAsset", packageRef, missionName, false, asset));
+    }
+    var items = chains.Value.ToList();
+    bool exists = items.OfType<ObjectPropertyData>().Any(o => o.Value.Index == objectRef.Index);
+    if (!exists)
+    {
+        items.Add(new ObjectPropertyData(new FName(asset, "MissionChains"))
+        {
+            Value = objectRef
+        });
+    }
+    chains.Value = items.ToArray();
+    string output = Path.GetFullPath(args[3]);
+    try
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
+        asset.Write(output);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = output, mission = missionPkg + "/" + missionName, registered = !exists,
+    }));
+    return 0;
+}
+
 if (command == "plant-set")
 {
     if (args.Length < 3)
