@@ -2331,6 +2331,34 @@ def set_recipe_count(asset_path: str | Path, export: str, index: int, count: flo
     _uassetapi_mutate("recipe", asset_path, export, "set-count", int(index), float(count))
 
 
+MISSION_PLAN_FILE = ".aoy_missions.json"
+
+
+def read_mission_plan(workspace_path: str | Path,
+                      root: str | Path | None = None) -> dict:
+    """Read this mod's mission definitions, creating an empty plan if absent."""
+    workspace = _resolve_workspace(workspace_path, root)
+    path = workspace / MISSION_PLAN_FILE
+    if not path.is_file():
+        return {"missions": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read mission plan: {path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("missions"), list):
+        raise ValueError("Mission plan must contain a missions list.")
+    return data
+
+
+def write_mission_plan(workspace_path: str | Path, data: dict,
+                       root: str | Path | None = None) -> None:
+    """Save this mod's mission definitions."""
+    workspace = _resolve_workspace(workspace_path, root)
+    if not isinstance(data, dict) or not isinstance(data.get("missions"), list):
+        raise ValueError("Mission plan must contain a missions list.")
+    _write_json(workspace / MISSION_PLAN_FILE, data)
+
+
 def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     """Return the game's tappable seed and POI plants with their settings."""
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()

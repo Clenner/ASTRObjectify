@@ -337,7 +337,7 @@ class AOYWindow(QMainWindow):
         resource_menu = self.registry_menu.addMenu("Resource Generation")
         add_action(resource_menu, "Tapper", self.edit_tappable_plants,
                    QStyle.SP_ArrowRight)
-        add_action(self.registry_menu, "Missions", self.show_missions_placeholder,
+        add_action(self.registry_menu, "Missions", self.edit_missions,
                    QStyle.SP_MessageBoxInformation)
 
         self.help_menu = self.menuBar().addMenu("Help")
@@ -3009,10 +3009,268 @@ class AOYWindow(QMainWindow):
         if reopen_printers["value"]:
             self.edit_printer_recipes()
 
-    def show_missions_placeholder(self) -> None:
-        QMessageBox.information(
-            self, "Missions",
-            "The missions editor is not built yet. It is next on the list.")
+    def edit_missions(self) -> None:
+        if self.active_mod is None:
+            return
+        try:
+            plan = core.read_mission_plan(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Missions", str(exc))
+            return
+        missions = plan["missions"]
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Missions")
+        dialog.setMinimumSize(860, 660)
+        layout = QVBoxLayout(dialog)
+
+        top = QHBoxLayout()
+        mission_picker = QComboBox()
+        mission_picker.setMinimumWidth(280)
+        add_mission = QPushButton("+ New Mission")
+        delete_mission = QPushButton("- Delete Mission")
+        top.addWidget(QLabel("Mission:"))
+        top.addWidget(mission_picker)
+        top.addWidget(add_mission)
+        top.addWidget(delete_mission)
+        top.addStretch(1)
+        layout.addLayout(top)
+
+        form = QFormLayout()
+        title_edit = QLineEdit()
+        title_edit.setPlaceholderText("Mission title shown in the log")
+        icon_edit = QLineEdit()
+        icon_edit.setPlaceholderText("/Game/... icon asset path (leave blank for default)")
+        description_edit = QLineEdit()
+        description_edit.setPlaceholderText("Mission description")
+        category_edit = QLineEdit()
+        category_edit.setPlaceholderText("Crafting, Exploration, Trade...")
+        priority_spin = QSpinBox()
+        priority_spin.setRange(0, 1000000)
+        dependencies_edit = QLineEdit()
+        dependencies_edit.setPlaceholderText("Comma-separated mission IDs")
+        form.addRow("Title:", title_edit)
+        form.addRow("Symbol:", icon_edit)
+        form.addRow("Description:", description_edit)
+        form.addRow("Category:", category_edit)
+        form.addRow("Priority:", priority_spin)
+        form.addRow("Dependencies:", dependencies_edit)
+        layout.addLayout(form)
+
+        tasks_label = QLabel("Tasks")
+        tasks_label.setObjectName("detailTitle")
+        layout.addWidget(tasks_label)
+        tasks = QTableWidget(0, 3)
+        tasks.setHorizontalHeaderLabels(["Task", "Value", ""])
+        tasks.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        tasks.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        tasks.setColumnWidth(1, 100)
+        tasks.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        tasks.setColumnWidth(2, 40)
+        tasks.verticalHeader().setVisible(False)
+        layout.addWidget(tasks, 1)
+
+        def remove_task(button: QPushButton) -> None:
+            for row in range(tasks.rowCount()):
+                if tasks.cellWidget(row, 2) is button:
+                    tasks.removeRow(row)
+                    return
+
+        def add_task(description: str = "", value: float = 1.0) -> None:
+            row = tasks.rowCount()
+            tasks.insertRow(row)
+            text = QLineEdit(description)
+            tasks.setCellWidget(row, 0, text)
+            spin = QDoubleSpinBox()
+            spin.setDecimals(2)
+            spin.setRange(0, 1000000)
+            spin.setValue(value)
+            tasks.setCellWidget(row, 1, spin)
+            btn = QPushButton("✕")
+            btn.setObjectName("rowbtn")
+            btn.clicked.connect(lambda _c=False, b=btn: remove_task(b))
+            tasks.setCellWidget(row, 2, btn)
+
+        task_row = QHBoxLayout()
+        add_task_btn = QPushButton("+ Add Task")
+        add_task_btn.clicked.connect(lambda: add_task())
+        task_row.addWidget(add_task_btn)
+        task_row.addStretch(1)
+        layout.addLayout(task_row)
+
+        rewards_label = QLabel("Rewards")
+        rewards_label.setObjectName("detailTitle")
+        layout.addWidget(rewards_label)
+        rewards = QTableWidget(0, 3)
+        rewards.setHorizontalHeaderLabels(["Item path", "Count", ""])
+        rewards.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        rewards.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        rewards.setColumnWidth(1, 90)
+        rewards.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        rewards.setColumnWidth(2, 40)
+        rewards.verticalHeader().setVisible(False)
+        layout.addWidget(rewards, 1)
+
+        def remove_reward(button: QPushButton) -> None:
+            for row in range(rewards.rowCount()):
+                if rewards.cellWidget(row, 2) is button:
+                    rewards.removeRow(row)
+                    return
+
+        def add_reward(path: str = "", count: int = 1) -> None:
+            row = rewards.rowCount()
+            rewards.insertRow(row)
+            rewards.setCellWidget(row, 0, QLineEdit(path))
+            spin = QSpinBox()
+            spin.setRange(1, 1000000)
+            spin.setValue(count)
+            rewards.setCellWidget(row, 1, spin)
+            btn = QPushButton("✕")
+            btn.setObjectName("rowbtn")
+            btn.clicked.connect(lambda _c=False, b=btn: remove_reward(b))
+            rewards.setCellWidget(row, 2, btn)
+
+        reward_row = QHBoxLayout()
+        add_reward_btn = QPushButton("+ Add Reward")
+        add_reward_btn.clicked.connect(lambda: add_reward())
+        reward_row.addWidget(add_reward_btn)
+        reward_row.addStretch(1)
+        layout.addLayout(reward_row)
+
+        note = QLabel("Missions are saved as a mission plan first. The in-game "
+                      "asset builder is the next step.")
+        note.setObjectName("detailHint")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        current = {"index": -1}
+
+        def commit() -> None:
+            index = current.get("index", -1)
+            if not (0 <= index < len(missions)):
+                return
+            mission = missions[index]
+            mission["title"] = title_edit.text().strip()
+            mission["icon"] = icon_edit.text().strip()
+            mission["description"] = description_edit.text().strip()
+            mission["category"] = category_edit.text().strip() or "Crafting"
+            mission["priority"] = int(priority_spin.value())
+            mission["dependencies"] = [
+                part.strip() for part in dependencies_edit.text().split(",")
+                if part.strip()]
+            mission["tasks"] = []
+            for row in range(tasks.rowCount()):
+                text = tasks.cellWidget(row, 0)
+                value = tasks.cellWidget(row, 1)
+                if text is not None and value is not None:
+                    mission["tasks"].append({
+                        "description": text.text().strip(),
+                        "value": float(value.value()),
+                    })
+            mission["rewards"] = []
+            for row in range(rewards.rowCount()):
+                text = rewards.cellWidget(row, 0)
+                count = rewards.cellWidget(row, 1)
+                if text is not None and count is not None and text.text().strip():
+                    mission["rewards"].append({
+                        "item_path": text.text().strip(),
+                        "count": int(count.value()),
+                    })
+
+        def show_index(index: int) -> None:
+            current["index"] = index
+            if not (0 <= index < len(missions)):
+                return
+            mission = missions[index]
+            title_edit.setText(mission.get("title") or "")
+            icon_edit.setText(mission.get("icon") or "")
+            description_edit.setText(mission.get("description") or "")
+            category_edit.setText(mission.get("category") or "Crafting")
+            priority_spin.setValue(int(mission.get("priority") or 1000))
+            dependencies_edit.setText(", ".join(mission.get("dependencies") or []))
+            tasks.setRowCount(0)
+            for task in mission.get("tasks") or []:
+                add_task(task.get("description") or "", float(task.get("value") or 1))
+            rewards.setRowCount(0)
+            for reward in mission.get("rewards") or []:
+                add_reward(reward.get("item_path") or "", int(reward.get("count") or 1))
+
+        def refresh_picker(select: int = 0) -> None:
+            mission_picker.blockSignals(True)
+            mission_picker.clear()
+            for index, mission in enumerate(missions):
+                mission_picker.addItem(
+                    f"{index + 1}. {mission.get('title') or 'Untitled Mission'}")
+            mission_picker.blockSignals(False)
+            if missions:
+                index = min(max(select, 0), len(missions) - 1)
+                mission_picker.setCurrentIndex(index)
+                show_index(index)
+            else:
+                current["index"] = -1
+                title_edit.clear()
+                icon_edit.clear()
+                description_edit.clear()
+                category_edit.clear()
+                priority_spin.setValue(1000)
+                dependencies_edit.clear()
+                tasks.setRowCount(0)
+                rewards.setRowCount(0)
+
+        def on_pick(index: int) -> None:
+            commit()
+            show_index(index)
+
+        def on_new() -> None:
+            commit()
+            missions.append({
+                "id": f"AOY_Mission_{len(missions) + 1}",
+                "title": f"New Mission {len(missions) + 1}",
+                "icon": "",
+                "description": "",
+                "category": "Crafting",
+                "priority": 1000,
+                "dependencies": [],
+                "tasks": [],
+                "rewards": [],
+            })
+            refresh_picker(len(missions) - 1)
+
+        def on_delete() -> None:
+            index = current.get("index", -1)
+            if not (0 <= index < len(missions)):
+                return
+            if QMessageBox.question(
+                    dialog, "Delete Mission",
+                    f"Delete {missions[index].get('title') or 'this mission'}?"
+            ) != QMessageBox.Yes:
+                return
+            del missions[index]
+            refresh_picker(max(0, index - 1))
+
+        mission_picker.currentIndexChanged.connect(on_pick)
+        add_mission.clicked.connect(on_new)
+        delete_mission.clicked.connect(on_delete)
+
+        def on_save() -> None:
+            commit()
+            plan["missions"] = missions
+            try:
+                core.write_mission_plan(self.active_mod, plan)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(dialog, "Could Not Save Missions", str(exc))
+                return
+            QMessageBox.information(dialog, "Missions",
+                                    f"Saved {len(missions)} mission(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        refresh_picker(0)
+        dialog.exec()
 
     def edit_generators(self) -> None:
         if self.active_mod is None:
