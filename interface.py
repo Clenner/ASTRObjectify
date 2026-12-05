@@ -199,6 +199,9 @@ red. Hover a dot to see its label.</p>
       Trade Platform gives for each item.</li>
   <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer
       recipes, ingredients and order.</li>
+  <li><b>Registry &rarr; Recipes &rarr; Crafting Stations</b> &mdash; edit the
+      Smelting Furnace, Chemistry Lab, Soil Centrifuge and Atmospheric
+      Condenser.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Generators</b> &mdash; edit
       generator power and fuel.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Solar, Wind, RTG &amp;
@@ -492,6 +495,13 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_ArrowRight)
         add_action(recipes_menu, "Printers", self.edit_printer_recipes,
                    QStyle.SP_ComputerIcon)
+        stations_menu = recipes_menu.addMenu("Crafting Stations")
+        for station_name in ("Smelting Furnace", "Chemistry Lab",
+                             "Soil Centrifuge", "Atmospheric Condenser"):
+            add_action(
+                stations_menu, station_name,
+                lambda _checked=False, s=station_name: self.edit_station_recipes(s),
+                QStyle.SP_ArrowRight)
         power_menu = self.registry_menu.addMenu("Power Generation")
         add_action(power_menu, "Generators", self.edit_generators,
                    QStyle.SP_ArrowRight)
@@ -1101,6 +1111,12 @@ class AOYWindow(QMainWindow):
             if rel
         }
         power_bases = [base for base in parts if base in power_owned]
+        stations_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("stations", [])
+            if rel
+        }
+        stations_bases = [base for base in parts if base in stations_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1108,7 +1124,8 @@ class AOYWindow(QMainWindow):
                        and base not in generator_bases
                        and base not in mission_bases
                        and base not in research_bases
-                       and base not in power_bases]
+                       and base not in power_bases
+                       and base not in stations_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1142,6 +1159,9 @@ class AOYWindow(QMainWindow):
         if power_bases or editors.get("power"):
             modules.append(("Power", "Solar, wind, RTG & batteries",
                             self.edit_power_devices, "power"))
+        if stations_bases or editors.get("stations"):
+            modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
+                            self.edit_station_recipes, "stations"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -4368,6 +4388,367 @@ class AOYWindow(QMainWindow):
 
         buttons.accepted.connect(on_save)
         buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def edit_station_recipes(self, station: str | None = None) -> None:
+        if self.active_mod is None:
+            return
+        stations = ["Smelting Furnace", "Chemistry Lab",
+                    "Soil Centrifuge", "Atmospheric Condenser"]
+        state = {
+            "station": station if station in stations else stations[0],
+            "recipe_edits": {},
+            "soil_rows": [],
+            "gas_paths": [],
+            "commit": None,
+            "output": None,
+        }
+        choice_cache: dict = {"items": None}
+
+        def item_choices() -> list:
+            if choice_cache["items"] is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    entries = core.list_item_types()
+                except (ValueError, OSError):
+                    entries = []
+                finally:
+                    QApplication.restoreOverrideCursor()
+                choice_cache["items"] = [
+                    (entry.get("display_name") or entry["name"], entry["path"])
+                    for entry in entries]
+            return choice_cache["items"]
+
+        def make_item_combo(path: str) -> QComboBox:
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.setInsertPolicy(QComboBox.NoInsert)
+            combo.setMinimumWidth(260)
+            for display, value in item_choices():
+                combo.addItem(display, value)
+            if path:
+                index = combo.findData(path)
+                if index < 0:
+                    leaf = path.rstrip("/").rsplit("/", 1)[-1]
+                    for i in range(combo.count()):
+                        data = str(combo.itemData(i) or "")
+                        if data.rstrip("/").rsplit("/", 1)[-1] == leaf:
+                            index = i
+                            break
+                if index < 0:
+                    combo.addItem(core.pretty_item_name(path.rsplit("/", 1)[-1]), path)
+                    index = combo.count() - 1
+                combo.setCurrentIndex(index)
+            completer = combo.completer()
+            if completer is not None:
+                completer.setFilterMode(Qt.MatchContains)
+                completer.setCaseSensitivity(Qt.CaseInsensitive)
+            return combo
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Crafting Stations")
+        dialog.setMinimumSize(820, 620)
+        layout = QVBoxLayout(dialog)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Station:"))
+        picker = QComboBox()
+        picker.addItems(stations)
+        picker.setCurrentText(state["station"])
+        top.addWidget(picker)
+        top.addStretch(1)
+        layout.addLayout(top)
+        host = QWidget()
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(host, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def clear_host() -> None:
+            while host_layout.count():
+                item = host_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+                    continue
+                sub = item.layout()
+                if sub is not None:
+                    while sub.count():
+                        inner = sub.takeAt(0)
+                        inner_widget = inner.widget()
+                        if inner_widget is not None:
+                            inner_widget.deleteLater()
+                    sub.deleteLater()
+
+        def build_recipe_editor() -> None:
+            try:
+                outputs = core.list_station_outputs(
+                    state["station"], self.active_mod)
+            except (ValueError, OSError) as exc:
+                host_layout.addWidget(QLabel(str(exc)))
+                return
+            if not outputs:
+                host_layout.addWidget(QLabel("No outputs were found for this station."))
+                return
+            output_picker = QComboBox()
+            for item in outputs:
+                output_picker.addItem(
+                    item.get("display_name") or item["item_name"],
+                    item["asset_rel"])
+            output_by_rel = {item["asset_rel"]: item for item in outputs}
+            host_layout.addWidget(QLabel("Output item:"))
+            host_layout.addWidget(output_picker)
+            table = QTableWidget(0, 3)
+            table.setHorizontalHeaderLabels(["Ingredient", "Count", ""])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, 100)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+            table.setColumnWidth(2, 40)
+            table.verticalHeader().setVisible(False)
+            host_layout.addWidget(table, 1)
+            add_row = QHBoxLayout()
+            add_btn = QPushButton("+ Add Ingredient")
+            add_row.addWidget(add_btn)
+            add_row.addStretch(1)
+            host_layout.addLayout(add_row)
+
+            def remove_row(button: QPushButton) -> None:
+                for row in range(table.rowCount()):
+                    if table.cellWidget(row, 2) is button:
+                        table.removeRow(row)
+                        return
+
+            def add_ingredient(name: str, path: str, count: float) -> None:
+                row = table.rowCount()
+                table.insertRow(row)
+                table.setCellWidget(row, 0, make_item_combo(path))
+                spin = QDoubleSpinBox()
+                spin.setRange(0, 9999)
+                spin.setDecimals(2)
+                spin.setValue(float(count))
+                table.setCellWidget(row, 1, spin)
+                btn = QPushButton("✕")
+                btn.setObjectName("rowbtn")
+                btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
+                table.setCellWidget(row, 2, btn)
+
+            def commit_recipe() -> None:
+                item = state.get("output")
+                if not item:
+                    return
+                desired = []
+                for row in range(table.rowCount()):
+                    combo = table.cellWidget(row, 0)
+                    spin = table.cellWidget(row, 1)
+                    if not isinstance(combo, QComboBox) or spin is None:
+                        continue
+                    path = str(combo.currentData() or "")
+                    if not path:
+                        index = combo.findText(combo.currentText())
+                        if index >= 0:
+                            path = str(combo.itemData(index) or "")
+                    if path:
+                        desired.append({"item_path": path,
+                                        "count": float(spin.value())})
+                state["recipe_edits"][item["asset_rel"]] = {
+                    "export": item["export"], "desired": desired}
+
+            def load_output() -> None:
+                commit_recipe()
+                item = output_by_rel.get(str(output_picker.currentData() or ""))
+                state["output"] = item
+                table.setRowCount(0)
+                if not item:
+                    return
+                try:
+                    ingredients = core.read_station_recipe(
+                        self.active_mod, item["asset_rel"], item["export"])
+                except (ValueError, OSError) as exc:
+                    host_layout.addWidget(QLabel(str(exc)))
+                    return
+                for ingredient in ingredients:
+                    add_ingredient(ingredient.get("item_name") or "",
+                                   ingredient.get("item_path") or "",
+                                   float(ingredient.get("count") or 1))
+
+            add_btn.clicked.connect(lambda: add_ingredient("", "", 1.0))
+            output_picker.currentIndexChanged.connect(lambda _i: load_output())
+            state["commit"] = commit_recipe
+            state["output"] = None
+            load_output()
+
+        def build_soil_editor() -> None:
+            try:
+                rows = core.list_soil_conversions(self.active_mod)
+            except (ValueError, OSError) as exc:
+                host_layout.addWidget(QLabel(str(exc)))
+                return
+            host_layout.addWidget(QLabel(
+                "Outputs the Soil Centrifuge can produce, with their ratios."))
+            table = QTableWidget(0, 3)
+            table.setHorizontalHeaderLabels(["Output", "Ratio", ""])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, 100)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+            table.setColumnWidth(2, 40)
+            table.verticalHeader().setVisible(False)
+            host_layout.addWidget(table, 1)
+            row_btn = QHBoxLayout()
+            add_btn = QPushButton("+ Add Output")
+            row_btn.addWidget(add_btn)
+            row_btn.addStretch(1)
+            host_layout.addLayout(row_btn)
+
+            def remove_row(button: QPushButton) -> None:
+                for row in range(table.rowCount()):
+                    if table.cellWidget(row, 2) is button:
+                        table.removeRow(row)
+                        return
+
+            def add_soil_row(name: str, path: str, ratio: int) -> None:
+                row = table.rowCount()
+                table.insertRow(row)
+                table.setCellWidget(row, 0, make_item_combo(path))
+                spin = QSpinBox()
+                spin.setRange(1, 1000)
+                spin.setValue(int(ratio))
+                table.setCellWidget(row, 1, spin)
+                btn = QPushButton("✕")
+                btn.setObjectName("rowbtn")
+                btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
+                table.setCellWidget(row, 2, btn)
+
+            def commit_soil() -> None:
+                built = []
+                for row in range(table.rowCount()):
+                    combo = table.cellWidget(row, 0)
+                    spin = table.cellWidget(row, 1)
+                    if not isinstance(combo, QComboBox) or spin is None:
+                        continue
+                    path = str(combo.currentData() or "")
+                    if not path:
+                        index = combo.findText(combo.currentText())
+                        if index >= 0:
+                            path = str(combo.itemData(index) or "")
+                    if path:
+                        built.append({"item_path": path,
+                                      "ratio": int(spin.value())})
+                state["soil_rows"] = built
+
+            for entry in rows:
+                add_soil_row(entry.get("display_name") or entry.get("item_name") or "",
+                             entry.get("item_path") or "",
+                             int(entry.get("ratio") or 1))
+            add_btn.clicked.connect(lambda: add_soil_row("", "", 1))
+            state["commit"] = commit_soil
+
+        def build_gas_editor() -> None:
+            try:
+                items = core.list_condenser_gases(self.active_mod)
+            except (ValueError, OSError) as exc:
+                host_layout.addWidget(QLabel(str(exc)))
+                return
+            gases = [item for item in items if item.get("is_gas")]
+            host_layout.addWidget(QLabel(
+                "Gases the Atmospheric Condenser is allowed to produce."))
+            table = QTableWidget(0, 2)
+            table.setHorizontalHeaderLabels(["Gas", "Allowed"])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, 90)
+            table.verticalHeader().setVisible(False)
+            host_layout.addWidget(table, 1)
+            for item in gases:
+                row = table.rowCount()
+                table.insertRow(row)
+                cell = QTableWidgetItem(item.get("display_name")
+                                        or item.get("item_name") or "")
+                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                cell.setData(Qt.UserRole, item.get("item_path") or "")
+                cell.setCheckState(Qt.Checked)
+                table.setItem(row, 0, cell)
+
+            def commit_gas() -> None:
+                paths = []
+                for row in range(table.rowCount()):
+                    cell = table.item(row, 0)
+                    if cell is not None and cell.checkState() == Qt.Checked:
+                        paths.append(str(cell.data(Qt.UserRole) or ""))
+                state["gas_paths"] = paths
+
+            state["commit"] = commit_gas
+
+        def rebuild(*_args) -> None:
+            previous_commit = state.get("commit")
+            if callable(previous_commit):
+                try:
+                    previous_commit()
+                except Exception:
+                    pass
+            state["station"] = picker.currentText()
+            clear_host()
+            if state["station"] in ("Smelting Furnace", "Chemistry Lab"):
+                build_recipe_editor()
+            elif state["station"] == "Soil Centrifuge":
+                build_soil_editor()
+            else:
+                build_gas_editor()
+
+        def on_save() -> None:
+            commit = state.get("commit")
+            if callable(commit):
+                commit()
+            owned: set = set()
+            errors: list = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                if state["station"] in ("Smelting Furnace", "Chemistry Lab"):
+                    for rel, payload in state["recipe_edits"].items():
+                        try:
+                            core.set_station_recipe(
+                                self.active_mod, rel, payload["export"],
+                                payload["desired"])
+                            owned.add(rel)
+                        except (ValueError, OSError) as exc:
+                            errors.append(f"{Path(rel).name}: {exc}")
+                elif state["station"] == "Soil Centrifuge":
+                    try:
+                        core.set_soil_conversions(
+                            self.active_mod, state.get("soil_rows") or [])
+                        owned.add(core.SOIL_CONVERSION_TABLE)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"Soil Centrifuge: {exc}")
+                else:
+                    try:
+                        core.set_condenser_gases(
+                            self.active_mod, state.get("gas_paths") or [])
+                        owned.add(core.GAS_CANISTER_ITEMS)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"Atmospheric Condenser: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(dialog, "Could Not Save Station Recipes",
+                                     "\n".join(errors[:12]))
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "stations", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(dialog, "Crafting Stations",
+                                    "Station recipes saved.")
+            dialog.accept()
+
+        picker.currentIndexChanged.connect(rebuild)
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        rebuild()
         dialog.exec()
 
     def edit_tappable_plants(self) -> None:

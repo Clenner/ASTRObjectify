@@ -634,7 +634,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -644,7 +644,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -679,7 +679,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -2690,6 +2690,136 @@ def set_research_item(asset_path: str | Path, points: float | None = None,
     if not fields:
         raise ValueError("Nothing to change.")
     return _set_named_numbers(asset_path, fields)
+
+
+STATION_OUTPUT_LISTS = {
+    "Smelting Furnace": "Astro/Content/Components_Large/SmelterOutputItemList.uasset",
+    "Chemistry Lab": "Astro/Content/Components_Large/CombinerOutputItemList.uasset",
+}
+SOIL_CONVERSION_TABLE = "Astro/Content/Globals/SoilConversionTable.uasset"
+GAS_CANISTER_ITEMS = "Astro/Content/Items/Canisters/GasCanister_ItemTypes.uasset"
+
+
+def _staged_or_game(workspace_path, rel: str,
+                    root: str | Path | None = None) -> Path:
+    """Prefer a mod's staged copy of an asset, otherwise use the game's."""
+    if workspace_path is not None:
+        try:
+            staged = mod_game_asset(workspace_path, rel, root)
+        except (ValueError, OSError, FileNotFoundError):
+            staged = None
+        if staged is not None and staged.is_file():
+            return staged
+    return (get_extracted_game_path(root) / rel).resolve()
+
+
+def _resolve_item_names(items: list[dict],
+                        root: str | Path | None = None) -> list[dict]:
+    entries = [{"path": str(item.get("item_path") or "")} for item in items]
+    try:
+        names = item_display_names(entries, root)
+    except (OSError, ValueError):
+        names = {}
+    for item, entry in zip(items, entries):
+        item["display_name"] = (names.get(entry["path"])
+                                or pretty_item_name(item.get("item_name") or ""))
+    return items
+
+
+def list_station_outputs(station: str, workspace_path=None,
+                         root: str | Path | None = None) -> list[dict]:
+    """Return a crafting station's output items, with their recipe exports."""
+    rel = STATION_OUTPUT_LISTS.get(station)
+    if not rel:
+        raise ValueError(f"Unknown station: {station}")
+    source = _staged_or_game(workspace_path, rel, root)
+    data = _aoytrade_json("station-outputs", source)
+    items = [item for item in data.get("items", []) if isinstance(item, dict)]
+    for item in items:
+        item_path = str(item.get("item_path") or "")
+        item["asset_rel"] = ("Astro/Content/" + item_path[len("/Game/"):] + ".uasset"
+                             if item_path.startswith("/Game/") else "")
+        item["export"] = "Default__" + str(item.get("item_name") or "") + "_C"
+    return _resolve_item_names(items, root)
+
+
+def read_station_recipe(workspace_path, asset_rel: str, export: str,
+                        root: str | Path | None = None) -> list[dict]:
+    """Read one station output item's ConstructionRecipe ingredients."""
+    source = _staged_or_game(workspace_path, asset_rel, root)
+    return read_asset_recipe(source, export)
+
+
+def set_station_recipe(workspace_path, asset_rel: str, export: str,
+                       desired: list[dict],
+                       root: str | Path | None = None) -> dict:
+    """Stage an output item and replace its ConstructionRecipe ingredients."""
+    stage_game_asset(workspace_path, asset_rel, root)
+    staged = mod_game_asset(workspace_path, asset_rel, root)
+    return set_recipe_ingredients(staged, export, desired)
+
+
+def list_soil_conversions(workspace_path=None,
+                          root: str | Path | None = None) -> list[dict]:
+    """Return the Soil Centrifuge output table."""
+    source = _staged_or_game(workspace_path, SOIL_CONVERSION_TABLE, root)
+    data = _aoytrade_json("soil-table", source)
+    rows = [row for row in data.get("rows", []) if isinstance(row, dict)]
+    return _resolve_item_names(rows, root)
+
+
+def set_soil_conversions(workspace_path, rows: list[dict],
+                         root: str | Path | None = None) -> dict:
+    """Stage and replace the Soil Centrifuge output table."""
+    stage_game_asset(workspace_path, SOIL_CONVERSION_TABLE, root)
+    staged = mod_game_asset(workspace_path, SOIL_CONVERSION_TABLE, root)
+    payload = [{"path": str(row.get("item_path") or ""),
+                "ratio": int(row.get("ratio") or 1)}
+               for row in rows if row.get("item_path")]
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("soil-set", staged, payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
+def list_condenser_gases(workspace_path=None,
+                         root: str | Path | None = None) -> list[dict]:
+    """Return the Atmospheric Condenser's allowed gas canister items."""
+    source = _staged_or_game(workspace_path, GAS_CANISTER_ITEMS, root)
+    data = _aoytrade_json("station-outputs", source)
+    items = [item for item in data.get("items", []) if isinstance(item, dict)]
+    for item in items:
+        name = str(item.get("item_name") or "")
+        # The canister list also carries horns and LTE item drives; everything
+        # else is a gas (including event gases such as Squasholine).
+        item["is_gas"] = not ("Horn" in name or "ItemDrive" in name)
+    return _resolve_item_names(items, root)
+
+
+def set_condenser_gases(workspace_path, gas_paths,
+                        root: str | Path | None = None) -> dict:
+    """Replace the condenser's gas entries, keeping non-gas entries intact."""
+    current = list_condenser_gases(workspace_path, root)
+    non_gas = [str(item.get("item_path") or "") for item in current
+               if not item.get("is_gas") and item.get("item_path")]
+    paths = non_gas + [str(path) for path in gas_paths if path]
+    stage_game_asset(workspace_path, GAS_CANISTER_ITEMS, root)
+    staged = mod_game_asset(workspace_path, GAS_CANISTER_ITEMS, root)
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(paths, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("object-array-set", staged, "ItemTypes",
+                              payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
 
 
 def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:

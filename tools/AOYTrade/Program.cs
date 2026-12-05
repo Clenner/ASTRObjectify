@@ -444,6 +444,343 @@ if (command == "plants")
     return 0;
 }
 
+if (command == "station-outputs")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade station-outputs <item-list.uasset>");
+        return 2;
+    }
+    UAsset listAsset;
+    try { listAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var items = new List<object>();
+    foreach (var exp in listAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is not ArrayPropertyData arr || prop.Name.ToString() != "ItemTypes") continue;
+            foreach (var el in arr.Value.OfType<ObjectPropertyData>())
+            {
+                items.Add(new
+                {
+                    item_ref = el.Value.Index,
+                    item_name = ImportName(listAsset, el.Value.Index),
+                    item_path = ImportPackagePath(listAsset, el.Value.Index),
+                });
+            }
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, items }));
+    return 0;
+}
+
+if (command == "object-array-set")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade object-array-set <file.uasset> <ArrayProp> <paths.json>");
+        return 2;
+    }
+    string arrayProp = args[2];
+    var desired = new List<string>();
+    try
+    {
+        using var adoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[3]));
+        if (adoc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            Console.Error.WriteLine("Paths JSON must be an array of object paths.");
+            return 2;
+        }
+        foreach (var el in adoc.RootElement.EnumerateArray())
+        {
+            string s = el.GetString() ?? "";
+            if (s.Length > 0) desired.Add(s);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad paths JSON: {ex.Message}");
+        return 2;
+    }
+    UAsset arrayAsset;
+    try { arrayAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    ArrayPropertyData? target = null;
+    foreach (var exp in arrayAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ArrayPropertyData arr && arr.Name.ToString() == arrayProp)
+            {
+                target = arr;
+                break;
+            }
+        }
+        if (target != null) break;
+    }
+    if (target == null)
+    {
+        Console.Error.WriteLine($"No {arrayProp} array found.");
+        return 4;
+    }
+    ObjectPropertyData? template = target.Value.OfType<ObjectPropertyData>().FirstOrDefault();
+    var rows = new List<PropertyData>();
+    foreach (var objectPath in desired)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2) continue;
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        string className = objName.EndsWith("_C", StringComparison.Ordinal)
+            ? objName : objName + "_C";
+        FPackageIndex packageRef = new FPackageIndex(0);
+        bool havePackage = false;
+        for (int i = 0; i < arrayAsset.Imports.Count; i++)
+        {
+            var imp = arrayAsset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkgPath)
+            {
+                packageRef = new FPackageIndex(-i - 1);
+                havePackage = true;
+                break;
+            }
+        }
+        if (!havePackage)
+            packageRef = arrayAsset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkgPath, false, arrayAsset));
+        FPackageIndex classRef = new FPackageIndex(0);
+        bool haveClass = false;
+        for (int i = 0; i < arrayAsset.Imports.Count; i++)
+        {
+            var imp = arrayAsset.Imports[i];
+            if (imp.ObjectName.ToString() == className
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+            {
+                classRef = new FPackageIndex(-i - 1);
+                haveClass = true;
+                break;
+            }
+        }
+        if (!haveClass)
+            classRef = arrayAsset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, className, false, arrayAsset));
+        var item = template != null
+            ? (ObjectPropertyData)template.Clone()
+            : new ObjectPropertyData(target.Name);
+        item.Value = classRef;
+        rows.Add(item);
+    }
+    target.Value = rows.ToArray();
+    try { arrayAsset.Write(path); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, prop = arrayProp, count = rows.Count,
+    }));
+    return 0;
+}
+
+if (command == "soil-table")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade soil-table <SoilConversionTable.uasset>");
+        return 2;
+    }
+    UAsset soilAsset;
+    try { soilAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var rows = new List<object>();
+    foreach (var exp in soilAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is not ArrayPropertyData arr || arr.Name.ToString() != "SoilConversions")
+                continue;
+            foreach (var el in arr.Value.OfType<StructPropertyData>())
+            {
+                int itemRef = 0;
+                int ratio = 0;
+                foreach (var field in el.Value)
+                {
+                    if (field.Name.ToString() == "OutputItemType"
+                        && field is ObjectPropertyData op)
+                        itemRef = op.Value.Index;
+                    else if (field.Name.ToString() == "OutputRatio"
+                             && field is IntPropertyData ip)
+                        ratio = ip.Value;
+                }
+                rows.Add(new
+                {
+                    item_ref = itemRef,
+                    item_name = ImportName(soilAsset, itemRef),
+                    item_path = ImportPackagePath(soilAsset, itemRef),
+                    ratio,
+                });
+            }
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, rows }));
+    return 0;
+}
+
+if (command == "soil-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade soil-set <SoilConversionTable.uasset> <rows.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try { doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2])); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read rows: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Rows must be a JSON array of { path, ratio }.");
+        return 2;
+    }
+    UAsset soilAsset;
+    try { soilAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    ArrayPropertyData? soilArr = null;
+    foreach (var exp in soilAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ArrayPropertyData arr && arr.Name.ToString() == "SoilConversions")
+            {
+                soilArr = arr;
+                break;
+            }
+        }
+        if (soilArr != null) break;
+    }
+    if (soilArr == null)
+    {
+        Console.Error.WriteLine("No SoilConversions array found.");
+        return 4;
+    }
+    StructPropertyData? template = soilArr.Value.OfType<StructPropertyData>().FirstOrDefault();
+    var built = new List<PropertyData>();
+    foreach (var rowEl in doc.RootElement.EnumerateArray())
+    {
+        string objectPath = rowEl.TryGetProperty("path", out var pv)
+            ? (pv.GetString() ?? "") : "";
+        int ratio = rowEl.TryGetProperty("ratio", out var rv)
+            ? rv.GetInt32() : 1;
+        if (objectPath.Length == 0) continue;
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2) continue;
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        string className = objName.EndsWith("_C", StringComparison.Ordinal)
+            ? objName : objName + "_C";
+        FPackageIndex packageRef = new FPackageIndex(0);
+        bool havePackage = false;
+        for (int i = 0; i < soilAsset.Imports.Count; i++)
+        {
+            var imp = soilAsset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkgPath)
+            {
+                packageRef = new FPackageIndex(-i - 1);
+                havePackage = true;
+                break;
+            }
+        }
+        if (!havePackage)
+            packageRef = soilAsset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkgPath, false, soilAsset));
+        FPackageIndex classRef = new FPackageIndex(0);
+        bool haveClass = false;
+        for (int i = 0; i < soilAsset.Imports.Count; i++)
+        {
+            var imp = soilAsset.Imports[i];
+            if (imp.ObjectName.ToString() == className
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+            {
+                classRef = new FPackageIndex(-i - 1);
+                haveClass = true;
+                break;
+            }
+        }
+        if (!haveClass)
+            classRef = soilAsset.AddImport(new Import("/Script/Engine",
+                "BlueprintGeneratedClass", packageRef, className, false, soilAsset));
+        StructPropertyData rowStruct;
+        if (template != null)
+        {
+            rowStruct = (StructPropertyData)template.Clone();
+            rowStruct.Name = template.Name;
+            rowStruct.StructType = template.StructType;
+            foreach (var field in rowStruct.Value)
+            {
+                if (field.Name.ToString() == "OutputItemType"
+                    && field is ObjectPropertyData op)
+                    op.Value = classRef;
+                else if (field.Name.ToString() == "OutputRatio"
+                         && field is IntPropertyData ip)
+                    ip.Value = ratio;
+            }
+        }
+        else
+        {
+            rowStruct = new StructPropertyData(
+                new FName(soilAsset, "SoilConversions"),
+                new FName(soilAsset, "SoilConversion"));
+            rowStruct.Value.Add(new ObjectPropertyData(
+                new FName(soilAsset, "OutputItemType")) { Value = classRef });
+            rowStruct.Value.Add(new IntPropertyData(
+                new FName(soilAsset, "OutputRatio")) { Value = ratio });
+        }
+        built.Add(rowStruct);
+    }
+    soilArr.Value = built.ToArray();
+    try { soilAsset.Write(path); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, count = built.Count,
+    }));
+    return 0;
+}
+
 if (command == "power-scan")
 {
     if (args.Length < 2)
