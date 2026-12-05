@@ -2316,6 +2316,10 @@ if (command == "mission-build")
             descProp.Value = new FString(desc, System.Text.Encoding.UTF8);
         if (FindProp(mission, "MissionLogPriority") is IntPropertyData priProp)
             priProp.Value = priority;
+        bool autoActivate = !entry.TryGetProperty("auto_activate", out var aaEl)
+            || aaEl.ValueKind != System.Text.Json.JsonValueKind.False;
+        if (FindProp(mission, "bAutoActivate") is BoolPropertyData aaProp)
+            aaProp.Value = autoActivate;
         if (icon.Length > 0 && FindProp(mission, "NotificationIcon") is ObjectPropertyData iconProp)
         {
             try { iconProp.Value = EnsureImportLocal(icon); }

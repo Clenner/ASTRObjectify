@@ -2393,6 +2393,36 @@ def build_mission_asset(template_path: str | Path, missions: list[dict],
         missions_file.unlink(missing_ok=True)
 
 
+def set_mission_trailheads(workspace_path: str | Path, refs, root=None) -> list[str]:
+    """Store the mod's mission trailheads for the external mod integrator."""
+    path = _mod_metadata_path(workspace_path, root)
+    data = _load_package_metadata(path)
+    if not data:
+        metafile = read_mod_metafile(workspace_path, root)
+        data = {
+            "schema_version": 2,
+            "name": metafile.get("mod_name"),
+            "mod_id": metafile.get("mod_name"),
+            "version": metafile.get("version"),
+            "sync": "serverclient",
+        }
+    integrator = data.get("integrator")
+    if not isinstance(integrator, dict):
+        integrator = {}
+    cleaned = sorted({str(ref) for ref in refs
+                      if isinstance(ref, str) and ref.startswith("/Game/")})
+    if cleaned:
+        integrator["mission_trailheads"] = cleaned
+    else:
+        integrator.pop("mission_trailheads", None)
+    if integrator:
+        data["integrator"] = integrator
+    else:
+        data.pop("integrator", None)
+    _write_json(path, data)
+    return cleaned
+
+
 def register_mission_asset(db_path: str | Path, mission_object_path: str,
                            output_path: str | Path) -> dict:
     """Register a mission asset in PSActivityDatabase's BaseMissionChain."""

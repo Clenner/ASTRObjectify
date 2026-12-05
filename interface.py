@@ -3324,15 +3324,11 @@ class AOYWindow(QMainWindow):
                 mission_out = core.mod_game_asset(self.active_mod, mission_rel)
                 mission_out.parent.mkdir(parents=True, exist_ok=True)
                 core.build_mission_asset(template, missions, mission_out)
-                db_rel = "Astro/Content/Platforms/PS/PSActivityDatabase.uasset"
-                core.stage_game_asset(self.active_mod, db_rel)
-                db_out = core.mod_game_asset(self.active_mod, db_rel)
-                core.register_mission_asset(
-                    db_out,
-                    "/Game/Missions/AOYCustomMissions/AOYCustomMissions",
-                    db_out)
+                core.set_mission_trailheads(
+                    self.active_mod,
+                    ["/Game/Missions/AOYCustomMissions/AOYCustomMissions"])
                 core.mark_workspace_editor(
-                    self.active_mod, "missions", [mission_rel, db_rel])
+                    self.active_mod, "missions", [mission_rel])
                 self._refresh_workspace()
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(
