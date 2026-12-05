@@ -2244,13 +2244,15 @@ if (command == "mission-build")
         }
     }
 
-    FPackageIndex EnsureImportLocal(string objectPath)
+    FPackageIndex EnsureImportLocal(string objectPath, bool itemClass = false)
     {
         var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (bits.Length < 2) throw new ArgumentException("Object path needs a package and name.");
         string objName = bits[^1];
         string pkgPath = bits[^2] == objName
             ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        if (itemClass && !objName.EndsWith("_C", StringComparison.Ordinal))
+            objName += "_C";
         FPackageIndex EnsurePackage(string pkg)
         {
             for (int i = 0; i < asset.Imports.Count; i++)
@@ -2413,7 +2415,7 @@ if (command == "mission-build")
                                 targetItems.Add(new ObjectPropertyData(
                                     new FName(asset, "TargetType"))
                                 {
-                                    Value = EnsureImportLocal(taskItem)
+                                    Value = EnsureImportLocal(taskItem, true)
                                 });
                             }
                             catch (Exception ex)
@@ -2443,7 +2445,7 @@ if (command == "mission-build")
                     int count = reward.TryGetProperty("count", out var ce)
                         ? ce.GetInt32() : 1;
                     var key = (ObjectPropertyData)rewardKeyTemplate.Clone();
-                    key.Value = EnsureImportLocal(itemPath);
+                    key.Value = EnsureImportLocal(itemPath, true);
                     var val = (IntPropertyData)rewardValueTemplate.Clone();
                     val.Value = count;
                     rewardMap.Value.Add(key, val);
