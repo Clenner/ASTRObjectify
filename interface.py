@@ -199,9 +199,9 @@ red. Hover a dot to see its label.</p>
       Trade Platform gives for each item.</li>
   <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer
       recipes, ingredients and order.</li>
-  <li><b>Registry &rarr; Recipes &rarr; Crafting Stations</b> &mdash; edit the
-      Smelting Furnace, Chemistry Lab, Soil Centrifuge and Atmospheric
-      Condenser.</li>
+  <li><b>Registry &rarr; Recipes &rarr; Smelting Furnace</b> (also Chemistry
+      Lab, Soil Centrifuge and Atmospheric Condenser) &mdash; edit what each
+      crafting station produces.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Generators</b> &mdash; edit
       generator power and fuel.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Solar, Wind, RTG &amp;
@@ -495,11 +495,10 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_ArrowRight)
         add_action(recipes_menu, "Printers", self.edit_printer_recipes,
                    QStyle.SP_ComputerIcon)
-        stations_menu = recipes_menu.addMenu("Crafting Stations")
         for station_name in ("Smelting Furnace", "Chemistry Lab",
                              "Soil Centrifuge", "Atmospheric Condenser"):
             add_action(
-                stations_menu, station_name,
+                recipes_menu, station_name,
                 lambda _checked=False, s=station_name: self.edit_station_recipes(s),
                 QStyle.SP_ArrowRight)
         power_menu = self.registry_menu.addMenu("Power Generation")
