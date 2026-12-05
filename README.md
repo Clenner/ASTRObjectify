@@ -17,7 +17,13 @@ A cross-platform mod manager for **Astroneer**.
 - **Trade Platform** &mdash; change what each item trades for.
 - **Printers** &mdash; edit recipes, ingredients and catalog order.
 - **Generators** &mdash; change power output and accepted fuels.
+- **Power** &mdash; tune solar, wind and RTG output, plus battery capacity and
+  charge/discharge rates.
 - **Tapper** &mdash; change plant growth, production and drops.
+- **Research** &mdash; edit the byte cost and research time of catalog items.
+- **Crafting stations** &mdash; edit recipes for the Smelting Furnace and
+  Chemistry Lab, Soil Centrifuge output ratios, and the gases the Atmospheric
+  Condenser can collect.
 - **Missions** &mdash; build custom missions with item or planet objectives,
   rewards and dependency chains, including custom PNG mission symbols.
 - **Compatibility blobs** &mdash; each editor tile shows whether its edits
