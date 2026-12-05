@@ -2284,6 +2284,38 @@ if (command == "mission-build")
         return EnsureClass(EnsurePackage(pkgPath), objName);
     }
 
+    FPackageIndex EnsureTextureImport(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Object path must include a package and object name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < asset.Imports.Count; i++)
+            {
+                var imp = asset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, asset));
+        }
+        FPackageIndex packageRef = EnsurePackage(pkgPath);
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ObjectName.ToString() == objName
+                && imp.ClassName?.ToString() == "Texture2D"
+                && imp.OuterIndex.Index == packageRef.Index)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/Engine",
+            "Texture2D", packageRef, objName, false, asset));
+    }
+
     PropertyData? FindProp(StructPropertyData mission, string name)
         => mission.Value.FirstOrDefault(p => p.Name.ToString() == name);
 
@@ -2348,7 +2380,7 @@ if (command == "mission-build")
             aaProp.Value = autoActivate;
         if (icon.Length > 0 && FindProp(mission, "NotificationIcon") is ObjectPropertyData iconProp)
         {
-            try { iconProp.Value = EnsureImportLocal(icon); }
+            try { iconProp.Value = EnsureTextureImport(icon); }
             catch (Exception ex) { Console.Error.WriteLine($"Icon import failed: {ex.Message}"); }
         }
         if (FindProp(mission, "PrerequisitMissions") is ArrayPropertyData prereq)

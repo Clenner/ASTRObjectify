@@ -2815,6 +2815,7 @@ def cook_project(project_file: str | Path,
                  target_platform: str = "WindowsNoEditor",
                  cook_all: bool = True,
                  iterative: bool = False,
+                 extra: Sequence[str] | None = None,
                  timeout: int | None = None) -> subprocess.CompletedProcess[str]:
     project = _resolve_project(project_file)
     editor = _resolve_editor(ue_cmd)
@@ -2827,7 +2828,141 @@ def cook_project(project_file: str | Path,
         command.append("-CookAll")
     if iterative:
         command.append("-iterate")
+    if extra:
+        command.extend(str(arg) for arg in extra)
     return _run(command, timeout)
+
+
+TEXTURE_ICON_PACKAGE = "/Game/AOYIcons"
+
+
+def aoy_asset_project(root: str | Path | None = None) -> Path:
+    """Path to the Unreal 4.27 host project AOY uses to cook custom assets."""
+    base = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
+    project = base / "local" / "AOYAssetProject" / "AOYAssetProject.uproject"
+    if not project.is_file():
+        raise FileNotFoundError(f"AOY asset project was not found: {project}")
+    return project.resolve()
+
+
+def _safe_asset_name(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "")).strip("_")
+    if not cleaned:
+        raise ValueError("Icon name cannot be empty.")
+    if cleaned[0].isdigit():
+        cleaned = "Icon_" + cleaned
+    return cleaned
+
+
+def import_png_as_texture(png_path: str | Path, name: str,
+                          project_file: str | Path | None = None,
+                          ue_cmd: str | Path | None = None,
+                          timeout: int = 900) -> dict:
+    """Import a PNG into the host project as a Texture2D with UE4 Python."""
+    import tempfile
+    project = _resolve_project(project_file or aoy_asset_project())
+    editor = _resolve_editor(ue_cmd)
+    source = Path(png_path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"PNG not found: {source}")
+    asset_name = _safe_asset_name(name)
+    package = f"{TEXTURE_ICON_PACKAGE}/{asset_name}"
+    python = (
+        "import os\n"
+        "import unreal\n"
+        "task = unreal.AssetImportTask()\n"
+        f"task.filename = {source.as_posix()!r}\n"
+        f"task.destination_path = {TEXTURE_ICON_PACKAGE!r}\n"
+        f"task.destination_name = {asset_name!r}\n"
+        "task.automated = True\n"
+        "task.save = True\n"
+        "task.replace_existing = True\n"
+        "unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
+        "os._exit(0)\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                     encoding="utf-8") as handle:
+        handle.write(python)
+        script = Path(handle.name)
+    try:
+        command = [
+            str(editor), str(project),
+            f"-ExecCmds=py {script.as_posix()}",
+            "-EnablePlugins=PythonScriptPlugin",
+            "-DisablePlugins=AssetGenerator,AssetDumper",
+            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+        ]
+        result = _run(command, timeout)
+    finally:
+        script.unlink(missing_ok=True)
+    if result.returncode != 0:
+        detail = (result.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {result.returncode}"
+        raise OSError(f"Unreal texture import failed: {message}")
+    asset = project.parent / "Content" / "AOYIcons" / f"{asset_name}.uasset"
+    if not asset.is_file():
+        raise OSError(f"Unreal did not create the texture asset: {asset}")
+    return {
+        "project": project,
+        "asset": asset,
+        "name": asset_name,
+        "package": package,
+        "object_path": f"{package}/{asset_name}",
+    }
+
+
+def cook_texture_project(project_file: str | Path | None = None,
+                         ue_cmd: str | Path | None = None,
+                         timeout: int = 900) -> subprocess.CompletedProcess[str]:
+    """Cook the host project so its Texture2D assets become game-ready."""
+    project = _resolve_project(project_file or aoy_asset_project())
+    result = cook_project(
+        project, ue_cmd=ue_cmd, target_platform="WindowsNoEditor",
+        cook_all=True,
+        extra=["-DisablePlugins=AssetGenerator,AssetDumper"],
+        timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {result.returncode}"
+        raise OSError(f"Unreal cook failed: {message}")
+    return result
+
+
+def cooked_texture_files(name: str, project_file: str | Path | None = None,
+                         platform: str = "WindowsNoEditor") -> list[Path]:
+    """List the cooked .uasset/.uexp/.ubulk files for one icon."""
+    project = _resolve_project(project_file or aoy_asset_project())
+    asset_name = _safe_asset_name(name)
+    base = (project.parent / "Saved" / "Cooked" / platform / project.stem
+            / "Content" / "AOYIcons")
+    return sorted(path for path in base.glob(f"{asset_name}.*") if path.is_file())
+
+
+def build_texture_icon(workspace_path: str | Path, png_path: str | Path, name: str,
+                       project_file: str | Path | None = None,
+                       ue_cmd: str | Path | None = None,
+                       timeout: int = 900) -> dict:
+    """Import a PNG, cook it and stage the cooked Texture2D into a mod package."""
+    workspace = _resolve_workspace(workspace_path)
+    imported = import_png_as_texture(png_path, name, project_file=project_file,
+                                     ue_cmd=ue_cmd, timeout=timeout)
+    cook_texture_project(project_file=project_file, ue_cmd=ue_cmd, timeout=timeout)
+    cooked = cooked_texture_files(imported["name"], project_file=project_file)
+    if not cooked:
+        raise OSError("Unreal cooked no texture files for the icon.")
+    dest_dir = mod_game_asset(
+        workspace, f"Astro/Content/AOYIcons/{imported['name']}.uasset").parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    staged = []
+    for source in cooked:
+        target = dest_dir / source.name
+        shutil.copy2(source, target)
+        staged.append(str(target))
+    return {
+        "object_path": imported["object_path"],
+        "name": imported["name"],
+        "files": staged,
+    }
 
 
 def game_mods_dir() -> Path | None:

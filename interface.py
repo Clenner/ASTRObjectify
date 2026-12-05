@@ -3518,16 +3518,50 @@ class AOYWindow(QMainWindow):
         def upload_icon() -> None:
             upload_dialog = QDialog(dialog)
             upload_dialog.setWindowTitle("Upload PNG")
-            upload_dialog.setMinimumWidth(400)
+            upload_dialog.setMinimumWidth(440)
             upload_layout = QVBoxLayout(upload_dialog)
             message = QLabel(
-                "Uploading a new PNG icon is not available yet.\n\n"
-                "A PNG has to be cooked into a game texture with Unreal Engine "
-                "4.27 before Astroneer can use it. Use the converter below if you "
-                "need to change the format, then use Choose... to pick an existing "
-                "game icon.")
+                "Upload a PNG as a custom mission symbol.\n\n"
+                "AOY imports the PNG with Unreal Engine 4.27, cooks it into a "
+                "Texture2D, and stages the cooked files inside this mod. Keep the "
+                "image small (for example 128x128). The first import can take "
+                "around a minute.")
             message.setWordWrap(True)
             upload_layout.addWidget(message)
+
+            def run_upload() -> None:
+                png, _selected = QFileDialog.getOpenFileName(
+                    upload_dialog, "Choose PNG", "", "PNG images (*.png)")
+                if not png:
+                    return
+                name, accepted = QInputDialog.getText(
+                    upload_dialog, "Icon Name",
+                    "Icon name (letters, numbers, underscores):",
+                    text=Path(png).stem)
+                if not accepted or not name.strip():
+                    return
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    result = core.build_texture_icon(
+                        self.active_mod, png, name.strip())
+                except (ValueError, OSError) as exc:
+                    QApplication.restoreOverrideCursor()
+                    QMessageBox.critical(upload_dialog, "Could Not Build Icon",
+                                         str(exc))
+                    return
+                else:
+                    QApplication.restoreOverrideCursor()
+                icon_edit.setText(result["object_path"])
+                QMessageBox.information(
+                    upload_dialog, "Icon Ready",
+                    f"Staged {len(result['files'])} cooked texture file(s).\n\n"
+                    f"Symbol: {result['object_path']}\n\n"
+                    "Save the mission to use this icon.")
+                upload_dialog.accept()
+
+            choose_png = QPushButton("Choose PNG...")
+            choose_png.clicked.connect(run_upload)
+            upload_layout.addWidget(choose_png)
             converter = QPushButton("Converter\nhttps://convert.to.it")
             converter.setToolTip("Open https://convert.to.it in your browser")
             converter.clicked.connect(
