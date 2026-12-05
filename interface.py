@@ -112,8 +112,9 @@ class CompatTile(QPushButton):
 
 ABOUT_BODY = """
 <h2>ASTRObjectify</h2>
-<p>A user-friendly editor for <b>Astroneer</b> mods. Open a mod, change items,
-recipes and trade values, then export a ready-to-play package.</p>
+<p>A user-friendly editor for <b>Astroneer</b> mods. Open a mod, change trade
+values, recipes, generators, plants and missions, then export a ready-to-play
+package.</p>
 
 <h3>Main menu</h3>
 <ul>
@@ -153,9 +154,11 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
 <ol>
   <li><b>Open a mod.</b> Use <b>Edit Existing Mod</b> on the home screen, or
       make a new one.</li>
-  <li><b>Pick what to change.</b> Click the <b>Trade Platform</b> or
-      <b>Printers</b> tile. Before your first save, use
-      <b>Registry &rarr; Recipes</b> in the menu instead.</li>
+  <li><b>Pick what to change.</b> Use the <b>Registry</b> menu, or click a
+      workspace tile: <b>Recipes</b> (Trade Platform, Printers),
+      <b>Power Generation</b> (Generators), <b>Resource Generation</b>
+      (Tapper) and <b>Missions</b>. The menu works even before you have saved
+      anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
       drag the dots/buttons to move things around.</li>
   <li><b>Save.</b> Click <b>Save</b> at the bottom of the editor. Nothing is
@@ -168,15 +171,38 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
 the workspace is empty, the mod is still clean &mdash; there is nothing to
 undo.</p>
 
-<h3>What the tiles mean</h3>
+<h3>The workspace tiles</h3>
+<p>An editor's tile appears after it has saved something. Click a tile to keep
+editing; right-click it for its options.</p>
 <ul>
-  <li><b>Trade Platform</b> &mdash; saved trade values are in this mod. Click
-      the tile to keep editing them.</li>
-  <li><b>Printers</b> &mdash; saved printer recipes or order changes are in
-      this mod. Click the tile to keep editing them.</li>
+  <li><b>Trade Platform</b> &mdash; saved trade values.</li>
+  <li><b>Printers</b> &mdash; saved printer recipes or order changes.</li>
+  <li><b>Generators</b> &mdash; saved power output and fuel lists.</li>
+  <li><b>Tapper</b> &mdash; saved plant growth, production and drops.</li>
+  <li><b>Missions</b> &mdash; the custom mission asset and its objectives.</li>
   <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game files
-      the mod ships. These are for looking around; normal edits appear on the
-      Trade/Printers tiles instead.</li>
+      the mod ships. These are for looking around.</li>
+</ul>
+
+<h3>Compatibility blobs</h3>
+<p>Each tile has a small dot in its top-right corner, and the workspace has one
+overall dot above the tiles. They show which side of a multiplayer game needs
+the mod: <b>blue = host/server only</b>, <b>green = clients only</b>,
+<b>red = both</b>. A mixture of server and client edits makes the overall dot
+red. Hover a dot to see its label.</p>
+
+<h3>The Registry menu</h3>
+<ul>
+  <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what the
+      Trade Platform gives for each item.</li>
+  <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer
+      recipes, ingredients and order.</li>
+  <li><b>Registry &rarr; Power Generation &rarr; Generators</b> &mdash; edit
+      generator power and fuel.</li>
+  <li><b>Registry &rarr; Resource Generation &rarr; Tapper</b> &mdash; edit how
+      plants grow and what they drop.</li>
+  <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
+      rewards and chains.</li>
 </ul>
 
 <h3>Trade Platform, step by step</h3>
@@ -226,6 +252,9 @@ their own catalog group.</p>
       one.</li>
   <li>Click <b>Save</b> when you are done.</li>
 </ol>
+<p><b>Note:</b> a generator that is already placed in a save keeps the power it
+was built with. Craft a new one to see a changed power output; fuel changes
+apply to existing generators.</p>
 
 <h3>Tapper, step by step</h3>
 <ol>
@@ -239,6 +268,45 @@ their own catalog group.</p>
 <p>Drops are split by life stage: <b>FullyGrown</b> items drop when the plant is
 ready, and <b>Wilting</b> items drop from a used plant. Use <b>Revert
 Changes</b> to put the plant files back to the game's values.</p>
+
+<h3>Missions, step by step</h3>
+<ol>
+  <li>Open <b>Registry &rarr; Missions</b>. Use <b>+ New Mission</b> or pick an
+      existing mission from the list.</li>
+  <li>Fill in <b>Title</b>, <b>Description</b> and <b>Category</b>.
+      <b>Priority</b> controls the order in the mission log (lower shows
+      earlier).</li>
+  <li>Add a <b>Task</b>, then choose its <b>Type</b> and <b>Target</b>:
+      <ul>
+        <li><b>Pick up item</b>, <b>Harvest resource</b>, <b>Print item</b> or
+            <b>Use item</b> &mdash; pick the item from the searchable list.</li>
+        <li><b>Visit planet</b> &mdash; pick Sylva, Desolo, Calidor, Vesania,
+            Novus, Glacio or Atrox.</li>
+        <li><b>Custom</b> &mdash; a free-form objective that tracks a number.</li>
+      </ul>
+      Set the task's <b>Value</b> to the amount required.</li>
+  <li>Add <b>Rewards</b> with <b>+ Add Reward</b>.</li>
+  <li>To make a mission wait for another, use <b>Choose...</b> next to
+      <b>Dependencies</b> and tick the missions that must be complete first.
+      The new mission only appears after its dependencies are done. This is how
+      you build chains like the game's chip-finding missions.</li>
+  <li>Click <b>Save</b>. AOY stores the plan and builds the mission asset.</li>
+</ol>
+
+<h3>Mission symbols (icons)</h3>
+<p>In the <b>Symbol</b> row:</p>
+<ul>
+  <li><b>Choose...</b> picks an existing game icon.</li>
+  <li><b>Upload PNG...</b> imports your own image. AOY cooks it into a game
+      texture with Unreal Engine 4.27, so it takes about a minute the first
+      time and needs UE 4.27 installed. A small square image such as 128x128
+      works best.</li>
+  <li>The <b>Converter</b> button in that window opens convert.to.it if you
+      need to change a file's format first.</li>
+</ul>
+<p><b>Note:</b> after changing missions, re-export and re-integrate the mod
+with AstroModLoader so the new trailhead is baked in. If a mission still does
+not show, it may need a fresh world.</p>
 
 <h3>Changed your mind?</h3>
 <ul>
