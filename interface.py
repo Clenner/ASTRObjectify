@@ -23,6 +23,8 @@ try:
         QInputDialog,
         QLabel,
         QLineEdit,
+        QListWidget,
+        QListWidgetItem,
         QMainWindow,
         QMenu,
         QMessageBox,
@@ -3072,48 +3074,128 @@ class AOYWindow(QMainWindow):
         priority_spin = QSpinBox()
         priority_spin.setRange(0, 1000000)
         dependencies_edit = QLineEdit()
-        dependencies_edit.setPlaceholderText("Comma-separated mission IDs")
+        dependencies_edit.setPlaceholderText("Mission IDs, or use Choose...")
+        dependencies_choose = QPushButton("Choose...")
+        dependencies_row = QHBoxLayout()
+        dependencies_row.addWidget(dependencies_edit, 1)
+        dependencies_row.addWidget(dependencies_choose)
         form.addRow("Title:", title_edit)
         form.addRow("Symbol:", icon_row)
         form.addRow("Description:", description_edit)
         form.addRow("Category:", category_edit)
         form.addRow("Priority:", priority_spin)
-        form.addRow("Dependencies:", dependencies_edit)
+        form.addRow("Dependencies:", dependencies_row)
         layout.addLayout(form)
 
         tasks_label = QLabel("Tasks")
         tasks_label.setObjectName("detailTitle")
         layout.addWidget(tasks_label)
-        tasks = QTableWidget(0, 3)
-        tasks.setHorizontalHeaderLabels(["Task", "Value", ""])
+        tasks = QTableWidget(0, 5)
+        tasks.setHorizontalHeaderLabels(["Task", "Type", "Target", "Value", ""])
         tasks.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        tasks.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-        tasks.setColumnWidth(1, 100)
-        tasks.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        tasks.setColumnWidth(2, 40)
+        tasks.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        tasks.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        tasks.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
+        tasks.setColumnWidth(3, 90)
+        tasks.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
+        tasks.setColumnWidth(4, 40)
         tasks.verticalHeader().setVisible(False)
         layout.addWidget(tasks, 1)
 
+        objective_types = [
+            ("Pick up item", "EAstroMissionObjectiveType::ItemPickedUp"),
+            ("Harvest resource", "EAstroMissionObjectiveType::HarvestResource"),
+            ("Print item", "EAstroMissionObjectiveType::PrintItem"),
+            ("Use item", "EAstroMissionObjectiveType::ItemUsed"),
+            ("Visit planet", "EAstroMissionObjectiveType::PlanetFall"),
+            ("Custom", "EAstroMissionObjectiveType::Custom"),
+        ]
+        planets = core.list_mission_planets()
+        item_target_cache = {"loaded": False, "items": []}
+
+        def item_targets() -> list:
+            if not item_target_cache["loaded"]:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    entries = core.list_item_types()
+                except (ValueError, OSError):
+                    entries = []
+                finally:
+                    QApplication.restoreOverrideCursor()
+                item_target_cache["items"] = [
+                    (entry.get("display_name") or entry["name"], entry["path"])
+                    for entry in entries]
+                item_target_cache["loaded"] = True
+            return item_target_cache["items"]
+
+        def make_target_widget(objective: str, item_path: str = "",
+                               planet: str = ""):
+            if objective == "EAstroMissionObjectiveType::PlanetFall":
+                combo = QComboBox()
+                for info in planets:
+                    combo.addItem(info["name"], info["id"])
+                if planet:
+                    index = combo.findData(planet)
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+                return combo
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.setInsertPolicy(QComboBox.NoInsert)
+            combo.setMinimumWidth(220)
+            for display, path in item_targets():
+                combo.addItem(display, path)
+            if item_path:
+                index = combo.findData(item_path)
+                if index < 0:
+                    combo.addItem(
+                        core.pretty_item_name(item_path.rsplit("/", 1)[-1]),
+                        item_path)
+                    index = combo.findData(item_path)
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+            completer = combo.completer()
+            if completer is not None:
+                completer.setFilterMode(Qt.MatchContains)
+                completer.setCaseSensitivity(Qt.CaseInsensitive)
+            return combo
+
         def remove_task(button: QPushButton) -> None:
             for row in range(tasks.rowCount()):
-                if tasks.cellWidget(row, 2) is button:
+                if tasks.cellWidget(row, 4) is button:
                     tasks.removeRow(row)
                     return
 
-        def add_task(description: str = "", value: float = 1.0) -> None:
+        def add_task(description: str = "", value: float = 1.0,
+                     objective_type: str = "", item_path: str = "",
+                     planet: str = "") -> None:
             row = tasks.rowCount()
             tasks.insertRow(row)
-            text = QLineEdit(description)
-            tasks.setCellWidget(row, 0, text)
+            tasks.setCellWidget(row, 0, QLineEdit(description))
+            type_combo = QComboBox()
+            for label, objective in objective_types:
+                type_combo.addItem(label, objective)
+            if objective_type:
+                index = type_combo.findData(objective_type)
+                if index >= 0:
+                    type_combo.setCurrentIndex(index)
+            tasks.setCellWidget(row, 1, type_combo)
+            tasks.setCellWidget(row, 2, make_target_widget(
+                type_combo.currentData() or "", item_path, planet))
             spin = QDoubleSpinBox()
             spin.setDecimals(2)
             spin.setRange(0, 1000000)
             spin.setValue(value)
-            tasks.setCellWidget(row, 1, spin)
+            tasks.setCellWidget(row, 3, spin)
             btn = QPushButton("✕")
             btn.setObjectName("rowbtn")
             btn.clicked.connect(lambda _c=False, b=btn: remove_task(b))
-            tasks.setCellWidget(row, 2, btn)
+            tasks.setCellWidget(row, 4, btn)
+
+            def on_type(_index, r=row, combo=type_combo) -> None:
+                tasks.setCellWidget(
+                    r, 2, make_target_widget(combo.currentData() or ""))
+            type_combo.currentIndexChanged.connect(on_type)
 
         task_row = QHBoxLayout()
         add_task_btn = QPushButton("+ Add Task")
@@ -3161,8 +3243,9 @@ class AOYWindow(QMainWindow):
         reward_row.addStretch(1)
         layout.addLayout(reward_row)
 
-        note = QLabel("Missions are saved as a mission plan first. The in-game "
-                      "asset builder is the next step.")
+        note = QLabel("Tasks define what the mission asks for, such as picking "
+                      "up an item or visiting a planet. A mission appears once "
+                      "its dependency missions are complete.")
         note.setObjectName("detailHint")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -3187,12 +3270,33 @@ class AOYWindow(QMainWindow):
             mission["tasks"] = []
             for row in range(tasks.rowCount()):
                 text = tasks.cellWidget(row, 0)
-                value = tasks.cellWidget(row, 1)
-                if text is not None and value is not None:
-                    mission["tasks"].append({
-                        "description": text.text().strip(),
-                        "value": float(value.value()),
-                    })
+                type_combo = tasks.cellWidget(row, 1)
+                target = tasks.cellWidget(row, 2)
+                value = tasks.cellWidget(row, 3)
+                if text is None or value is None:
+                    continue
+                objective = (type_combo.currentData() if type_combo is not None
+                             else "")
+                task = {
+                    "description": text.text().strip(),
+                    "value": float(value.value()),
+                }
+                if objective:
+                    task["objective_type"] = objective
+                if isinstance(target, QComboBox):
+                    if objective == "EAstroMissionObjectiveType::PlanetFall":
+                        planet_id = str(target.currentData() or "")
+                        if planet_id:
+                            task["planet"] = planet_id
+                    else:
+                        item_path = str(target.currentData() or "")
+                        if not item_path:
+                            match = target.findText(target.currentText())
+                            if match >= 0:
+                                item_path = str(target.itemData(match) or "")
+                        if item_path:
+                            task["item_path"] = item_path
+                mission["tasks"].append(task)
             mission["rewards"] = []
             for row in range(rewards.rowCount()):
                 text = rewards.cellWidget(row, 0)
@@ -3216,7 +3320,11 @@ class AOYWindow(QMainWindow):
             dependencies_edit.setText(", ".join(mission.get("dependencies") or []))
             tasks.setRowCount(0)
             for task in mission.get("tasks") or []:
-                add_task(task.get("description") or "", float(task.get("value") or 1))
+                add_task(task.get("description") or "",
+                         float(task.get("value") or 1),
+                         task.get("objective_type") or "",
+                         task.get("item_path") or "",
+                         task.get("planet") or "")
             rewards.setRowCount(0)
             for reward in mission.get("rewards") or []:
                 add_reward(reward.get("item_path") or "", int(reward.get("count") or 1))
@@ -3300,6 +3408,37 @@ class AOYWindow(QMainWindow):
             if picker_dialog.exec() == QDialog.Accepted:
                 icon_edit.setText(str(icon_picker.currentData() or ""))
 
+        def choose_dependencies() -> None:
+            index = current.get("index", -1)
+            chosen = {part.strip() for part in dependencies_edit.text().split(",")
+                      if part.strip()}
+            picker_dialog = QDialog(dialog)
+            picker_dialog.setWindowTitle("Choose Dependencies")
+            picker_dialog.setMinimumWidth(440)
+            picker_layout = QVBoxLayout(picker_dialog)
+            listing = QListWidget()
+            listing.setSelectionMode(QListWidget.MultiSelection)
+            for i, mission in enumerate(missions):
+                if i == index:
+                    continue
+                mission_id = str(mission.get("id") or "")
+                item = QListWidgetItem(
+                    f"{mission.get('title') or 'Untitled Mission'}  [{mission_id}]")
+                item.setData(Qt.UserRole, mission_id)
+                listing.addItem(item)
+                if mission_id in chosen:
+                    item.setSelected(True)
+            picker_layout.addWidget(listing)
+            picker_buttons = QDialogButtonBox(
+                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            picker_layout.addWidget(picker_buttons)
+            picker_buttons.accepted.connect(picker_dialog.accept)
+            picker_buttons.rejected.connect(picker_dialog.reject)
+            if picker_dialog.exec() == QDialog.Accepted:
+                selected = [item.data(Qt.UserRole)
+                            for item in listing.selectedItems()]
+                dependencies_edit.setText(", ".join(selected))
+
         def upload_icon() -> None:
             QMessageBox.information(
                 dialog, "Upload PNG",
@@ -3313,6 +3452,7 @@ class AOYWindow(QMainWindow):
         delete_mission.clicked.connect(on_delete)
         icon_browse.clicked.connect(choose_icon)
         icon_upload.clicked.connect(upload_icon)
+        dependencies_choose.clicked.connect(choose_dependencies)
 
         def on_save() -> None:
             commit()

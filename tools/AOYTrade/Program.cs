@@ -2407,6 +2407,11 @@ if (command == "mission-build")
                         ? (ot.GetString() ?? "") : "EAstroMissionObjectiveType::ItemPickedUp";
                     if (objType.Length > 0 && FindProp(obj, "ObjectiveType") is EnumPropertyData oe)
                         oe.Value = new FName(asset, objType);
+                    string taskPlanet = task.TryGetProperty("planet", out var tp)
+                        ? (tp.GetString() ?? "") : "";
+                    if (FindProp(obj, "Planet") is EnumPropertyData planetProp)
+                        planetProp.Value = new FName(asset, taskPlanet.Length > 0
+                            ? taskPlanet : "EPlanetIdentifier::None");
                     string taskItem = task.TryGetProperty("item_path", out var ti)
                         ? (ti.GetString() ?? "") : "";
                     if (FindProp(obj, "TargetType") is ArrayPropertyData targets)

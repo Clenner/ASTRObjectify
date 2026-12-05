@@ -2386,6 +2386,46 @@ def list_mission_icons(root: str | Path | None = None) -> list[dict]:
     return icons
 
 
+MISSION_PLANETS = [
+    ("EPlanetIdentifier::Terran", "Sylva"),
+    ("EPlanetIdentifier::TerranMoon", "Desolo"),
+    ("EPlanetIdentifier::Arid", "Calidor"),
+    ("EPlanetIdentifier::Exotic", "Vesania"),
+    ("EPlanetIdentifier::ExoticMoon", "Novus"),
+    ("EPlanetIdentifier::Tundra", "Glacio"),
+    ("EPlanetIdentifier::Radiated", "Atrox"),
+]
+
+
+def list_mission_planets() -> list[dict]:
+    """Return the planets a mission objective can target."""
+    return [{"id": planet_id, "name": name}
+            for planet_id, name in MISSION_PLANETS]
+
+
+def list_item_types(root: str | Path | None = None) -> list[dict]:
+    """List every item type asset with its in-game display name."""
+    extracted = get_extracted_game_path(root)
+    base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
+    if not base.is_dir():
+        return []
+    entries = []
+    for path in sorted(base.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+        package = _package_for_asset(path, extracted)
+        if package:
+            entries.append({
+                "name": path.stem,
+                "package": package,
+                "path": package + "/" + path.stem,
+            })
+    names = item_display_names(entries, root)
+    for entry in entries:
+        entry["display_name"] = (names.get(entry["package"])
+                                 or pretty_item_name(entry["name"]))
+    entries.sort(key=lambda entry: entry["display_name"].casefold())
+    return entries
+
+
 def build_mission_asset(template_path: str | Path, missions: list[dict],
                         output_path: str | Path) -> dict:
     """Build a mission asset from a template and a mission plan list."""
