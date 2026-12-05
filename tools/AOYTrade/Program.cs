@@ -2268,6 +2268,27 @@ if (command == "mission-build")
     PropertyData? FindProp(StructPropertyData mission, string name)
         => mission.Value.FirstOrDefault(p => p.Name.ToString() == name);
 
+    var nextMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+    foreach (var scan in doc.RootElement.EnumerateArray())
+    {
+        string scanId = scan.TryGetProperty("id", out var sid) ? (sid.GetString() ?? "") : "";
+        if (scan.TryGetProperty("dependencies", out var sdeps)
+            && sdeps.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var dep in sdeps.EnumerateArray())
+            {
+                string depId = dep.GetString() ?? "";
+                if (depId.Length == 0 || scanId.Length == 0) continue;
+                if (!nextMap.TryGetValue(depId, out var list))
+                {
+                    list = new List<string>();
+                    nextMap[depId] = list;
+                }
+                list.Add(scanId);
+            }
+        }
+    }
+
     var built = new List<PropertyData>();
     foreach (var entry in doc.RootElement.EnumerateArray())
     {
@@ -2318,6 +2339,21 @@ if (command == "mission-build")
             }
             prereq.Value = reqs.ToArray();
         }
+        if (FindProp(mission, "NextMissions") is ArrayPropertyData nextArr)
+        {
+            var nexts = new List<PropertyData>();
+            if (nextMap.TryGetValue(mid, out var nextIds))
+            {
+                foreach (var nextId in nextIds)
+                {
+                    nexts.Add(new NamePropertyData(new FName(asset, "NextMissions"))
+                    {
+                        Value = new FName(asset, nextId)
+                    });
+                }
+            }
+            nextArr.Value = nexts.ToArray();
+        }
         if (FindProp(mission, "Objectives") is ArrayPropertyData objs && objectiveTemplate != null)
         {
             var rows = new List<PropertyData>();
@@ -2337,6 +2373,18 @@ if (command == "mission-build")
                             ? (float)fvEl.GetDouble() : 1.0f;
                     if (FindProp(obj, "StartingValue") is FloatPropertyData sv)
                         sv.Value = 0;
+                    string objType = task.TryGetProperty("objective_type", out var ot)
+                        ? (ot.GetString() ?? "") : "EAstroMissionObjectiveType::ItemPickedUp";
+                    if (objType.Length > 0 && FindProp(obj, "ObjectiveType") is EnumPropertyData oe)
+                        oe.Value = new FName(asset, objType);
+                    string taskItem = task.TryGetProperty("item_path", out var ti)
+                        ? (ti.GetString() ?? "") : "";
+                    if (taskItem.Length > 0
+                        && FindProp(obj, "TargetTypeList") is ObjectPropertyData tl)
+                    {
+                        try { tl.Value = EnsureImportLocal(taskItem); }
+                        catch (Exception ex) { Console.Error.WriteLine($"Task item import failed: {ex.Message}"); }
+                    }
                     rows.Add(obj);
                 }
             }
