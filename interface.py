@@ -6,7 +6,7 @@ try:
     from pathlib import Path
 
     import core
-    from PySide6.QtCore import QMimeData, QSettings, Qt, QUrl
+    from PySide6.QtCore import QMimeData, QSettings, Qt, QThread, QUrl, Signal
     from PySide6.QtGui import QColor, QDesktopServices, QDrag, QPainter
     from PySide6.QtWidgets import (
         QApplication,
@@ -400,6 +400,28 @@ class ReorderButton(QPushButton):
             return
         self._on_move(source, self._index)
         event.acceptProposedAction()
+
+
+class _IconCookWorker(QThread):
+    """Runs the Unreal import/cook pipeline without freezing the editor."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, png_path: str, name: str, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+        self._png_path = png_path
+        self._name = name
+
+    def run(self) -> None:
+        try:
+            result = core.build_texture_icon(
+                self._workspace, self._png_path, self._name)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
 
 
 class AOYWindow(QMainWindow):
@@ -3394,6 +3416,8 @@ class AOYWindow(QMainWindow):
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
         layout.addWidget(buttons)
 
         current = {"index": -1}
@@ -3608,17 +3632,43 @@ class AOYWindow(QMainWindow):
                     text=Path(png).stem)
                 if not accepted or not name.strip():
                     return
-                QApplication.setOverrideCursor(Qt.WaitCursor)
-                try:
-                    result = core.build_texture_icon(
-                        self.active_mod, png, name.strip())
-                except (ValueError, OSError) as exc:
-                    QApplication.restoreOverrideCursor()
+                progress = QProgressDialog(
+                    "Importing and cooking the icon with Unreal Engine 4.27.\n"
+                    "The first one can take about a minute...",
+                    "", 0, 0, upload_dialog)
+                progress.setWindowTitle("Upload PNG")
+                progress.setWindowModality(Qt.WindowModal)
+                progress.setMinimumDuration(0)
+                progress.setCancelButton(None)
+                progress.setAutoClose(False)
+                progress.setAutoReset(False)
+                worker = _IconCookWorker(self.active_mod, png, name.strip(),
+                                         upload_dialog)
+                outcome: dict = {}
+                worker.finished_ok.connect(
+                    lambda result: (outcome.update(result=result),
+                                    progress.close()))
+                worker.failed.connect(
+                    lambda message: (outcome.update(error=message),
+                                     progress.close()))
+                worker.start()
+                progress.exec()
+                worker.wait(5000)
+                if outcome.get("error"):
                     QMessageBox.critical(upload_dialog, "Could Not Build Icon",
-                                         str(exc))
+                                         str(outcome["error"]))
                     return
-                else:
-                    QApplication.restoreOverrideCursor()
+                result = outcome.get("result")
+                if result is None:
+                    return
+                try:
+                    rels = [core.workspace_game_rel(self.active_mod, path)
+                            for path in result["files"]]
+                    core.mark_workspace_editor(
+                        self.active_mod, "missions",
+                        [rel for rel in rels if rel])
+                except (ValueError, OSError):
+                    pass
                 icon_edit.setText(result["object_path"])
                 QMessageBox.information(
                     upload_dialog, "Icon Ready",
@@ -3655,6 +3705,12 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(dialog, "Could Not Save Missions", str(exc))
                 return
+            try:
+                used_icons = [str(mission.get("icon") or "")
+                              for mission in missions if mission.get("icon")]
+                core.prune_staged_icons(self.active_mod, used_icons)
+            except (ValueError, OSError):
+                pass
             try:
                 template = (core.get_extracted_game_path() / "Astro" / "Content"
                             / "Missions" / "MissionTrailhead02-Gateways.uasset")
@@ -3907,6 +3963,8 @@ class AOYWindow(QMainWindow):
         preset_row.addStretch(1)
         layout.addLayout(preset_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
         layout.addWidget(buttons)
 
         reopen_generators = {"value": False}
@@ -4283,6 +4341,8 @@ class AOYWindow(QMainWindow):
         preset_row.addStretch(1)
         layout.addLayout(preset_row)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
         layout.addWidget(buttons)
 
         reopen_plants = {"value": False}

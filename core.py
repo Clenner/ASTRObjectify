@@ -951,6 +951,9 @@ ITEM_NAME_OVERRIDES = {
     "Fuel": "Hydrazine",
     "SmelterSmall": "Portable Smelting Furnace",
     "GravitySphere_Large_IT": "Gravity Globe",
+    "Shelter_T2_GW_FinalEncounter_IT": "Shelter",
+    "ItemType_Wrecked_T2_Printer": "Wrecked Medium Printer",
+    "ItemType_Wrecked_RoverT3": "Wrecked Large Rover",
 }
 
 
@@ -2790,6 +2793,14 @@ def check_setup(root: str | Path | None = None) -> list[Check]:
     ue_cmd = find_unreal_cmd()
     checks.append(Check("Unreal Engine 4.27", ue_cmd is not None,
                         str(ue_cmd) if ue_cmd else "UE4Editor-Cmd.exe not found"))
+    icon_ready = False
+    if ue_cmd is not None:
+        python_plugin = (ue_cmd.parent.parent.parent / "Plugins" / "Experimental"
+                         / "PythonScriptPlugin" / "PythonScriptPlugin.uplugin")
+        icon_ready = python_plugin.is_file()
+    checks.append(Check("Custom icon tooling", icon_ready,
+                        "UE 4.27 Python ready" if icon_ready
+                        else "UE 4.27 PythonScriptPlugin not found"))
     return checks
 
 
@@ -2963,6 +2974,37 @@ def build_texture_icon(workspace_path: str | Path, png_path: str | Path, name: s
         "name": imported["name"],
         "files": staged,
     }
+
+
+def prune_staged_icons(workspace_path: str | Path, used_object_paths,
+                       root: str | Path | None = None) -> list[str]:
+    """Remove staged AOYIcons files that no mission refers to."""
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        return []
+    icon_dir = workspace / package_name / "Astro" / "Content" / "AOYIcons"
+    if not icon_dir.is_dir():
+        return []
+    used = set()
+    for path in used_object_paths or []:
+        leaf = str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if leaf:
+            used.add(leaf)
+    removed = []
+    for file in sorted(icon_dir.glob("*")):
+        if not file.is_file() or file.suffix.lower() not in (".uasset", ".uexp", ".ubulk"):
+            continue
+        if file.stem in used:
+            continue
+        file.unlink()
+        removed.append(f"Astro/Content/AOYIcons/{file.name}")
+    try:
+        icon_dir.rmdir()
+    except OSError:
+        pass
+    return removed
 
 
 def game_mods_dir() -> Path | None:
