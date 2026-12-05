@@ -1325,12 +1325,14 @@ if (command == "add-rows")
             if (!havePackage)
                 packageRef = asset.AddImport(new Import("/Script/CoreUObject", "Package", new FPackageIndex(0), pkgPath, false, asset));
 
+            string className = objName.EndsWith("_C", StringComparison.Ordinal)
+                ? objName : objName + "_C";
             FPackageIndex objectRef = new FPackageIndex(0);
             bool haveObject = false;
             for (int i = 0; i < asset.Imports.Count; i++)
             {
                 var imp = asset.Imports[i];
-                if (imp.ObjectName.ToString() == objName
+                if (imp.ObjectName.ToString() == className
                     && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
                     && imp.OuterIndex.Index == packageRef.Index)
                 {
@@ -1340,7 +1342,7 @@ if (command == "add-rows")
                 }
             }
             if (!haveObject)
-                objectRef = asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, objName, false, asset));
+                objectRef = asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, className, false, asset));
 
             if (already.Contains(objName))
             {
@@ -1680,9 +1682,11 @@ if (command == "printer-set")
         if (bits.Length < 2)
             continue;
         string objName = bits[^1];
+        string className = objName.EndsWith("_C", StringComparison.Ordinal)
+            ? objName : objName + "_C";
         string pkgPath = bits[^2] == objName ? "/" + string.Join('/', bits[..^1]) : p;
         var pkgRef = EnsurePackage(pkgPath);
-        var clsRef = EnsureClass(pkgRef, objName);
+        var clsRef = EnsureClass(pkgRef, className);
         var clone = (ObjectPropertyData)elementTemplate.Clone();
         clone.Value = new FPackageIndex(clsRef.Index);
         newValue.Add(clone);

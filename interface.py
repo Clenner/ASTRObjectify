@@ -60,9 +60,11 @@ COMPAT_COLORS = {
 
 MODULE_SYNC = {
     "trade": "server",
-    "printers": "server",
-    "generators": "server",
-    "plants": "server",
+    # Recipe, power and drop data is read by clients for their own UI and
+    # simulation, so these need to exist on both sides.
+    "printers": "both",
+    "generators": "both",
+    "plants": "both",
     "missions": "both",
 }
 
@@ -2758,7 +2760,6 @@ class AOYWindow(QMainWindow):
                 QMessageBox.critical(dialog, "Could Not Read Item Imports", str(exc))
                 return
             current = [dict(g) for g in effective_ingredients(item)]
-            used_refs = {g["item_ref"] for g in current}
             import_paths = {entry["item_ref"]: str(entry.get("object_path") or "")
                             for entry in available}
             available_choices = [
@@ -2855,14 +2856,38 @@ class AOYWindow(QMainWindow):
                     lambda _checked=False, b=remove_btn: remove_row(b))
                 table.setCellWidget(row, 2, remove_btn)
 
+            def refresh_picker() -> None:
+                used_refs_now = set()
+                used_paths_now = set()
+                for row in range(table.rowCount()):
+                    cell = table.item(row, 0)
+                    if cell is None:
+                        continue
+                    data = cell.data(Qt.UserRole) or {}
+                    ref = data.get("ref")
+                    path = data.get("path") or ""
+                    if ref not in (None, 0):
+                        used_refs_now.add(ref)
+                    if path:
+                        used_paths_now.add(path)
+                remaining = [entry for entry in available_choices
+                             if entry.get("item_ref") not in used_refs_now]
+                remaining += [entry for entry in extra_choices
+                              if entry.get("object_path") not in used_paths_now]
+                picker.blockSignals(True)
+                picker.clear()
+                for entry in sorted(remaining,
+                                    key=lambda e: display_for_choice(e).casefold()):
+                    picker.addItem(display_for_choice(entry), entry)
+                picker.blockSignals(False)
+
             def remove_row(button: QPushButton) -> None:
                 for row in range(table.rowCount()):
                     if table.cellWidget(row, 2) is button:
                         table.removeRow(row)
+                        refresh_picker()
                         return
 
-            used_paths = {import_paths.get(g.get("item_ref"), "") for g in current}
-            used_paths.discard("")
             for ingredient in current:
                 ref = ingredient.get("item_ref", 0)
                 add_ingredient_row(display_for_ref(ref), ref,
@@ -2871,12 +2896,6 @@ class AOYWindow(QMainWindow):
 
             add_row = QHBoxLayout()
             picker = QComboBox()
-            choices = [entry for entry in available_choices
-                       if entry.get("item_ref") not in used_refs]
-            choices += [entry for entry in extra_choices
-                        if entry.get("object_path") not in used_paths]
-            for entry in sorted(choices, key=lambda e: display_for_choice(e).casefold()):
-                picker.addItem(display_for_choice(entry), entry)
             add_row.addWidget(picker, 1)
 
             def on_add_ingredient() -> None:
@@ -2887,7 +2906,9 @@ class AOYWindow(QMainWindow):
                                    choice.get("item_ref"),
                                    1.0,
                                    choice.get("object_path") or "")
-                picker.removeItem(picker.currentIndex())
+                refresh_picker()
+
+            refresh_picker()
 
             add_btn = QPushButton("＋ Add Ingredient")
             add_btn.clicked.connect(on_add_ingredient)
@@ -3374,7 +3395,7 @@ class AOYWindow(QMainWindow):
         rewards_label.setObjectName("detailTitle")
         layout.addWidget(rewards_label)
         rewards = QTableWidget(0, 3)
-        rewards.setHorizontalHeaderLabels(["Item path", "Count", ""])
+        rewards.setHorizontalHeaderLabels(["Reward", "Count", ""])
         rewards.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         rewards.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
         rewards.setColumnWidth(1, 90)
@@ -3392,7 +3413,10 @@ class AOYWindow(QMainWindow):
         def add_reward(path: str = "", count: int = 1) -> None:
             row = rewards.rowCount()
             rewards.insertRow(row)
-            rewards.setCellWidget(row, 0, QLineEdit(path))
+            rewards.setCellWidget(
+                row, 0,
+                make_target_widget("EAstroMissionObjectiveType::ItemPickedUp",
+                                   path))
             spin = QSpinBox()
             spin.setRange(1, 1000000)
             spin.setValue(count)
@@ -3467,11 +3491,18 @@ class AOYWindow(QMainWindow):
                 mission["tasks"].append(task)
             mission["rewards"] = []
             for row in range(rewards.rowCount()):
-                text = rewards.cellWidget(row, 0)
+                picker = rewards.cellWidget(row, 0)
                 count = rewards.cellWidget(row, 1)
-                if text is not None and count is not None and text.text().strip():
+                if not isinstance(picker, QComboBox) or count is None:
+                    continue
+                item_path = str(picker.currentData() or "")
+                if not item_path:
+                    match = picker.findText(picker.currentText())
+                    if match >= 0:
+                        item_path = str(picker.itemData(match) or "")
+                if item_path:
                     mission["rewards"].append({
-                        "item_path": text.text().strip(),
+                        "item_path": item_path,
                         "count": int(count.value()),
                     })
 

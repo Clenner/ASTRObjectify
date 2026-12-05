@@ -214,8 +214,8 @@ def _validate_mod_id(mod_id: str) -> str:
     if not isinstance(mod_id, str):
         raise ValueError("Mod name must be text.")
     mod_id = mod_id.strip()
-    if not re.fullmatch(r"[A-Za-z0-9.]+", mod_id) or not any(char.isalnum() for char in mod_id):
-        raise ValueError("Mod name/ID may contain only ASCII letters, numbers, and periods.")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", mod_id) or not any(char.isalnum() for char in mod_id):
+        raise ValueError("Mod name/ID may contain only ASCII letters, numbers, periods, underscores, and hyphens.")
     return mod_id
 
 
@@ -779,15 +779,23 @@ def build_integrator_entries(item_types: Sequence[str],
         entries[MASTER_ITEM_LIST] = {"ItemTypes": clean_it}
     small: list[str] = []
     medium: list[str] = []
+    large: list[str] = []
     for ref in sorted({ref for ref in blueprints if isinstance(ref, str) and ref.startswith("/Game/")}):
         leaf = ref.rsplit("/", 1)[-1]
         match = re.search(r"_T(\d+)(?:_|$)", leaf)
         tier = int(match.group(1)) if match else 1
-        (medium if tier >= 3 else small).append(ref)
+        if tier <= 1:
+            small.append(ref)
+        elif tier == 2:
+            medium.append(ref)
+        else:
+            large.append(ref)
     if small:
         entries[PRINTER_T1_SMALL] = {"PrinterComponent.Blueprints": small}
     if medium:
         entries[PRINTER_T2_MEDIUM] = {"PrinterComponent.Blueprints": medium}
+    if large:
+        entries[PRINTER_T3_LARGE] = {"PrinterComponent.Blueprints": large}
     return entries
 
 
@@ -2148,8 +2156,16 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
         category = group.get("category") or ""
         pools.setdefault(category, []).append(
             int(group.get("base_sequence", group.get("sequence")) or 0))
-    for pool in pools.values():
-        pool.sort()
+    for category, pool in pools.items():
+        unique = sorted(set(pool))
+        if len(unique) < len(pool):
+            # Tied category numbers let the game order rows arbitrarily, so give
+            # the extra rows fresh numbers after the highest original one.
+            next_value = (unique[-1] + 1) if unique else 0
+            while len(unique) < len(pool):
+                unique.append(next_value)
+                next_value += 1
+        pools[category] = unique
     for group in groups:
         category = group.get("category") or ""
         if not category:
@@ -3087,7 +3103,14 @@ def import_mod_from_pak(pak_path: str | Path, root: str | Path | None = None,
         raise ValueError(f"Select a .pak file: {archive}")
     match = re.fullmatch(r"([0-9]{1,3})-(.+)-([0-9]+\.[0-9]+\.[0-9]+)(?:_P)?", archive.stem)
     if match:
-        priority_value = _validate_priority(match.group(1))
+        # Import accepts any 3-digit prefix (0-999) so third-party paks are
+        # never rejected for using the integrator/reserved range.
+        try:
+            priority_value = int(match.group(1))
+        except ValueError:
+            priority_value = 0
+        if not 0 <= priority_value <= 999:
+            priority_value = 0
         mod_id = _validate_mod_id(match.group(2))
         version_value = _validate_mod_version(match.group(3))
     else:
