@@ -2403,11 +2403,25 @@ if (command == "mission-build")
                         oe.Value = new FName(asset, objType);
                     string taskItem = task.TryGetProperty("item_path", out var ti)
                         ? (ti.GetString() ?? "") : "";
-                    if (taskItem.Length > 0
-                        && FindProp(obj, "TargetTypeList") is ObjectPropertyData tl)
+                    if (FindProp(obj, "TargetType") is ArrayPropertyData targets)
                     {
-                        try { tl.Value = EnsureImportLocal(taskItem); }
-                        catch (Exception ex) { Console.Error.WriteLine($"Task item import failed: {ex.Message}"); }
+                        var targetItems = new List<PropertyData>();
+                        if (taskItem.Length > 0)
+                        {
+                            try
+                            {
+                                targetItems.Add(new ObjectPropertyData(
+                                    new FName(asset, "TargetType"))
+                                {
+                                    Value = EnsureImportLocal(taskItem)
+                                });
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine($"Task item import failed: {ex.Message}");
+                            }
+                        }
+                        targets.Value = targetItems.ToArray();
                     }
                     rows.Add(obj);
                 }
