@@ -853,6 +853,8 @@ def pretty_item_name(leaf: str) -> str:
     text = leaf.strip()
     if text in ITEM_NAME_OVERRIDES:
         return ITEM_NAME_OVERRIDES[text]
+    if text in ASSET_NAME_OVERRIDES:
+        return ASSET_NAME_OVERRIDES[text]
     text = re.sub(r"^(ItemType)[_ ]?", "", text)
     text = re.sub(r"[_\s]+IT$", "", text)
     text = text.replace("_", " ")
@@ -867,28 +869,36 @@ ASSET_NAME_OVERRIDES = {
     "BreadboardPrinter_T1": "Small Printer",
     "BreadboardPrinter_T2": "Medium Printer",
     "BreadboardPrinter_T3": "Large Printer",
+    "BreadboardPrinter_T2_Starter": "Starting Medium Printer",
     "Printer_Breadboards_T1": "Small Printer",
     "Printer_Breadboards_T2": "Medium Printer",
     "Printer_Breadboards_T3": "Large Printer",
+    "Printer_Breadboards_T2_Starter": "Starting Medium Printer",
     "Oxygenator_T1": "Portable Oxygenator",
     "Oxygenator_T2": "Oxygenator",
+    "Oxygenator_T2_Starter": "Oxygenator",
+    "Oxygenator_T2_Starter_IT": "Oxygenator",
     "Breadboard_Tier2": "Medium Platform B",
+    "Breadboard_Tier2_Starter": "Starting Platform",
+    "Breadboard_T2_Starter": "Starting Platform",
     "Breadboard_Tier3": "Large Platform B",
+    "Generator_Small": "Small Generator",
+    "Generator_Medium": "Medium Generator",
     "BackpackRail": "Backpack",
 }
 
 TAPPABLE_NAME_OVERRIDES = {
-    "TappablePOI_Arid_Round_a": "Arid Round Plant",
-    "TappablePOI_Exotic_Rolling_a": "Exotic Rolling Plant",
-    "TappablePOI_Radiated_Dunes_a": "Radiated Dunes Plant",
-    "TappablePOI_Terran_Forests_a": "Terran Forest Plant",
-    "TappablePOI_Tundra_Thawed_a": "Tundra Thawed Plant",
-    "Seed_Tappable_Arid_Cactus_a": "Arid Cactus Seed",
-    "Seed_Tappable_Exotic_Tree_a": "Exotic Tree Seed",
-    "Seed_Tappable_Radiated_Tree_a": "Radiated Tree Seed",
-    "Seed_Tappable_Terran_Tree_a": "Terran Tree Seed",
-    "Seed_Tappable_Tundra_Plant_a": "Tundra Plant Seed",
-    "Seed_Tappable_Tundra_a": "Tundra Plant Seed",
+    "TappablePOI_Arid_Round_a": "Cactile Plant",
+    "TappablePOI_Exotic_Rolling_a": "Stretchpetal Plant",
+    "TappablePOI_Radiated_Dunes_a": "Honeypot Plant",
+    "TappablePOI_Terran_Forests_a": "Plumefir Plant",
+    "TappablePOI_Tundra_Thawed_a": "Pricklepod Plant",
+    "Seed_Tappable_Arid_Cactus_a": "Cactile Seed",
+    "Seed_Tappable_Exotic_Tree_a": "Stretchpetal Seed",
+    "Seed_Tappable_Radiated_Tree_a": "Honeypot Seed",
+    "Seed_Tappable_Terran_Tree_a": "Plumefir Seed",
+    "Seed_Tappable_Tundra_Plant_a": "Pricklepod Seed",
+    "Seed_Tappable_Tundra_a": "Pricklepod Seed",
 }
 
 
@@ -2439,12 +2449,24 @@ def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
     plants = data.get("plants", [])
     if not isinstance(plants, list):
         return []
+    entries = []
+    for plant in plants:
+        for drop in plant.get("drops") or []:
+            for item in drop.get("items") or []:
+                if item.get("item_path"):
+                    entries.append({"path": item["item_path"]})
+    try:
+        names = item_display_names(entries, root)
+    except (OSError, ValueError):
+        names = {}
     for plant in plants:
         plant["display_name"] = tappable_display_name(plant.get("name") or "")
         for drop in plant.get("drops") or []:
             for item in drop.get("items") or []:
-                item["display_name"] = tappable_item_display_name(
-                    item.get("item_name") or "")
+                package = str(item.get("item_path") or "")
+                item["display_name"] = (names.get(package)
+                                        or tappable_item_display_name(
+                                            item.get("item_name") or ""))
     return plants
 
 
@@ -2453,7 +2475,16 @@ def list_generators(root: str | Path | None = None) -> list[dict]:
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
     data = _aoytrade_json("generators", content)
     generators = data.get("generators", [])
-    return generators if isinstance(generators, list) else []
+    if not isinstance(generators, list):
+        return []
+    for generator in generators:
+        name = str(generator.get("name") or "")
+        generator["display_name"] = (ASSET_NAME_OVERRIDES.get(name)
+                                     or pretty_item_name(name))
+        for item in generator.get("fuel_items") or []:
+            item["display_name"] = (pretty_item_name(item.get("item_name") or "")
+                                    or item.get("item_name") or "")
+    return generators
 
 
 def set_generator_fuel(fuel_path: str | Path, item_paths: list[str]) -> dict:

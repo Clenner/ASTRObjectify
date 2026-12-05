@@ -3056,10 +3056,15 @@ class AOYWindow(QMainWindow):
         icon_browse = QPushButton("Choose...")
         icon_upload = QPushButton("Upload PNG...")
         icon_upload.setToolTip("PNG upload needs Unreal Engine 4.27 texture cooking.")
+        icon_converter = QPushButton("Converter\nhttps://convert.to.it")
+        icon_converter.setToolTip("Open convert.to.it to convert an image for your icon")
+        icon_converter.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://convert.to.it")))
         icon_row = QHBoxLayout()
         icon_row.addWidget(icon_edit, 1)
         icon_row.addWidget(icon_browse)
         icon_row.addWidget(icon_upload)
+        icon_row.addWidget(icon_converter)
         description_edit = QLineEdit()
         description_edit.setPlaceholderText("Mission description")
         category_edit = QLineEdit()
@@ -3397,7 +3402,8 @@ class AOYWindow(QMainWindow):
         picker = QComboBox()
         picker.setMinimumWidth(260)
         for generator in generators:
-            picker.addItem(generator["name"].replace("_", " "))
+            picker.addItem(generator.get("display_name")
+                           or generator["name"].replace("_", " "))
         top.addWidget(picker)
         top.addStretch(1)
         layout.addLayout(top)
@@ -3484,7 +3490,8 @@ class AOYWindow(QMainWindow):
             clear_layout(detail_layout)
             current["power_spin"] = None
             current["table"] = None
-            label.setText(generator["name"].replace("_", " "))
+            label.setText(generator.get("display_name")
+                          or generator["name"].replace("_", " "))
             power = QDoubleSpinBox()
             power.setDecimals(2)
             power.setRange(0.0, 100000.0)
@@ -3508,7 +3515,8 @@ class AOYWindow(QMainWindow):
             table.verticalHeader().setVisible(False)
             current["table"] = table
             for entry in generator.get("fuel_items") or []:
-                add_fuel_row(entry.get("item_name") or "",
+                add_fuel_row(entry.get("display_name")
+                             or entry.get("item_name") or "",
                              entry.get("item_path") or "")
             detail_layout.addWidget(table, 1)
 

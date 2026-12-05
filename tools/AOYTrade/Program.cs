@@ -586,7 +586,7 @@ if (command == "recipe-set")
         return 2;
     }
 
-    FPackageIndex EnsureImportLocal(string objectPath)
+    FPackageIndex EnsureImportLocal(string objectPath, bool itemClass = false)
     {
         var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (bits.Length < 2)
@@ -594,6 +594,8 @@ if (command == "recipe-set")
         string objName = bits[^1];
         string pkgPath = bits[^2] == objName
             ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        if (itemClass && !objName.EndsWith("_C", StringComparison.Ordinal))
+            objName += "_C";
         FPackageIndex EnsurePackage(string pkg)
         {
             for (int i = 0; i < recipeAsset.Imports.Count; i++)
@@ -669,7 +671,7 @@ if (command == "recipe-set")
         {
             try
             {
-                itemRef = EnsureImportLocal(objectPath).Index;
+                itemRef = EnsureImportLocal(objectPath, true).Index;
             }
             catch (Exception ex)
             {
@@ -2082,7 +2084,7 @@ if (command == "generator-set")
         return 2;
     }
 
-    FPackageIndex EnsureImportLocal(string objectPath)
+    FPackageIndex EnsureImportLocal(string objectPath, bool itemClass = false)
     {
         var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (bits.Length < 2)
@@ -2090,6 +2092,8 @@ if (command == "generator-set")
         string objName = bits[^1];
         string pkgPath = bits[^2] == objName
             ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        if (itemClass && !objName.EndsWith("_C", StringComparison.Ordinal))
+            objName += "_C";
         FPackageIndex EnsurePackage(string pkg)
         {
             for (int i = 0; i < asset.Imports.Count; i++)
@@ -2146,7 +2150,7 @@ if (command == "generator-set")
         {
             rows.Add(new ObjectPropertyData(new FName(asset, "ItemTypes"))
             {
-                Value = EnsureImportLocal(objectPath)
+                Value = EnsureImportLocal(objectPath, true)
             });
         }
         catch (Exception ex)
@@ -2610,7 +2614,7 @@ if (command == "plant-set")
     }
     var rootEl = doc.RootElement;
 
-    FPackageIndex EnsureImportLocal(string objectPath)
+    FPackageIndex EnsureImportLocal(string objectPath, bool itemClass = false)
     {
         var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (bits.Length < 2)
@@ -2618,6 +2622,8 @@ if (command == "plant-set")
         string objName = bits[^1];
         string pkgPath = bits[^2] == objName
             ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        if (itemClass && !objName.EndsWith("_C", StringComparison.Ordinal))
+            objName += "_C";
         FPackageIndex EnsurePackage(string pkg)
         {
             for (int i = 0; i < asset.Imports.Count; i++)
@@ -2737,7 +2743,7 @@ if (command == "plant-set")
                         int itemRef;
                         try
                         {
-                            itemRef = EnsureImportLocal(objectPath).Index;
+                            itemRef = EnsureImportLocal(objectPath, true).Index;
                         }
                         catch (Exception ex)
                         {
@@ -2846,7 +2852,9 @@ if (command == "add-import")
         return asset.AddImport(new Import("/Script/Engine", "BlueprintGeneratedClass", packageRef, name, false, asset));
     }
     var pkgRef = EnsurePackage(pkgPath);
-    var clsRef = EnsureClass(pkgRef, objName);
+    string itemClassName = objName.EndsWith("_C", StringComparison.Ordinal)
+        ? objName : objName + "_C";
+    var clsRef = EnsureClass(pkgRef, itemClassName);
     try
     {
         asset.Write(path);
