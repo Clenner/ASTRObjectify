@@ -201,10 +201,14 @@ red. Hover a dot to see its label.</p>
       recipes, ingredients and order.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Generators</b> &mdash; edit
       generator power and fuel.</li>
+  <li><b>Registry &rarr; Power Generation &rarr; Solar, Wind, RTG &amp;
+      Batteries</b> &mdash; edit power output and battery capacity.</li>
   <li><b>Registry &rarr; Resource Generation &rarr; Tapper</b> &mdash; edit how
       plants grow and what they drop.</li>
   <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
       rewards and chains.</li>
+  <li><b>Registry &rarr; Research</b> &mdash; edit how many bytes each item
+      gives when researched.</li>
 </ul>
 
 <h3>Trade Platform, step by step</h3>
@@ -446,11 +450,6 @@ class AOYWindow(QMainWindow):
         self.compat_summary = QLabel()
         self.compat_summary.setFixedSize(16, 16)
         self.compat_summary.setToolTip("Overall mod compatibility")
-        compat_header = QHBoxLayout()
-        compat_header.addStretch(1)
-        compat_header.addWidget(QLabel("Mod compatibility:"))
-        compat_header.addWidget(self.compat_summary)
-        ws_layout.addLayout(compat_header)
         self.tiles_scroll = QScrollArea()
         self.tiles_scroll.setWidgetResizable(True)
         self.tiles_host = QWidget()
@@ -496,11 +495,15 @@ class AOYWindow(QMainWindow):
         power_menu = self.registry_menu.addMenu("Power Generation")
         add_action(power_menu, "Generators", self.edit_generators,
                    QStyle.SP_ArrowRight)
+        add_action(power_menu, "Solar, Wind, RTG & Batteries",
+                   self.edit_power_devices, QStyle.SP_ArrowRight)
         resource_menu = self.registry_menu.addMenu("Resource Generation")
         add_action(resource_menu, "Tapper", self.edit_tappable_plants,
                    QStyle.SP_ArrowRight)
         add_action(self.registry_menu, "Missions", self.edit_missions,
                    QStyle.SP_MessageBoxInformation)
+        add_action(self.registry_menu, "Research", self.edit_research_items,
+                   QStyle.SP_FileDialogDetailedView)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
@@ -513,7 +516,13 @@ class AOYWindow(QMainWindow):
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
-        self.menuBar().setCornerWidget(self.mod_label, Qt.TopRightCorner)
+        corner = QWidget()
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(0, 0, 0, 0)
+        corner_layout.setSpacing(6)
+        corner_layout.addWidget(self.compat_summary)
+        corner_layout.addWidget(self.mod_label)
+        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
         self.menuBar().hide()
 
         self.setStyleSheet("""
@@ -1076,12 +1085,26 @@ class AOYWindow(QMainWindow):
             if rel
         }
         mission_bases = [base for base in parts if base in mission_owned]
+        research_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("research", [])
+            if rel
+        }
+        research_bases = [base for base in parts if base in research_owned]
+        power_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("power", [])
+            if rel
+        }
+        power_bases = [base for base in parts if base in power_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
                        and base not in plant_bases
                        and base not in generator_bases
-                       and base not in mission_bases]
+                       and base not in mission_bases
+                       and base not in research_bases
+                       and base not in power_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1109,6 +1132,12 @@ class AOYWindow(QMainWindow):
         if mission_bases or editors.get("missions"):
             modules.append(("Missions", "Mission creator",
                             self.edit_missions, "missions"))
+        if research_bases or editors.get("research"):
+            modules.append(("Research", "Byte values",
+                            self.edit_research_items, "research"))
+        if power_bases or editors.get("power"):
+            modules.append(("Power", "Solar, wind, RTG & batteries",
+                            self.edit_power_devices, "power"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -4068,6 +4097,274 @@ class AOYWindow(QMainWindow):
         dialog.exec()
         if reopen_generators["value"]:
             self.edit_generators()
+
+    def edit_power_devices(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            devices = core.list_power_devices()
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read Power Devices", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not devices:
+            QMessageBox.information(self, "Power Generation",
+                                    "No solar, wind, RTG or battery devices were found.")
+            return
+
+        edits: dict[str, dict] = {}
+        current = {"device": None}
+        field_labels = {
+            "MinPowerOutput": "Minimum power output",
+            "MaxPowerOutput": "Maximum power output",
+            "NetPowerOutput": "Power output",
+            "StorageCapacity": "Storage capacity",
+            "ChargeRate": "Charge rate",
+            "DischargeRate": "Discharge rate",
+        }
+        field_order = ("MinPowerOutput", "MaxPowerOutput", "NetPowerOutput",
+                       "StorageCapacity", "ChargeRate", "DischargeRate")
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Power Generation")
+        dialog.setMinimumSize(560, 440)
+        layout = QVBoxLayout(dialog)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Device:"))
+        picker = QComboBox()
+        picker.setMinimumWidth(280)
+        for device in devices:
+            picker.addItem(device.get("display_name") or device["name"])
+        top.addWidget(picker)
+        top.addStretch(1)
+        layout.addLayout(top)
+
+        label = QLabel("")
+        label.setObjectName("detailTitle")
+        layout.addWidget(label)
+        detail_host = QWidget()
+        detail_layout = QVBoxLayout(detail_host)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(detail_host, 1)
+        spinners: dict = {}
+
+        def clear_detail() -> None:
+            spinners.clear()
+            while detail_layout.count():
+                item = detail_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+                    continue
+                sub = item.layout()
+                if sub is not None:
+                    while sub.count():
+                        inner = sub.takeAt(0)
+                        inner_widget = inner.widget()
+                        if inner_widget is not None:
+                            inner_widget.deleteLater()
+                    sub.deleteLater()
+
+        def commit_current() -> None:
+            device = current.get("device")
+            if not device or not spinners:
+                return
+            edits[device["rel"]] = {
+                name: float(spin.value()) for name, spin in spinners.items()}
+
+        def show_device(device: dict) -> None:
+            clear_detail()
+            current["device"] = device
+            label.setText(device.get("display_name") or device["name"])
+            fields = device.get("fields") or {}
+            for name in field_order:
+                if name not in fields:
+                    continue
+                spin = QDoubleSpinBox()
+                spin.setDecimals(2)
+                spin.setRange(0.0, 1000000.0)
+                spin.setValue(float(fields[name]))
+                spinners[name] = spin
+                row = QHBoxLayout()
+                row.addWidget(QLabel(field_labels.get(name, name)))
+                row.addWidget(spin)
+                row.addStretch(1)
+                detail_layout.addLayout(row)
+            detail_layout.addStretch(1)
+
+        ready = {"value": False}
+
+        def on_changed(index: int) -> None:
+            if ready["value"]:
+                commit_current()
+            show_device(devices[index])
+
+        picker.currentIndexChanged.connect(on_changed)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def on_save() -> None:
+            commit_current()
+            if not edits:
+                dialog.accept()
+                return
+            owned: set = set()
+            errors: list = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for rel, values in edits.items():
+                    try:
+                        core.stage_game_asset(self.active_mod, rel)
+                        core.set_power_device(
+                            core.mod_game_asset(self.active_mod, rel), values)
+                        owned.add(rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{Path(rel).name}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(dialog, "Could Not Save Power Devices",
+                                     "Some devices could not be saved:\n\n"
+                                     + "\n".join(errors[:12]))
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "power", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(dialog, "Power Generation",
+                                    f"Saved {len(edits)} device(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        ready["value"] = True
+        show_device(devices[0])
+        dialog.exec()
+
+    def edit_research_items(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            items = core.list_research_items()
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read Research Items", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not items:
+            QMessageBox.information(self, "Research",
+                                    "No researchable items were found.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Research")
+        dialog.setMinimumSize(760, 620)
+        layout = QVBoxLayout(dialog)
+
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText("Filter researchable items...")
+        layout.addWidget(filter_edit)
+
+        table = QTableWidget(0, 3)
+        table.setHorizontalHeaderLabels(["Item", "Byte value", "Research time"])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        table.setColumnWidth(1, 120)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        table.setColumnWidth(2, 140)
+        table.verticalHeader().setVisible(False)
+        layout.addWidget(table, 1)
+
+        rows = []
+        for item in items:
+            row = table.rowCount()
+            table.insertRow(row)
+            name_item = QTableWidgetItem(item.get("display_name") or item["name"])
+            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
+            table.setItem(row, 0, name_item)
+            points = QDoubleSpinBox()
+            points.setRange(0.0, 1000000.0)
+            points.setDecimals(1)
+            points.setValue(float(item.get("points") or 0))
+            table.setCellWidget(row, 1, points)
+            seconds = QDoubleSpinBox()
+            seconds.setRange(0.0, 1000000.0)
+            seconds.setDecimals(0)
+            seconds.setValue(float(item.get("seconds") or 0))
+            table.setCellWidget(row, 2, seconds)
+            rows.append((item, points, seconds))
+
+        def apply_filter(text: str) -> None:
+            needle = text.strip().casefold()
+            for row in range(table.rowCount()):
+                cell = table.item(row, 0)
+                hidden = bool(needle) and needle not in (cell.text().casefold()
+                                                         if cell else "")
+                table.setRowHidden(row, hidden)
+
+        filter_edit.textChanged.connect(apply_filter)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def on_save() -> None:
+            owned: set = set()
+            errors: list = []
+            changed = 0
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for item, points, seconds in rows:
+                    old_points = float(item.get("points") or 0)
+                    old_seconds = float(item.get("seconds") or 0)
+                    if (points.value() == old_points
+                            and seconds.value() == old_seconds):
+                        continue
+                    rel = item.get("rel") or ""
+                    if not rel:
+                        continue
+                    try:
+                        core.stage_game_asset(self.active_mod, rel)
+                        core.set_research_item(
+                            core.mod_game_asset(self.active_mod, rel),
+                            points.value(), seconds.value())
+                        owned.add(rel)
+                        changed += 1
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{item.get('name')}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(dialog, "Could Not Save Research",
+                                     "Some items could not be saved:\n\n"
+                                     + "\n".join(errors[:12]))
+                return
+            if changed == 0:
+                dialog.accept()
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "research", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(dialog, "Research",
+                                    f"Saved {changed} research item(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
 
     def edit_tappable_plants(self) -> None:
         if self.active_mod is None:

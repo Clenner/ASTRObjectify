@@ -244,7 +244,9 @@ if (command == "display-names")
     return 0;
 }
 
-if (command != "plants" && command != "generators" && !File.Exists(path))
+if (command != "plants" && command != "generators"
+    && command != "power-scan" && command != "research-scan"
+    && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
     return 1;
@@ -439,6 +441,192 @@ if (command == "plants")
         });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, plants }));
+    return 0;
+}
+
+if (command == "power-scan")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade power-scan <content-root>");
+        return 2;
+    }
+    string contentRoot = path;
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Not a directory: {contentRoot}");
+        return 1;
+    }
+    string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+    var rels = new[]
+    {
+        "Components_Small/Solar_Small.uasset",
+        "Components_Medium/Solar_Medium.uasset",
+        "Components_Large/Solar_Large_BP.uasset",
+        "Components_Small/Solar_Array_T4.uasset",
+        "Components_Small/Small_Wind.uasset",
+        "Components_Medium/Wind_Medium.uasset",
+        "Components_Large/Wind_Large_BP.uasset",
+        "Components_XL/Wind_XL_BP.uasset",
+        "Components_Medium/RTG_Base.uasset",
+        "Components_Small/RTG_T1_BP.uasset",
+        "Components_Small/Battery.uasset",
+        "Components_Medium/Battery_Medium.uasset",
+        "Components_Medium/Battery_Large_BP.uasset",
+    };
+    var wanted = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "MinPowerOutput", "MaxPowerOutput", "NetPowerOutput",
+        "StorageCapacity", "ChargeRate", "DischargeRate",
+    };
+    var devices = new List<object>();
+    foreach (var rel in rels)
+    {
+        string file = Path.Combine(contentRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(file)) continue;
+        UAsset deviceAsset;
+        try { deviceAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+        var fields = new Dictionary<string, float>();
+        foreach (var exp in deviceAsset.Exports.OfType<NormalExport>())
+        {
+            if (exp.Data == null) continue;
+            foreach (var prop in exp.Data)
+            {
+                if (prop is FloatPropertyData fp && wanted.Contains(fp.Name.ToString()))
+                    fields[fp.Name.ToString()] = fp.Value;
+            }
+        }
+        if (fields.Count == 0) continue;
+        devices.Add(new
+        {
+            file = Path.GetFullPath(file),
+            rel = Path.GetRelativePath(gameRoot, file).Replace('\\', '/'),
+            name = Path.GetFileNameWithoutExtension(file),
+            fields,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, devices }));
+    return 0;
+}
+
+if (command == "research-scan")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade research-scan <content-root>");
+        return 2;
+    }
+    string contentRoot = path;
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Not a directory: {contentRoot}");
+        return 1;
+    }
+    string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+    string baseDir = Path.Combine(contentRoot, "Items", "ItemTypes");
+    var items = new List<object>();
+    if (Directory.Exists(baseDir))
+    {
+        foreach (var file in Directory.EnumerateFiles(baseDir, "*.uasset", SearchOption.AllDirectories)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            UAsset itemAsset;
+            try { itemAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+            catch { continue; }
+            float? points = null;
+            float? seconds = null;
+            foreach (var exp in itemAsset.Exports.OfType<NormalExport>())
+            {
+                if (exp.Data == null) continue;
+                foreach (var prop in exp.Data)
+                {
+                    if (prop is not FloatPropertyData fp) continue;
+                    if (fp.Name.ToString() == "TotalPointsPerInstance") points = fp.Value;
+                    else if (fp.Name.ToString() == "TotalResearchSecondsPerInstance") seconds = fp.Value;
+                }
+            }
+            if (points == null) continue;
+            items.Add(new
+            {
+                file = Path.GetFullPath(file),
+                rel = Path.GetRelativePath(gameRoot, file).Replace('\\', '/'),
+                name = Path.GetFileNameWithoutExtension(file),
+                points = points.Value,
+                seconds = seconds ?? 0f,
+            });
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, items }));
+    return 0;
+}
+
+if (command == "numbers-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade numbers-set <file.uasset> <settings.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try { doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2])); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read settings: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+    {
+        Console.Error.WriteLine("Settings must be a JSON object of property name to number.");
+        return 2;
+    }
+    var wanted = new Dictionary<string, double>(StringComparer.Ordinal);
+    foreach (var prop in doc.RootElement.EnumerateObject())
+    {
+        if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Number)
+            wanted[prop.Name] = prop.Value.GetDouble();
+    }
+    UAsset numberAsset;
+    try { numberAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    int changed = 0;
+    foreach (var exp in numberAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (!wanted.TryGetValue(prop.Name.ToString(), out double value)) continue;
+            if (prop is FloatPropertyData fp)
+            {
+                fp.Value = (float)value;
+                changed++;
+            }
+            else if (prop is IntPropertyData ip)
+            {
+                ip.Value = (int)Math.Round(value);
+                changed++;
+            }
+        }
+    }
+    if (changed == 0)
+    {
+        Console.Error.WriteLine("No matching number properties found.");
+        return 4;
+    }
+    try
+    {
+        numberAsset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, changed }));
     return 0;
 }
 

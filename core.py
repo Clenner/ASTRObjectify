@@ -612,7 +612,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -622,7 +622,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -657,7 +657,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -892,6 +892,19 @@ ASSET_NAME_OVERRIDES = {
     "Breadboard_Tier3": "Large Platform B",
     "Generator_Small": "Small Generator",
     "Generator_Medium": "Medium Generator",
+    "Solar_Small": "Small Solar Panel",
+    "Solar_Medium": "Medium Solar Panel",
+    "Solar_Large_BP": "Large Solar Panel",
+    "Solar_Array_T4": "Solar Array",
+    "Small_Wind": "Small Wind Turbine",
+    "Wind_Medium": "Medium Wind Turbine",
+    "Wind_Large_BP": "Large Wind Turbine",
+    "Wind_XL_BP": "XL Wind Turbine",
+    "RTG_Base": "RTG",
+    "RTG_T1_BP": "Portable RTG",
+    "Battery": "Small Battery",
+    "Battery_Medium": "Medium Battery",
+    "Battery_Large_BP": "Large Battery",
     "BackpackRail": "Backpack",
 }
 
@@ -2574,6 +2587,87 @@ def set_generator_power(component_path: str | Path, power: float) -> dict:
                               payload_file)
     finally:
         payload_file.unlink(missing_ok=True)
+
+
+def _set_named_numbers(asset_path: str | Path, fields: dict) -> dict:
+    """Write float/int properties by name in one AOYTrade process."""
+    import tempfile
+    clean = {str(name): float(value) for name, value in (fields or {}).items()
+             if value is not None}
+    if not clean:
+        raise ValueError("No values to write.")
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(clean, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("numbers-set",
+                              Path(asset_path).expanduser().resolve(),
+                              payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
+def list_power_devices(root: str | Path | None = None) -> list[dict]:
+    """Return solar, wind, RTG and battery devices with their power values."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    data = _aoytrade_json("power-scan", content, timeout=600)
+    devices = data.get("devices", [])
+    if not isinstance(devices, list):
+        return []
+    result = []
+    for device in devices:
+        if not isinstance(device, dict):
+            continue
+        name = str(device.get("name") or "")
+        device["display_name"] = (ASSET_NAME_OVERRIDES.get(name)
+                                  or pretty_item_name(name))
+        result.append(device)
+    return result
+
+
+def set_power_device(asset_path: str | Path, fields: dict) -> dict:
+    """Set numeric power properties on one solar/wind/RTG/battery asset."""
+    return _set_named_numbers(asset_path, fields)
+
+
+def list_research_items(root: str | Path | None = None) -> list[dict]:
+    """Return researchable items with their byte value and research time."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    data = _aoytrade_json("research-scan", content, timeout=900)
+    items = [item for item in data.get("items", []) if isinstance(item, dict)]
+    if not items:
+        return []
+    entries = []
+    for item in items:
+        rel = str(item.get("rel") or "")
+        if rel.startswith("Astro/Content/") and rel.endswith(".uasset"):
+            package = "/Game/" + rel[len("Astro/Content/"):-len(".uasset")]
+        else:
+            package = ""
+        entries.append({"path": package})
+    try:
+        names = item_display_names(entries, root)
+    except (OSError, ValueError):
+        names = {}
+    for item, entry in zip(items, entries):
+        item["display_name"] = (names.get(entry["path"])
+                                or pretty_item_name(item.get("name") or ""))
+    items.sort(key=lambda entry: entry["display_name"].casefold())
+    return items
+
+
+def set_research_item(asset_path: str | Path, points: float | None = None,
+                      seconds: float | None = None) -> dict:
+    """Set an item's research byte value and/or research time."""
+    fields = {}
+    if points is not None:
+        fields["TotalPointsPerInstance"] = points
+    if seconds is not None:
+        fields["TotalResearchSecondsPerInstance"] = seconds
+    if not fields:
+        raise ValueError("Nothing to change.")
+    return _set_named_numbers(asset_path, fields)
 
 
 def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:

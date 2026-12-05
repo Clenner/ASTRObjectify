@@ -441,8 +441,14 @@ fi
 
 if [ -n "$UE_CMD" ] && [ -f "$UE_CMD" ]; then
     echo "[OK] Unreal Engine 4.27 editor found: $UE_CMD"
+    python_plugin="$(dirname "$(dirname "$(dirname "$UE_CMD")")")/Plugins/Experimental/PythonScriptPlugin/PythonScriptPlugin.uplugin"
+    if [ -f "$python_plugin" ]; then
+        echo "[OK] UE 4.27 Python scripting is available for custom mission icons."
+    else
+        echo "[OPTIONAL] UE 4.27 PythonScriptPlugin not found; custom PNG mission icons will be unavailable."
+    fi
 else
-    echo "[OPTIONAL] Unreal Engine 4.27 editor not found (not needed for trade-value mods)."
+    echo "[OPTIONAL] Unreal Engine 4.27 editor not found (only needed for custom PNG mission icons)."
     echo "           Set AOY_UE_CMD to the path of UE4Editor-Cmd if installed."
 fi
 

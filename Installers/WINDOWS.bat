@@ -7,7 +7,7 @@ echo AOY installer: everything it downloads goes into "%ROOT%local\"
 echo except Python 3.10+ ^(winget, user scope^), PySide6 ^(pip^),
 echo the .NET 6 Desktop Runtime ^(winget, required by CAS^),
 echo and the .NET 8 SDK ^(winget, required to build AOYTrade^).
-echo Unreal Engine 4.27 is optional and is never installed without asking.
+echo Unreal Engine 4.27 is optional ^(needed only for custom PNG mission icons^) and is never installed without asking.
 echo.
 
 where winget >nul 2>&1
@@ -202,7 +202,7 @@ if exist "%UE_CMD%" (
     echo Found UE 4.27 at "%UE_CMD%".
     goto :ue_done
 )
-echo UE 4.27 is only needed for advanced asset cooking, not for trade-value mods.
+echo UE 4.27 is only needed for custom PNG mission icons, not for data mods.
 set "GET_UE="
 set /p "GET_UE=Install or open the Epic Games Launcher to get UE 4.27 now? [y/N] "
 if /i not "%GET_UE%"=="y" (
@@ -298,8 +298,13 @@ if exist "%ROOT%local\AOYTrade\AOYTrade.dll" (
 )
 if exist "%UE_CMD%" (
     echo [OK] Unreal Engine 4.27 command-line editor found: "%UE_CMD%"
+    if exist "%UE_CMD%\..\..\..\Plugins\Experimental\PythonScriptPlugin\PythonScriptPlugin.uplugin" (
+        echo [OK] UE 4.27 Python scripting is available for custom mission icons.
+    ) else (
+        echo [OPTIONAL] UE 4.27 PythonScriptPlugin not found; custom PNG mission icons will be unavailable.
+    )
 ) else (
-    echo [OPTIONAL] Unreal Engine 4.27 editor not found ^(not needed for trade-value mods^).
+    echo [OPTIONAL] Unreal Engine 4.27 editor not found ^(only needed for custom PNG mission icons^).
 )
 echo.
 echo Toolkit plugins are copied and enabled in local\AOYAssetProject.
