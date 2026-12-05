@@ -223,9 +223,9 @@ def _validate_priority(priority: int | str) -> int:
     try:
         value = int(priority)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Priority must be a whole number from 0 to 799.") from exc
-    if isinstance(priority, bool) or not 0 <= value <= 799:
-        raise ValueError("Priority must be from 0 to 799. Priorities 800–999 are reserved.")
+        raise ValueError("Priority must be a whole number from 0 to 998.") from exc
+    if isinstance(priority, bool) or not 0 <= value <= 998:
+        raise ValueError("Priority must be from 0 to 998. Priority 999 is reserved for the mod integrator.")
     return value
 
 
@@ -3103,14 +3103,13 @@ def import_mod_from_pak(pak_path: str | Path, root: str | Path | None = None,
         raise ValueError(f"Select a .pak file: {archive}")
     match = re.fullmatch(r"([0-9]{1,3})-(.+)-([0-9]+\.[0-9]+\.[0-9]+)(?:_P)?", archive.stem)
     if match:
-        # Import accepts any 3-digit prefix (0-999) so third-party paks are
-        # never rejected for using the integrator/reserved range.
+        # Import accepts the full mod range (0-998); 999 is the mod integrator,
+        # so anything higher is clamped down rather than rejected outright.
         try:
             priority_value = int(match.group(1))
         except ValueError:
             priority_value = 0
-        if not 0 <= priority_value <= 999:
-            priority_value = 0
+        priority_value = min(max(priority_value, 0), 998)
         mod_id = _validate_mod_id(match.group(2))
         version_value = _validate_mod_version(match.group(3))
     else:

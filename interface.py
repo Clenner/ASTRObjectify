@@ -972,7 +972,7 @@ class AOYWindow(QMainWindow):
         layout.addWidget(QLabel("Mod identity:"))
         identity_form = QFormLayout()
         priority_spin = QSpinBox()
-        priority_spin.setRange(0, 799)
+        priority_spin.setRange(0, 998)
         try:
             priority_spin.setValue(int(metafile.get("priority", 0)))
         except (TypeError, ValueError):
