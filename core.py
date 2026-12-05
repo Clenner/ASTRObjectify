@@ -200,6 +200,28 @@ def _workspace_path(root: str | Path | None = None) -> Path:
     return project_root / "Workspaces"
 
 
+def latest_workspace(root: str | Path | None = None) -> Path | None:
+    """Return the most recently modified workspace that still exists."""
+    base = _workspace_path(root)
+    if not base.is_dir():
+        return None
+    candidates = []
+    for item in base.iterdir():
+        if not item.is_dir() or item.is_symlink():
+            continue
+        marker = item / SELECT_MARKER
+        if not marker.is_file():
+            continue
+        try:
+            candidates.append((marker.stat().st_mtime, item))
+        except OSError:
+            continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return candidates[0][1].resolve()
+
+
 def _resolve_workspace(workspace_path: str | Path, root: str | Path | None = None) -> Path:
     raw_workspace = Path(workspace_path).expanduser()
     if raw_workspace.is_symlink():

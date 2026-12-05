@@ -633,12 +633,16 @@ class AOYWindow(QMainWindow):
             stored = self.settings.value("recentMod", "", type=str)
         except Exception:
             stored = self.settings.value("recentMod", "")
-        if not stored:
+        if stored:
+            path = Path(str(stored)).expanduser()
+            if not path.is_symlink() and path.is_dir():
+                return path.resolve()
+        # The saved workspace may have been moved or deleted; fall back to the
+        # newest workspace that is still present instead of hiding the button.
+        try:
+            return core.latest_workspace()
+        except Exception:
             return None
-        path = Path(str(stored)).expanduser()
-        if path.is_symlink() or not path.is_dir():
-            return None
-        return path.resolve()
 
     def _refresh_recent_button(self) -> None:
         if self.recent_button is None:
