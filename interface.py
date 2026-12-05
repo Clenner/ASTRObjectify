@@ -3326,7 +3326,7 @@ class AOYWindow(QMainWindow):
                 core.build_mission_asset(template, missions, mission_out)
                 core.set_mission_trailheads(
                     self.active_mod,
-                    ["/Game/Missions/AOYCustomMissions/AOYCustomMissions"])
+                    ["/Game/Missions/AOYCustomMissions"])
                 core.mark_workspace_editor(
                     self.active_mod, "missions", [mission_rel])
                 self._refresh_workspace()

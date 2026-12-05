@@ -2221,6 +2221,19 @@ if (command == "mission-build")
     PropertyData? rewardValueTemplate = null;
     var rewardMapTemplate = missionTemplate?.Value.OfType<MapPropertyData>()
         .FirstOrDefault(p => p.Name.ToString() == "Rewards");
+    if (rewardMapTemplate != null && rewardMapTemplate.Value.Count == 0)
+    {
+        foreach (var candidate in missionsArray.Value.OfType<StructPropertyData>())
+        {
+            var candidateMap = candidate.Value.OfType<MapPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "Rewards");
+            if (candidateMap != null && candidateMap.Value.Count > 0)
+            {
+                rewardMapTemplate = candidateMap;
+                break;
+            }
+        }
+    }
     if (rewardMapTemplate != null)
     {
         foreach (var kv in rewardMapTemplate.Value)
@@ -2268,6 +2281,13 @@ if (command == "mission-build")
     PropertyData? FindProp(StructPropertyData mission, string name)
         => mission.Value.FirstOrDefault(p => p.Name.ToString() == name);
 
+    void SetLiteralText(TextPropertyData prop, string text)
+    {
+        prop.HistoryType = TextHistoryType.None;
+        prop.Value = null;
+        prop.CultureInvariantString = new FString(text, System.Text.Encoding.UTF8);
+    }
+
     var nextMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
     foreach (var scan in doc.RootElement.EnumerateArray())
     {
@@ -2311,9 +2331,9 @@ if (command == "mission-build")
         if (FindProp(mission, "MissionCatagory") is NamePropertyData catProp)
             catProp.Value = new FName(asset, cat);
         if (title.Length > 0 && FindProp(mission, "Title") is TextPropertyData titleProp)
-            titleProp.Value = new FString(title, System.Text.Encoding.UTF8);
+            SetLiteralText(titleProp, title);
         if (desc.Length > 0 && FindProp(mission, "Decription") is TextPropertyData descProp)
-            descProp.Value = new FString(desc, System.Text.Encoding.UTF8);
+            SetLiteralText(descProp, desc);
         if (FindProp(mission, "MissionLogPriority") is IntPropertyData priProp)
             priProp.Value = priority;
         bool autoActivate = !entry.TryGetProperty("auto_activate", out var aaEl)
@@ -2370,8 +2390,8 @@ if (command == "mission-build")
                     obj.Name = objectiveTemplate.Name;
                     obj.StructType = objectiveTemplate.StructType;
                     if (FindProp(obj, "Description") is TextPropertyData td)
-                        td.Value = new FString(task.TryGetProperty("description", out var tdEl)
-                            ? (tdEl.GetString() ?? "") : "", System.Text.Encoding.UTF8);
+                        SetLiteralText(td, task.TryGetProperty("description", out var tdEl)
+                            ? (tdEl.GetString() ?? "") : "");
                     if (FindProp(obj, "Value") is FloatPropertyData fv)
                         fv.Value = task.TryGetProperty("value", out var fvEl)
                             ? (float)fvEl.GetDouble() : 1.0f;
