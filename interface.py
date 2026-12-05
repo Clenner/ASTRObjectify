@@ -526,7 +526,11 @@ class AOYWindow(QMainWindow):
         self.mod_label = QLabel("")
         self.mod_label.setObjectName("modname")
         self.mod_label.setFont(self.menuBar().font())
-        corner = QWidget()
+        # Keep a Python reference and parent the widget to the menu bar. Without
+        # either, PySide can garbage-collect the corner and delete its children
+        # (the mod name label and compatibility dot) after startup.
+        corner = QWidget(self.menuBar())
+        self._menu_corner = corner
         corner_layout = QHBoxLayout(corner)
         corner_layout.setContentsMargins(0, 0, 0, 0)
         corner_layout.setSpacing(6)
@@ -4402,6 +4406,8 @@ class AOYWindow(QMainWindow):
             "gas_paths": [],
             "commit": None,
             "output": None,
+            "soil_dirty": False,
+            "gas_dirty": False,
         }
         choice_cache: dict = {"items": None}
 
@@ -4639,6 +4645,7 @@ class AOYWindow(QMainWindow):
                         built.append({"item_path": path,
                                       "ratio": int(spin.value())})
                 state["soil_rows"] = built
+                state["soil_dirty"] = True
 
             for entry in rows:
                 add_soil_row(entry.get("display_name") or entry.get("item_name") or "",
@@ -4680,6 +4687,7 @@ class AOYWindow(QMainWindow):
                     if cell is not None and cell.checkState() == Qt.Checked:
                         paths.append(str(cell.data(Qt.UserRole) or ""))
                 state["gas_paths"] = paths
+                state["gas_dirty"] = True
 
             state["commit"] = commit_gas
 
@@ -4707,23 +4715,24 @@ class AOYWindow(QMainWindow):
             errors: list = []
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                if state["station"] in ("Smelting Furnace", "Chemistry Lab"):
-                    for rel, payload in state["recipe_edits"].items():
-                        try:
-                            core.set_station_recipe(
-                                self.active_mod, rel, payload["export"],
-                                payload["desired"])
-                            owned.add(rel)
-                        except (ValueError, OSError) as exc:
-                            errors.append(f"{Path(rel).name}: {exc}")
-                elif state["station"] == "Soil Centrifuge":
+                # Apply every station the user touched, not just the one that
+                # happens to be selected when Save is pressed.
+                for rel, payload in state["recipe_edits"].items():
+                    try:
+                        core.set_station_recipe(
+                            self.active_mod, rel, payload["export"],
+                            payload["desired"])
+                        owned.add(rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{Path(rel).name}: {exc}")
+                if state.get("soil_dirty"):
                     try:
                         core.set_soil_conversions(
                             self.active_mod, state.get("soil_rows") or [])
                         owned.add(core.SOIL_CONVERSION_TABLE)
                     except (ValueError, OSError) as exc:
                         errors.append(f"Soil Centrifuge: {exc}")
-                else:
+                if state.get("gas_dirty"):
                     try:
                         core.set_condenser_gases(
                             self.active_mod, state.get("gas_paths") or [])
