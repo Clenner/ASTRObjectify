@@ -7,7 +7,7 @@ try:
 
     import core
     from PySide6.QtCore import QMimeData, QSettings, Qt, QUrl
-    from PySide6.QtGui import QDesktopServices, QDrag
+    from PySide6.QtGui import QColor, QDesktopServices, QDrag, QPainter
     from PySide6.QtWidgets import (
         QApplication,
         QComboBox,
@@ -49,6 +49,66 @@ ACTIONS = ("Create New Mod", "Edit Existing Mod", "Import Mod", "About", "Exit")
 # The in-game printer shows a vertical carousel of rows and a horizontal
 # carousel of columns; the editor mirrors that with a pair of dot bars.
 MARKER_COLUMNS = 10
+
+# Compatibility blobs: blue needs the host only, green needs clients only,
+# red needs everyone. Modules are mapped to the side of the game they touch.
+COMPAT_COLORS = {
+    "server": "#3b82f6",
+    "client": "#22c55e",
+    "both": "#ef4444",
+}
+
+MODULE_SYNC = {
+    "trade": "server",
+    "printers": "server",
+    "generators": "server",
+    "plants": "server",
+    "missions": "both",
+}
+
+MODULE_SYNC_LABELS = {
+    "server": "Server only",
+    "client": "Client only",
+    "both": "Server and client",
+}
+
+
+def aggregate_sync(values) -> str:
+    """Combine tile compatibility into one overall value."""
+    unique = {value for value in values if value}
+    if not unique:
+        return "both"
+    if unique == {"server"}:
+        return "server"
+    if unique == {"client"}:
+        return "client"
+    return "both"
+
+
+class CompatTile(QPushButton):
+    """Module tile with a small compatibility blob in its top-right corner."""
+
+    def __init__(self, text: str, sync: str = "both", parent=None):
+        super().__init__(text, parent)
+        self.sync = sync
+
+    def set_sync(self, sync: str) -> None:
+        self.sync = sync
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        color = COMPAT_COLORS.get(self.sync)
+        if color is None:
+            return
+        size = max(12, int(self.width() * 0.09))
+        margin = 7
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(self.width() - size - margin, margin, size, size)
+        painter.end()
 
 ABOUT_BODY = """
 <h2>ASTRObjectify</h2>
@@ -291,6 +351,14 @@ class AOYWindow(QMainWindow):
         self.workspace_screen = QWidget()
         ws_layout = QVBoxLayout(self.workspace_screen)
         ws_layout.setContentsMargins(24, 18, 24, 18)
+        self.compat_summary = QLabel()
+        self.compat_summary.setFixedSize(16, 16)
+        self.compat_summary.setToolTip("Overall mod compatibility")
+        compat_header = QHBoxLayout()
+        compat_header.addStretch(1)
+        compat_header.addWidget(QLabel("Mod compatibility:"))
+        compat_header.addWidget(self.compat_summary)
+        ws_layout.addLayout(compat_header)
         self.tiles_scroll = QScrollArea()
         self.tiles_scroll.setWidgetResizable(True)
         self.tiles_host = QWidget()
@@ -960,11 +1028,16 @@ class AOYWindow(QMainWindow):
                             lambda: self.show_part_list("Files", file_bases), None))
 
         columns = 4
+        tile_syncs = []
         for index, (heading, subtitle, action, kind) in enumerate(modules):
-            tile = QPushButton(f"{heading}\n\n{subtitle}")
+            sync = MODULE_SYNC.get(kind, "both")
+            tile_syncs.append(sync)
+            tile = CompatTile(f"{heading}\n\n{subtitle}", sync=sync)
             tile.setObjectName("module")
             tile.setFixedSize(170, 170)
-            tile.setToolTip(f"{heading.replace(chr(10), ' ')} \u2014 {subtitle}")
+            tile.setToolTip(
+                f"{heading.replace(chr(10), ' ')} \u2014 {subtitle}"
+                f"\nCompatibility: {MODULE_SYNC_LABELS.get(sync, sync)}")
             tile.clicked.connect(lambda _checked=False, a=action: a())
             if kind:
                 tile.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -973,6 +1046,14 @@ class AOYWindow(QMainWindow):
             self.tiles_grid.addWidget(tile, index // columns, index % columns)
         self.tiles_grid.setColumnStretch(columns, 1)
         self.tiles_grid.setRowStretch((len(modules) + columns - 1) // columns, 1)
+
+        overall = aggregate_sync(tile_syncs)
+        color = COMPAT_COLORS.get(overall, COMPAT_COLORS["both"])
+        self.compat_summary.setStyleSheet(
+            f"background-color: {color}; border-radius: 8px;")
+        self.compat_summary.setToolTip(
+            "Overall mod compatibility: "
+            + MODULE_SYNC_LABELS.get(overall, overall))
 
     def _open_trade_module(self) -> None:
         table = self._mod_trade_table()
@@ -3058,15 +3139,10 @@ class AOYWindow(QMainWindow):
         icon_browse = QPushButton("Choose...")
         icon_upload = QPushButton("Upload PNG...")
         icon_upload.setToolTip("PNG upload needs Unreal Engine 4.27 texture cooking.")
-        icon_converter = QPushButton("Converter\nhttps://convert.to.it")
-        icon_converter.setToolTip("Open convert.to.it to convert an image for your icon")
-        icon_converter.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://convert.to.it")))
         icon_row = QHBoxLayout()
         icon_row.addWidget(icon_edit, 1)
         icon_row.addWidget(icon_browse)
         icon_row.addWidget(icon_upload)
-        icon_row.addWidget(icon_converter)
         description_edit = QLineEdit()
         description_edit.setPlaceholderText("Mission description")
         category_edit = QLineEdit()
@@ -3440,12 +3516,27 @@ class AOYWindow(QMainWindow):
                 dependencies_edit.setText(", ".join(selected))
 
         def upload_icon() -> None:
-            QMessageBox.information(
-                dialog, "Upload PNG",
+            upload_dialog = QDialog(dialog)
+            upload_dialog.setWindowTitle("Upload PNG")
+            upload_dialog.setMinimumWidth(400)
+            upload_layout = QVBoxLayout(upload_dialog)
+            message = QLabel(
                 "Uploading a new PNG icon is not available yet.\n\n"
                 "A PNG has to be cooked into a game texture with Unreal Engine "
-                "4.27 before Astroneer can use it. For now, use Choose... to "
-                "pick an existing game icon.")
+                "4.27 before Astroneer can use it. Use the converter below if you "
+                "need to change the format, then use Choose... to pick an existing "
+                "game icon.")
+            message.setWordWrap(True)
+            upload_layout.addWidget(message)
+            converter = QPushButton("Converter\nhttps://convert.to.it")
+            converter.setToolTip("Open https://convert.to.it in your browser")
+            converter.clicked.connect(
+                lambda: QDesktopServices.openUrl(QUrl("https://convert.to.it")))
+            upload_layout.addWidget(converter)
+            upload_buttons = QDialogButtonBox(QDialogButtonBox.Close)
+            upload_buttons.rejected.connect(upload_dialog.reject)
+            upload_layout.addWidget(upload_buttons)
+            upload_dialog.exec()
 
         mission_picker.currentIndexChanged.connect(on_pick)
         add_mission.clicked.connect(on_new)
