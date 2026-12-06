@@ -20,19 +20,28 @@ A cross-platform mod manager for **Astroneer**.
 - **Power** &mdash; tune solar, wind and RTG output, plus battery capacity and
   charge/discharge rates.
 - **Tapper** &mdash; change plant growth, production and drops.
+- **Shredder** &mdash; add, change or remove the Scrap value of each item.
 - **Canisters** &mdash; change how much each resource, gas and soil canister
   holds.
 - **Research Chamber** &mdash; edit the byte value and research time of catalog
   items.
 - **Catalog Costs** &mdash; change how many bytes each item costs to unlock,
   from free to extremely expensive.
-- **Crafting stations** &mdash; edit recipes for the Smelting Furnace and
-  Chemistry Lab, Soil Centrifuge output ratios, and the gases the Atmospheric
-  Condenser can collect.
+- **Crafting stations** &mdash; add or remove the outputs of the Smelting
+  Furnace and Chemistry Lab and edit their recipes, change Soil Centrifuge
+  output ratios, and choose the gases the Atmospheric Condenser can collect.
+  Shared recipes are flagged so you know when an edit affects a printer or
+  another station.
 - **Missions** &mdash; build custom missions with item or planet objectives,
   rewards and dependency chains, including custom PNG mission symbols.
-- **Undo** &mdash; Edit &rarr; Undo restores the workspace to before the most
-  recent editor save.
+- **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
+  the mod is open. The history is temporary and is erased when the mod closes.
+- **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package
+  files, assets, editor records and content values, auto-fixes safe filesystem
+  clutter, and lists anything that still needs attention.
+- **Safe export cleanup** &mdash; Export automatically deletes temp files,
+  empty folders, orphaned `.uexp`/`.ubulk` files and the old Undo folder, and
+  shows exactly what it removed.
 - **Compatibility blobs** &mdash; each editor tile shows whether its edits
   belong on the host, the clients, or both.
 

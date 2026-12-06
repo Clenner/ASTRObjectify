@@ -71,6 +71,7 @@ MODULE_SYNC = {
     "catalog": "both",
     "power": "both",
     "stations": "both",
+    "scrap": "both",
 }
 
 MODULE_SYNC_LABELS = {
@@ -162,10 +163,11 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
   <li><b>Open a mod.</b> Use <b>Edit Existing Mod</b> on the home screen, or
       make a new one.</li>
   <li><b>Pick what to change.</b> Use the <b>Registry</b> menu, or click a
-      workspace tile: <b>Recipes</b> (Trade Platform, Printers),
-      <b>Power Generation</b> (Generators), <b>Resources</b> (Tapper,
-      Canisters), <b>Research</b> (Research Chamber, Catalog Costs) and
-      <b>Missions</b>. The menu works even before you have saved anything.</li>
+      workspace tile: <b>Recipes</b> (Trade Platform, Printers, crafting
+      stations), <b>Power Generation</b> (Generators), <b>Resources</b>
+      (Tapper, Shredder, Canisters), <b>Research</b> (Research Chamber,
+      Catalog Costs) and <b>Missions</b>. The menu works even before you have
+      saved anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
       drag the dots/buttons to move things around.</li>
   <li><b>Save.</b> Click <b>Save</b> at the bottom of the editor. Nothing is
@@ -187,11 +189,12 @@ editing; right-click it for its options.</p>
   <li><b>Generators</b> &mdash; saved power output and fuel lists.</li>
   <li><b>Power</b> &mdash; saved solar, wind, RTG and battery values.</li>
   <li><b>Tapper</b> &mdash; saved plant growth, production and drops.</li>
+  <li><b>Shredder</b> &mdash; saved scrap values for each item.</li>
   <li><b>Canisters</b> &mdash; saved resource canister capacities.</li>
   <li><b>Research</b> &mdash; saved research byte values and times.</li>
   <li><b>Catalog</b> &mdash; saved catalog unlock costs.</li>
   <li><b>Stations</b> &mdash; saved Smelting Furnace, Chemistry Lab, Soil
-      Centrifuge and Atmospheric Condenser recipes.</li>
+      Centrifuge and Atmospheric Condenser outputs and recipes.</li>
   <li><b>Missions</b> &mdash; the custom mission asset and its objectives.</li>
   <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game files
       the mod ships. These are for looking around.</li>
@@ -211,14 +214,16 @@ red. Hover a dot to see its label.</p>
   <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer
       recipes, ingredients and order.</li>
   <li><b>Registry &rarr; Recipes &rarr; Smelting Furnace</b> (also Chemistry
-      Lab, Soil Centrifuge and Atmospheric Condenser) &mdash; edit what each
-      crafting station produces.</li>
+      Lab, Soil Centrifuge and Atmospheric Condenser) &mdash; add or remove
+      what each crafting station produces, and edit its recipes.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Generators</b> &mdash; edit
       generator power and fuel.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Solar, Wind, RTG &amp;
       Batteries</b> &mdash; edit power output and battery capacity.</li>
   <li><b>Registry &rarr; Resources &rarr; Tapper</b> &mdash; edit how
       plants grow and what they drop.</li>
+  <li><b>Registry &rarr; Resources &rarr; Shredder</b> &mdash; add, change or
+      remove the Scrap value of each item.</li>
   <li><b>Registry &rarr; Resources &rarr; Canisters</b> &mdash; edit how much
       each resource, gas and soil canister holds.</li>
   <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
@@ -267,6 +272,34 @@ Drag a recipe dot left or right to reorder recipes inside its category.
 Printer categories come from the game's item catalog, so they only move within
 their own catalog group.</p>
 
+<h3>Crafting stations, step by step</h3>
+<ol>
+  <li>Open <b>Registry &rarr; Recipes</b> and pick the station from the buttons
+      at the top.</li>
+  <li>For the <b>Smelting Furnace</b> and <b>Chemistry Lab</b>, the top row is
+      the list of items the station can produce.
+      <ul>
+        <li><b>+ Add Output</b> puts another item in the station's list. The
+            station will use that item's existing ConstructionRecipe.</li>
+        <li><b>Remove Output</b> takes the selected item out of the list. The
+            item type itself is not deleted.</li>
+        <li>Pick an output to see and edit its ingredient list below. Use
+            <b>+ Add Ingredient</b> or the <b>✕</b> button to change it.</li>
+      </ul>
+      An item has only one ConstructionRecipe. If the item is also made by a
+      printer or another station, AOY warns you before adding it, because
+      editing the recipe changes it in every place it is used.</li>
+  <li>For the <b>Soil Centrifuge</b>, edit the output list and each
+      <b>Ratio</b>. Use <b>+ Add Output</b> or the <b>✕</b> button to add and
+      remove outputs.</li>
+  <li>For the <b>Atmospheric Condenser</b>, tick the gases the condenser is
+      allowed to produce, then click <b>Save</b>.</li>
+  <li>Click <b>Save</b>. Every station you changed in the window is saved, not
+      just the one that is selected.</li>
+</ol>
+<p><b>Note:</b> the game's older AltConstructionRecipe data is not used for
+station outputs. The station always reads the item's one ConstructionRecipe.</p>
+
 <h3>Generators, step by step</h3>
 <ol>
   <li>Pick a generator from the list at the top.</li>
@@ -292,6 +325,18 @@ apply to existing generators.</p>
 <p>Drops are split by life stage: <b>FullyGrown</b> items drop when the plant is
 ready, and <b>Wilting</b> items drop from a used plant. Use <b>Revert
 Changes</b> to put the plant files back to the game's values.</p>
+
+<h3>Shredder, step by step</h3>
+<ol>
+  <li>Open <b>Registry &rarr; Resources &rarr; Shredder</b>.</li>
+  <li>Each row shows one item and its <b>Scrap</b> value &mdash; how much Scrap
+      the Shredder produces from that item.</li>
+  <li>Change a value directly, use <b>+ Add Item</b> to accept a new item, or
+      the <b>✕</b> button to remove one.</li>
+  <li>Click <b>Save</b>.</li>
+</ol>
+<p>The Shredder table is shared by every Shredder in the game. Removing an item
+only stops the Shredder from accepting it; the item itself is not deleted.</p>
 
 <h3>Missions, step by step</h3>
 <ol>
@@ -337,17 +382,26 @@ not show, it may need a fresh world.</p>
   <li><b>Cancel</b> closes the editor. In the printer editor, unsaved changes
       are discarded.</li>
   <li><b>Edit &rarr; Undo</b> restores the workspace to how it was before the
-      most recent editor save. It keeps one step of history, and the menu item
-      is grayed out when there is nothing to undo.</li>
-  <li><b>Revert Changes</b> removes the edits that editor already saved and
-      puts the mod back to the game's files. It is the safe way to undo after
-      you have clicked Save.</li>
+      most recent editor save. Keep choosing Undo to walk back through every
+      save made while the mod is open &mdash; there is no step limit. The
+      history is temporary: closing the mod (or the app) erases all of it.</li>
+  <li><b>Revert Changes</b> removes the edits that one editor already saved and
+      puts the mod back to the game's files. Use it when you want to reset just
+      that editor and keep your other work.</li>
   <li><b>- Delete Trade</b>, <b>Remove Item</b> and the other minus buttons
       only remove things from this mod. They do not change the game itself.</li>
 </ul>
 
-<h3>Exporting and installing</h3>
-<p><b>File &rarr; Export...</b> builds the mod pak. When it finishes, click
+<h3>Validating and exporting</h3>
+<p><b>File &rarr; Validate Mod...</b> checks the whole mod: metadata, priority,
+package folder, every asset and its sidecar files, editor records, trade rows,
+station outputs and shared recipes, Shredder values, canisters, catalog costs,
+research values and missions. It automatically fixes safe filesystem clutter
+and lists both what it fixed and anything that still needs your attention.</p>
+<p><b>File &rarr; Export...</b> builds the mod pak. Export always runs the same
+safe cleanup first and shows a list of what it deleted &mdash; temp files,
+empty folders, orphaned <b>.uexp</b>/<b>.ubulk</b> files and the old Undo
+folder. Your actual mod content is never deleted. When it finishes, click
 <b>Install to Game</b> to copy it into the Astroneer mods folder, or close the
 window and copy the file yourself. Reordering a printer can make the pak a
 little larger because the edited item files travel with it.</p>
@@ -493,6 +547,8 @@ class AOYWindow(QMainWindow):
             return action
 
         self.file_menu = self.menuBar().addMenu("File")
+        add_action(self.file_menu, "Validate Mod...", self.validate_mod,
+                   QStyle.SP_DialogApplyButton)
         add_action(self.file_menu, "Export...", self.export_mod,
                    QStyle.SP_DialogSaveButton)
         self.file_menu.addSeparator()
@@ -530,6 +586,8 @@ class AOYWindow(QMainWindow):
         resource_menu = self.registry_menu.addMenu("Resources")
         add_action(resource_menu, "Tapper", self.edit_tappable_plants,
                    QStyle.SP_ArrowRight)
+        add_action(resource_menu, "Shredder", self.edit_scrap_values,
+                   QStyle.SP_TrashIcon)
         add_action(resource_menu, "Canisters", self.edit_canister_capacities,
                    QStyle.SP_DriveHDIcon)
         add_action(self.registry_menu, "Missions", self.edit_missions,
@@ -703,6 +761,11 @@ class AOYWindow(QMainWindow):
         self.open_mod_workspace(recent)
 
     def show_home(self):
+        if self.active_mod is not None:
+            try:
+                core.clear_workspace_undo(self.active_mod)
+            except (ValueError, OSError):
+                pass
         self.active_mod = None
         self.setWindowTitle("ASTRObjectify")
         self.screens.setCurrentWidget(self.home_screen)
@@ -713,6 +776,11 @@ class AOYWindow(QMainWindow):
 
     def open_mod_workspace(self, mod_folder):
         mod_folder = Path(mod_folder).expanduser().resolve()
+        if self.active_mod is not None and self.active_mod != mod_folder:
+            try:
+                core.clear_workspace_undo(self.active_mod)
+            except (ValueError, OSError):
+                pass
         self.active_mod = mod_folder
         try:
             core.ensure_select_marker(mod_folder)
@@ -1159,6 +1227,12 @@ class AOYWindow(QMainWindow):
             if rel
         }
         catalog_bases = [base for base in parts if base in catalog_owned]
+        scrap_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("scrap", [])
+            if rel
+        }
+        scrap_bases = [base for base in parts if base in scrap_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1169,7 +1243,8 @@ class AOYWindow(QMainWindow):
                        and base not in power_bases
                        and base not in stations_bases
                        and base not in canister_bases
-                       and base not in catalog_bases]
+                       and base not in catalog_bases
+                       and base not in scrap_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1212,6 +1287,9 @@ class AOYWindow(QMainWindow):
         if stations_bases or editors.get("stations"):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
+        if scrap_bases or editors.get("scrap"):
+            modules.append(("Shredder", "Scrap values",
+                            self.edit_scrap_values, "scrap"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -1252,7 +1330,7 @@ class AOYWindow(QMainWindow):
         self._refresh_undo_action()
 
     def _refresh_undo_action(self) -> None:
-        """Enable Undo only while a workspace backup exists."""
+        """Enable Undo while this mod has in-session history."""
         action = getattr(self, "undo_action", None)
         if action is None:
             return
@@ -1263,9 +1341,13 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError):
                 info = None
         action.setEnabled(info is not None)
-        action.setToolTip(
-            f"Undo the last save ({info.get('label')})" if info
-            else "Nothing to undo")
+        if info:
+            steps = int(info.get("steps") or 1)
+            action.setToolTip(
+                f"Undo the last save ({info.get('label')}); "
+                f"{steps} step{'s' if steps != 1 else ''} available")
+        else:
+            action.setToolTip("Nothing to undo")
 
     def _backup_before_save(self, label: str) -> None:
         """Snapshot the workspace so Edit > Undo can restore this save."""
@@ -1297,9 +1379,13 @@ class AOYWindow(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
         self._refresh_workspace()
+        remaining = core.undo_depth(self.active_mod) if self.active_mod else 0
+        suffix = (f"\n\n{remaining} earlier step(s) are still available."
+                  if remaining else "\n\nNo earlier steps remain.")
         QMessageBox.information(
             self, "Undo",
-            f"Restored the workspace to before {info.get('label', 'the last save')}.")
+            f"Restored the workspace to before {info.get('label', 'the last save')}."
+            + suffix)
 
     def _open_trade_module(self) -> None:
         table = self._mod_trade_table()
@@ -1381,7 +1467,8 @@ class AOYWindow(QMainWindow):
                  "generators": "generator", "plants": "tapper",
                  "missions": "mission", "research": "research",
                  "canisters": "canister", "catalog": "catalog",
-                 "power": "power", "stations": "station"}.get(kind, kind)
+                 "power": "power", "stations": "station",
+                 "scrap": "shredder"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -4490,6 +4577,245 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
+    def edit_scrap_values(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            entries = core.list_scrap_values(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read the Shredder",
+                                 str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not entries:
+            QMessageBox.information(
+                self, "Shredder",
+                "No Shredder scrap values were found in the game files.")
+            return
+
+        baseline = {core.normalize_item_path(entry.get("item_path")):
+                    float(entry.get("value") or 0)
+                    for entry in entries}
+        choices_cache: dict = {"items": None}
+
+        def item_choices() -> list:
+            if choices_cache["items"] is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    items = core.list_item_types()
+                except (ValueError, OSError):
+                    items = []
+                finally:
+                    QApplication.restoreOverrideCursor()
+                choices_cache["items"] = [
+                    (entry.get("display_name") or entry["name"], entry["path"])
+                    for entry in items]
+            return choices_cache["items"]
+
+        def make_combo(path: str = "") -> QComboBox:
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.setInsertPolicy(QComboBox.NoInsert)
+            combo.setMinimumWidth(320)
+            for display, value in item_choices():
+                combo.addItem(display, value)
+            if path:
+                index = combo.findData(path)
+                if index < 0:
+                    leaf = path.rstrip("/").rsplit("/", 1)[-1]
+                    for i in range(combo.count()):
+                        if str(combo.itemData(i) or "").rstrip("/").rsplit(
+                                "/", 1)[-1] == leaf:
+                            index = i
+                            break
+                if index < 0:
+                    combo.addItem(core.pretty_item_name(
+                        path.rsplit("/", 1)[-1]), path)
+                    index = combo.count() - 1
+                combo.setCurrentIndex(index)
+            completer = combo.completer()
+            if completer is not None:
+                completer.setFilterMode(Qt.MatchContains)
+                completer.setCaseSensitivity(Qt.CaseInsensitive)
+            return combo
+
+        def combo_path(combo: QComboBox) -> str:
+            path = str(combo.currentData() or "")
+            if not path:
+                index = combo.findText(combo.currentText())
+                if index >= 0:
+                    path = str(combo.itemData(index) or "")
+            return core.normalize_item_path(path)
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Shredder Scrap Values")
+        dialog.setMinimumSize(780, 600)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Scrap value is how much Scrap one item becomes when it is put "
+            "into the Shredder. Add, change, or remove items here."))
+
+        table = QTableWidget(0, 3)
+        table.setHorizontalHeaderLabels(["Item", "Scrap", ""])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        table.setColumnWidth(1, 150)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        table.setColumnWidth(2, 40)
+        table.verticalHeader().setVisible(False)
+        layout.addWidget(table, 1)
+
+        button_row = QHBoxLayout()
+        add_button = QPushButton("+ Add Item")
+        button_row.addWidget(add_button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
+
+        def remove_row(button: QPushButton) -> None:
+            for row in range(table.rowCount()):
+                if table.cellWidget(row, 2) is button:
+                    table.removeRow(row)
+                    return
+
+        def add_spin(value: float) -> QDoubleSpinBox:
+            spin = QDoubleSpinBox()
+            spin.setRange(0.0, 1000.0)
+            spin.setDecimals(2)
+            spin.setSingleStep(0.05)
+            spin.setValue(float(value))
+            return spin
+
+        def add_existing(entry: dict) -> None:
+            row = table.rowCount()
+            table.insertRow(row)
+            name_item = QTableWidgetItem(
+                entry.get("display_name") or entry.get("item_name")
+                or entry.get("item_path") or "")
+            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
+            name_item.setData(Qt.UserRole,
+                              core.normalize_item_path(entry.get("item_path")))
+            table.setItem(row, 0, name_item)
+            table.setCellWidget(row, 1, add_spin(float(entry.get("value") or 0)))
+            btn = QPushButton("✕")
+            btn.setObjectName("rowbtn")
+            btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
+            table.setCellWidget(row, 2, btn)
+
+        def add_new() -> None:
+            chooser = QDialog(dialog)
+            chooser.setWindowTitle("Add Shredder Item")
+            chooser.setMinimumWidth(480)
+            chooser_layout = QVBoxLayout(chooser)
+            chooser_layout.addWidget(QLabel(
+                "Choose an item that the Shredder should accept."))
+            combo = make_combo("")
+            chooser_layout.addWidget(combo)
+            chooser_buttons = QDialogButtonBox(
+                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            chooser_buttons.accepted.connect(chooser.accept)
+            chooser_buttons.rejected.connect(chooser.reject)
+            chooser_layout.addWidget(chooser_buttons)
+            if chooser.exec() != QDialog.Accepted:
+                return
+            path = combo_path(combo)
+            if not path:
+                return
+            for row in range(table.rowCount()):
+                cell = table.item(row, 0)
+                if cell is not None and str(cell.data(Qt.UserRole) or "") == path:
+                    QMessageBox.information(
+                        dialog, "Already Listed",
+                        "That item already has a Shredder scrap value.")
+                    return
+                widget = table.cellWidget(row, 0)
+                if isinstance(widget, QComboBox) and combo_path(widget) == path:
+                    QMessageBox.information(
+                        dialog, "Already Listed",
+                        "That item already has a Shredder scrap value.")
+                    return
+            name = path.rsplit("/", 1)[-1]
+            row = table.rowCount()
+            table.insertRow(row)
+            row_combo = make_combo(path)
+            row_combo.setEnabled(False)
+            table.setCellWidget(row, 0, row_combo)
+            table.setCellWidget(row, 1, add_spin(1.0))
+            btn = QPushButton("✕")
+            btn.setObjectName("rowbtn")
+            btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
+            table.setCellWidget(row, 2, btn)
+            table.scrollToBottom()
+
+        for entry in entries:
+            add_existing(entry)
+        add_button.clicked.connect(add_new)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def collect() -> list[dict]:
+            rows = []
+            seen: set[str] = set()
+            for row in range(table.rowCount()):
+                cell = table.item(row, 0)
+                widget = table.cellWidget(row, 0)
+                if cell is not None:
+                    path = core.normalize_item_path(cell.data(Qt.UserRole))
+                elif isinstance(widget, QComboBox):
+                    path = combo_path(widget)
+                else:
+                    continue
+                spin = table.cellWidget(row, 1)
+                if not path or path in seen or spin is None:
+                    continue
+                seen.add(path)
+                rows.append({"item_path": path,
+                             "value": float(spin.value())})
+            return rows
+
+        def on_save() -> None:
+            rows = collect()
+            changed = (len(rows) != len(baseline)
+                       or any(core.normalize_item_path(row["item_path"]) not in baseline
+                              or abs(float(row["value"])
+                                     - baseline[row["item_path"]]) > 1e-6
+                              for row in rows))
+            if not changed:
+                dialog.accept()
+                return
+            self._backup_before_save("Shredder Scrap Values")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                core.set_scrap_values(self.active_mod, rows)
+            except (ValueError, OSError) as exc:
+                core.discard_workspace_undo(self.active_mod)
+                self._refresh_undo_action()
+                QMessageBox.critical(dialog, "Could Not Save Shredder Values",
+                                     str(exc))
+                return
+            finally:
+                QApplication.restoreOverrideCursor()
+            try:
+                core.mark_workspace_editor(
+                    self.active_mod, "scrap",
+                    {core.SCRAP_CONVERSION_TABLE})
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Shredder Scrap Values",
+                f"Saved {len(rows)} Shredder scrap value(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
     def edit_catalog_costs(self) -> None:
         if self.active_mod is None:
             return
@@ -4759,6 +5085,8 @@ class AOYWindow(QMainWindow):
                     "Soil Centrifuge", "Atmospheric Condenser"]
         state = {
             "station": station if station in stations else stations[0],
+            "outputs": {},
+            "output_dirty": {},
             "recipe_edits": {},
             "soil_rows": [],
             "gas_paths": [],
@@ -4768,6 +5096,8 @@ class AOYWindow(QMainWindow):
             "gas_dirty": False,
         }
         choice_cache: dict = {"items": None}
+        usage_cache: dict = {"index": None}
+        recipe_cache: dict = {}
 
         def item_choices() -> list:
             if choice_cache["items"] is None:
@@ -4809,6 +5139,39 @@ class AOYWindow(QMainWindow):
                 completer.setCaseSensitivity(Qt.CaseInsensitive)
             return combo
 
+        def cached_recipe(path: str) -> list:
+            normalized = core.normalize_item_path(path)
+            if normalized not in recipe_cache:
+                try:
+                    recipe_cache[normalized] = core.read_item_recipe(
+                        self.active_mod, normalized)
+                except (ValueError, OSError):
+                    recipe_cache[normalized] = []
+            return recipe_cache[normalized]
+
+        def usage_for(path: str) -> list[str]:
+            normalized = core.normalize_item_path(path)
+            if usage_cache["index"] is None:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    usage_cache["index"] = core.recipe_usage_index(self.active_mod)
+                except (ValueError, OSError):
+                    usage_cache["index"] = {}
+                finally:
+                    QApplication.restoreOverrideCursor()
+            return list(usage_cache["index"].get(normalized) or [])
+
+        def load_outputs(station_name: str) -> list:
+            if station_name not in state["outputs"]:
+                try:
+                    outputs = core.list_station_outputs(
+                        station_name, self.active_mod)
+                except (ValueError, OSError):
+                    outputs = []
+                state["outputs"][station_name] = outputs
+                state["output_dirty"].setdefault(station_name, False)
+            return state["outputs"].get(station_name) or []
+
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Crafting Stations")
@@ -4847,24 +5210,32 @@ class AOYWindow(QMainWindow):
                             inner_widget.deleteLater()
                     sub.deleteLater()
 
+        def _pick_path(combo: QComboBox) -> str:
+            path = str(combo.currentData() or "")
+            if not path:
+                index = combo.findText(combo.currentText())
+                if index >= 0:
+                    path = str(combo.itemData(index) or "")
+            return path
+
         def build_recipe_editor() -> None:
-            try:
-                outputs = core.list_station_outputs(
-                    state["station"], self.active_mod)
-            except (ValueError, OSError) as exc:
-                host_layout.addWidget(QLabel(str(exc)))
-                return
-            if not outputs:
-                host_layout.addWidget(QLabel("No outputs were found for this station."))
-                return
+            outputs = load_outputs(state["station"])
+            host_layout.addWidget(QLabel("Outputs this station can craft:"))
+            output_row = QHBoxLayout()
             output_picker = QComboBox()
-            for item in outputs:
-                output_picker.addItem(
-                    item.get("display_name") or item["item_name"],
-                    item["asset_rel"])
-            output_by_rel = {item["asset_rel"]: item for item in outputs}
-            host_layout.addWidget(QLabel("Output item:"))
-            host_layout.addWidget(output_picker)
+            output_picker.setMinimumWidth(280)
+            output_row.addWidget(output_picker, 1)
+            add_output_btn = QPushButton("+ Add Output")
+            remove_output_btn = QPushButton("Remove Output")
+            output_row.addWidget(add_output_btn)
+            output_row.addWidget(remove_output_btn)
+            host_layout.addLayout(output_row)
+            shared_label = QLabel("")
+            shared_label.setWordWrap(True)
+            shared_label.setObjectName("detailHint")
+            host_layout.addWidget(shared_label)
+            host_layout.addWidget(QLabel(
+                "Recipe — the station uses the item's own ConstructionRecipe:"))
             table = QTableWidget(0, 3)
             table.setHorizontalHeaderLabels(["Ingredient", "Count", ""])
             table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -4900,6 +5271,21 @@ class AOYWindow(QMainWindow):
                 btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
                 table.setCellWidget(row, 2, btn)
 
+            def recipe_matches(desired: list, baseline: list) -> bool:
+                if len(desired) != len(baseline):
+                    return False
+                for left, right in zip(desired, baseline):
+                    if (core.normalize_item_path(left.get("item_path"))
+                            != core.normalize_item_path(right.get("item_path"))):
+                        return False
+                    try:
+                        if abs(float(left.get("count") or 0)
+                               - float(right.get("count") or 0)) > 1e-6:
+                            return False
+                    except (TypeError, ValueError):
+                        return False
+                return True
+
             def commit_recipe() -> None:
                 item = state.get("output")
                 if not item:
@@ -4910,40 +5296,171 @@ class AOYWindow(QMainWindow):
                     spin = table.cellWidget(row, 1)
                     if not isinstance(combo, QComboBox) or spin is None:
                         continue
-                    path = str(combo.currentData() or "")
-                    if not path:
-                        index = combo.findText(combo.currentText())
-                        if index >= 0:
-                            path = str(combo.itemData(index) or "")
+                    path = _pick_path(combo)
                     if path:
                         desired.append({"item_path": path,
                                         "count": float(spin.value())})
-                state["recipe_edits"][item["asset_rel"]] = {
-                    "export": item["export"], "desired": desired}
+                baseline = cached_recipe(item.get("item_path") or "")
+                current = state["outputs"].get(state["station"]) or []
+                if not any(core.normalize_item_path(entry.get("item_path"))
+                           == core.normalize_item_path(item.get("item_path"))
+                           for entry in current):
+                    # The output was removed while its recipe was on screen.
+                    state["recipe_edits"].pop(item["asset_rel"], None)
+                    return
+                if recipe_matches(desired, baseline):
+                    state["recipe_edits"].pop(item["asset_rel"], None)
+                else:
+                    state["recipe_edits"][item["asset_rel"]] = {
+                        "export": item["export"], "desired": desired}
 
-            def load_output() -> None:
+            def refresh_shared_label() -> None:
+                item = state.get("output")
+                if not item:
+                    shared_label.setText("")
+                    return
+                others = [label for label in usage_for(item.get("item_path"))
+                          if label != state["station"]]
+                if others:
+                    shared_label.setText(
+                        "⚠ This recipe is also shown by "
+                        + ", ".join(others)
+                        + ". Editing it changes every place it is used.")
+                else:
+                    shared_label.setText(
+                        "This recipe is only used by this station.")
+
+            def load_output(*_args) -> None:
                 commit_recipe()
-                item = output_by_rel.get(str(output_picker.currentData() or ""))
+                path = str(output_picker.currentData() or "")
+                item = next(
+                    (entry for entry in (state["outputs"].get(state["station"]) or [])
+                     if core.normalize_item_path(entry.get("item_path"))
+                     == core.normalize_item_path(path)), None)
                 state["output"] = item
                 table.setRowCount(0)
+                refresh_shared_label()
                 if not item:
+                    table.setEnabled(False)
+                    add_btn.setEnabled(False)
                     return
-                try:
-                    ingredients = core.read_station_recipe(
-                        self.active_mod, item["asset_rel"], item["export"])
-                except (ValueError, OSError) as exc:
-                    host_layout.addWidget(QLabel(str(exc)))
-                    return
+                table.setEnabled(True)
+                add_btn.setEnabled(True)
+                pending = state["recipe_edits"].get(item["asset_rel"])
+                if pending is not None:
+                    ingredients = pending.get("desired") or []
+                else:
+                    try:
+                        ingredients = core.read_station_recipe(
+                            self.active_mod, item["asset_rel"], item["export"])
+                    except (ValueError, OSError):
+                        ingredients = cached_recipe(item.get("item_path") or "")
                 for ingredient in ingredients:
                     add_ingredient(ingredient.get("item_name") or "",
                                    ingredient.get("item_path") or "",
                                    float(ingredient.get("count") or 1))
 
+            def refresh_output_picker(select: str = "") -> None:
+                current = select or str(output_picker.currentData() or "")
+                output_picker.blockSignals(True)
+                output_picker.clear()
+                for entry in state["outputs"].get(state["station"]) or []:
+                    output_picker.addItem(
+                        entry.get("display_name") or entry.get("item_name")
+                        or entry.get("item_path") or "",
+                        entry.get("item_path") or "")
+                index = output_picker.findData(current)
+                if index >= 0:
+                    output_picker.setCurrentIndex(index)
+                output_picker.blockSignals(False)
+                load_output()
+
+            def add_output() -> None:
+                chooser = QDialog(dialog)
+                chooser.setWindowTitle(f"Add {state['station']} Output")
+                chooser.setMinimumWidth(460)
+                chooser_layout = QVBoxLayout(chooser)
+                chooser_layout.addWidget(QLabel(
+                    "Choose an item. The station will use that item's own "
+                    "ConstructionRecipe."))
+                combo = make_item_combo("")
+                chooser_layout.addWidget(combo)
+                chooser_buttons = QDialogButtonBox(
+                    QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                chooser_buttons.accepted.connect(chooser.accept)
+                chooser_buttons.rejected.connect(chooser.reject)
+                chooser_layout.addWidget(chooser_buttons)
+                if chooser.exec() != QDialog.Accepted:
+                    return
+                path = _pick_path(combo)
+                if not path:
+                    return
+                normalized = core.normalize_item_path(path)
+                outputs_now = state["outputs"].get(state["station"]) or []
+                if any(core.normalize_item_path(entry.get("item_path")) == normalized
+                       for entry in outputs_now):
+                    QMessageBox.information(
+                        dialog, "Already an Output",
+                        "That item is already in this station's output list.")
+                    return
+                others = [label for label in usage_for(normalized)
+                          if label != state["station"]]
+                if others:
+                    if QMessageBox.question(
+                            dialog, "Shared Recipe",
+                            f"This item is already craftable at "
+                            f"{', '.join(others)}.\n\n"
+                            "A station output reuses the item's existing "
+                            "ConstructionRecipe, so editing the recipe here "
+                            "will also change it there. Add the output anyway?",
+                            QMessageBox.Yes | QMessageBox.No,
+                            QMessageBox.No) != QMessageBox.Yes:
+                        return
+                name = path.rstrip("/").rsplit("/", 1)[-1]
+                display = combo.currentText().strip() or core.pretty_item_name(name)
+                outputs_now.append({
+                    "item_path": normalized,
+                    "item_name": name,
+                    "display_name": display,
+                    "asset_rel": core.item_asset_rel(normalized),
+                    "export": core.item_export_name(normalized),
+                })
+                state["outputs"][state["station"]] = outputs_now
+                state["output_dirty"][state["station"]] = True
+                refresh_output_picker(normalized)
+
+            def remove_output() -> None:
+                outputs_now = state["outputs"].get(state["station"]) or []
+                path = core.normalize_item_path(output_picker.currentData())
+                item = next((entry for entry in outputs_now
+                             if core.normalize_item_path(entry.get("item_path"))
+                             == path), None)
+                if item is None:
+                    return
+                name = item.get("display_name") or item.get("item_name") or path
+                extra = ("\n\nThe station will have no outputs and will not "
+                         "craft anything." if len(outputs_now) == 1 else "")
+                if QMessageBox.question(
+                        dialog, "Remove Output",
+                        f"Remove {name} from {state['station']}?{extra}\n\n"
+                        "The item type itself is not deleted.",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No) != QMessageBox.Yes:
+                    return
+                state["recipe_edits"].pop(item.get("asset_rel") or "", None)
+                remaining = [entry for entry in outputs_now if entry is not item]
+                state["outputs"][state["station"]] = remaining
+                state["output_dirty"][state["station"]] = True
+                state["output"] = None
+                refresh_output_picker()
+
             add_btn.clicked.connect(lambda: add_ingredient("", "", 1.0))
-            output_picker.currentIndexChanged.connect(lambda _i: load_output())
+            output_picker.currentIndexChanged.connect(load_output)
+            add_output_btn.clicked.connect(add_output)
+            remove_output_btn.clicked.connect(remove_output)
             state["commit"] = commit_recipe
             state["output"] = None
-            load_output()
+            refresh_output_picker()
 
         def build_soil_editor() -> None:
             try:
@@ -5076,6 +5593,16 @@ class AOYWindow(QMainWindow):
             try:
                 # Apply every station the user touched, not just the one that
                 # happens to be selected when Save is pressed.
+                for station_name, dirty in state["output_dirty"].items():
+                    if not dirty:
+                        continue
+                    try:
+                        core.set_station_outputs(
+                            self.active_mod, station_name,
+                            state["outputs"].get(station_name) or [])
+                        owned.add(core.STATION_OUTPUT_LISTS[station_name])
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{station_name} outputs: {exc}")
                 for rel, payload in state["recipe_edits"].items():
                     try:
                         core.set_station_recipe(
@@ -5101,6 +5628,9 @@ class AOYWindow(QMainWindow):
             finally:
                 QApplication.restoreOverrideCursor()
             if errors:
+                if not owned:
+                    core.discard_workspace_undo(self.active_mod)
+                    self._refresh_undo_action()
                 QMessageBox.critical(dialog, "Could Not Save Station Recipes",
                                      "\n".join(errors[:12]))
                 return
@@ -5115,7 +5645,7 @@ class AOYWindow(QMainWindow):
                 pass
             self._refresh_workspace()
             QMessageBox.information(dialog, "Crafting Stations",
-                                    "Station recipes saved.")
+                                    "Station outputs and recipes saved.")
             dialog.accept()
 
         picker.currentIndexChanged.connect(rebuild)
@@ -5510,6 +6040,20 @@ class AOYWindow(QMainWindow):
         if not input_dir.is_dir():
             raise FileNotFoundError(f"Package folder not found: {input_dir}")
 
+        # Export always cleans safe, regenerable clutter first so temp files,
+        # orphaned sidecars and the old Undo folder never end up in the pak.
+        cleanup: list[str] = []
+        try:
+            cleanup.extend(core.cleanup_workspace(self.active_mod))
+        except (ValueError, OSError):
+            pass
+        try:
+            cleanup.extend(core.prune_workspace_editors(self.active_mod))
+        except (ValueError, OSError):
+            pass
+        if cleanup:
+            self._refresh_workspace()
+
         try:
             core.rebuild_integrator(self.active_mod)
             meta = core.read_mod_metafile(self.active_mod)
@@ -5525,7 +6069,7 @@ class AOYWindow(QMainWindow):
         if process.returncode != 0:
             error_msg = core.format_process_result(process) or f"repak exited with code {process.returncode}"
             raise RuntimeError(error_msg)
-        return output_pak
+        return output_pak, cleanup
 
     def _install_pak(self, output_pak: Path, parent=None):
         """Copy an already-built pak into the game's mods folder."""
@@ -5543,11 +6087,79 @@ class AOYWindow(QMainWindow):
         )
         return destination
 
+    def validate_mod(self):
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            result = core.validate_mod(self.active_mod, fix=True)
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Validate Mod", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        self._refresh_workspace()
+
+        issues = result.get("issues") or []
+        fixed = result.get("fixed") or []
+        errors = [issue for issue in issues
+                  if issue.get("severity") == "error"]
+        warnings = [issue for issue in issues
+                    if issue.get("severity") != "error"]
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Validate Mod")
+        dialog.setMinimumSize(760, 540)
+        layout = QVBoxLayout(dialog)
+        heading = QLabel(
+            "Validation passed" if not errors
+            else f"Validation found {len(errors)} error(s)")
+        heading.setObjectName("detailTitle")
+        layout.addWidget(heading)
+        summary = QLabel(
+            f"Checked {int(result.get('checked_assets') or 0)} asset(s). "
+            f"{len(errors)} error(s), {len(warnings)} warning(s). "
+            f"Safe cleanup fixed {len(fixed)} item(s).")
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+
+        issue_list = QListWidget()
+        if not issues:
+            item = QListWidgetItem("Everything looks good.")
+            item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
+            issue_list.addItem(item)
+        for issue in issues:
+            prefix = "Error" if issue.get("severity") == "error" else "Warning"
+            text = f"{prefix}: {issue.get('message')}"
+            path = str(issue.get("path") or "")
+            if path:
+                text += f"  [{path}]"
+            item = QListWidgetItem(text)
+            item.setForeground(QColor("#dc2626" if prefix == "Error"
+                                      else "#b45309"))
+            issue_list.addItem(item)
+        layout.addWidget(issue_list, 1)
+
+        if fixed:
+            layout.addWidget(QLabel("Automatically fixed:"))
+            fixed_list = QListWidget()
+            fixed_list.addItems(fixed)
+            fixed_list.setSelectionMode(QListWidget.NoSelection)
+            fixed_list.setMaximumHeight(130)
+            layout.addWidget(fixed_list)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def export_mod(self):
         if self.active_mod is None:
             return
         try:
-            output_pak = self._build_mod_pak()
+            output_pak, cleanup = self._build_mod_pak()
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
             return
@@ -5570,6 +6182,18 @@ class AOYWindow(QMainWindow):
         body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(body)
 
+        cleanup_label = QLabel(
+            f"Safe cleanup removed {len(cleanup)} item(s):" if cleanup
+            else "Safe cleanup: nothing needed to be removed.")
+        cleanup_label.setObjectName("detailHint")
+        layout.addWidget(cleanup_label)
+        if cleanup:
+            cleanup_list = QListWidget()
+            cleanup_list.addItems(cleanup)
+            cleanup_list.setSelectionMode(QListWidget.NoSelection)
+            cleanup_list.setMaximumHeight(150)
+            layout.addWidget(cleanup_list)
+
         hint = QLabel("Install it now, or close this window.")
         hint.setObjectName("detailHint")
         layout.addWidget(hint)
@@ -5591,7 +6215,18 @@ class AOYWindow(QMainWindow):
     def return_home(self):
         self.show_home()
 
+    def closeEvent(self, event):
+        try:
+            core.clear_all_undo()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
     def exit_app(self):
+        try:
+            core.clear_all_undo()
+        except Exception:
+            pass
         try:
             print("\n\n\nHope you enjoyed!\n\n\n")
         except (EOFError, OSError):

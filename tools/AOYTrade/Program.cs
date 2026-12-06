@@ -246,7 +246,7 @@ if (command == "display-names")
 
 if (command != "plants" && command != "generators"
     && command != "power-scan" && command != "research-scan"
-    && command != "catalog-scan"
+    && command != "catalog-scan" && command != "audit-assets"
     && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
@@ -594,6 +594,276 @@ if (command == "object-array-set")
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
         file = path, prop = arrayProp, count = rows.Count,
+    }));
+    return 0;
+}
+
+if (command == "scrap-table")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade scrap-table <ScrapConversionTable.uasset>");
+        return 2;
+    }
+    UAsset scrapAsset;
+    try { scrapAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var map = FindMapNamed(scrapAsset, "ScrapConversionTable");
+    if (map == null)
+    {
+        Console.Error.WriteLine("No ScrapConversionTable map found.");
+        return 4;
+    }
+    var items = new List<object>();
+    foreach (var kv in map.Value)
+    {
+        if (kv.Key is not ObjectPropertyData key || kv.Value is not FloatPropertyData value)
+            continue;
+        string name = ImportName(scrapAsset, key.Value.Index);
+        if (name.StartsWith("Default__", StringComparison.Ordinal))
+            name = name["Default__".Length..];
+        items.Add(new
+        {
+            item_ref = key.Value.Index,
+            item_name = name,
+            item_path = ImportPackagePath(scrapAsset, key.Value.Index),
+            value = value.Value,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, items }));
+    return 0;
+}
+
+if (command == "scrap-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade scrap-set <ScrapConversionTable.uasset> <items.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try { doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2])); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read scrap items: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Items must be a JSON array of { path, value }.");
+        return 2;
+    }
+    UAsset scrapAsset;
+    try { scrapAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var scrapMap = FindMapNamed(scrapAsset, "ScrapConversionTable");
+    if (scrapMap == null)
+    {
+        Console.Error.WriteLine("No ScrapConversionTable map found.");
+        return 4;
+    }
+
+    FPackageIndex EnsureImportLocal(string objectPath)
+    {
+        var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Object path must include a package and object name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : objectPath;
+        string className = objName.EndsWith("_C", StringComparison.Ordinal)
+            ? objName : objName + "_C";
+        FPackageIndex EnsurePackage(string pkg)
+        {
+            for (int i = 0; i < scrapAsset.Imports.Count; i++)
+            {
+                var imp = scrapAsset.Imports[i];
+                if (imp.ClassName?.ToString() == "Package" && imp.ObjectName.ToString() == pkg)
+                    return new FPackageIndex(-i - 1);
+            }
+            return scrapAsset.AddImport(new Import("/Script/CoreUObject", "Package",
+                new FPackageIndex(0), pkg, false, scrapAsset));
+        }
+        FPackageIndex packageRef = EnsurePackage(pkgPath);
+        for (int i = 0; i < scrapAsset.Imports.Count; i++)
+        {
+            var imp = scrapAsset.Imports[i];
+            if (imp.ObjectName.ToString() == className
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+                return new FPackageIndex(-i - 1);
+        }
+        return scrapAsset.AddImport(new Import("/Script/Engine",
+            "BlueprintGeneratedClass", packageRef, className, false, scrapAsset));
+    }
+
+    PropertyData? keyTemplate = null;
+    PropertyData? valueTemplate = null;
+    foreach (var kv in scrapMap.Value)
+    {
+        if (kv.Key is ObjectPropertyData && kv.Value is FloatPropertyData)
+        {
+            keyTemplate = kv.Key;
+            valueTemplate = kv.Value;
+            break;
+        }
+    }
+    var rows = new List<KeyValuePair<PropertyData, PropertyData>>();
+    foreach (var entry in doc.RootElement.EnumerateArray())
+    {
+        string objectPath = entry.TryGetProperty("path", out var pathEl)
+            ? (pathEl.GetString() ?? "") : "";
+        if (objectPath.Length == 0) continue;
+        float value = entry.TryGetProperty("value", out var valueEl)
+            ? (float)valueEl.GetDouble() : 0.0f;
+        if (float.IsNaN(value) || float.IsInfinity(value) || value < 0)
+        {
+            Console.Error.WriteLine($"Bad scrap value for {objectPath}: {value}");
+            return 4;
+        }
+        FPackageIndex itemRef;
+        try { itemRef = EnsureImportLocal(objectPath); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Could not import {objectPath}: {ex.Message}");
+            return 4;
+        }
+        PropertyData key = keyTemplate != null
+            ? (ObjectPropertyData)((ObjectPropertyData)keyTemplate).Clone()
+            : new ObjectPropertyData(new FName(scrapAsset, "ScrapConversionTable"));
+        ((ObjectPropertyData)key).Value = itemRef;
+        PropertyData val = valueTemplate != null
+            ? (FloatPropertyData)((FloatPropertyData)valueTemplate).Clone()
+            : new FloatPropertyData(new FName(scrapAsset, "ScrapConversionTable"));
+        ((FloatPropertyData)val).Value = value;
+        rows.Add(new KeyValuePair<PropertyData, PropertyData>(key, val));
+    }
+    scrapMap.Value.Clear();
+    foreach (var row in rows)
+        scrapMap.Value.Add(row.Key, row.Value);
+    try { scrapAsset.Write(path); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, count = rows.Count,
+    }));
+    return 0;
+}
+
+if (command == "audit-assets")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade audit-assets <content-root>");
+        return 2;
+    }
+    string contentRoot = Path.GetFullPath(args[1]);
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Content folder not found: {contentRoot}");
+        return 2;
+    }
+    var files = Directory.EnumerateFiles(contentRoot, "*.uasset",
+        SearchOption.AllDirectories)
+        .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+    var failures = new List<object>();
+    var valueIssues = new List<object>();
+    foreach (var file in files)
+    {
+        string rel = Path.GetRelativePath(contentRoot, file).Replace('\\', '/');
+        UAsset auditAsset;
+        try
+        {
+            auditAsset = new UAsset(file, EngineVersion.VER_UE4_27);
+            _ = auditAsset.Exports.Count;
+        }
+        catch (Exception ex)
+        {
+            failures.Add(new { rel, error = $"{ex.GetType().Name}: {ex.Message}" });
+            continue;
+        }
+        void CheckNumber(string propName, double number)
+        {
+            if (double.IsNaN(number) || double.IsInfinity(number))
+            {
+                valueIssues.Add(new { rel, prop = propName, value = number,
+                    message = $"{propName} is not a finite number." });
+                return;
+            }
+            if (propName == "Capacity" && number <= 0)
+                valueIssues.Add(new { rel, prop = propName, value = number,
+                    message = "Capacity must be greater than zero." });
+            else if (propName == "Chance" && (number < 0 || number > 1))
+                valueIssues.Add(new { rel, prop = propName, value = number,
+                    message = "Chance must be between 0 and 1." });
+            else if ((propName is "UnlockCost" or "TotalPointsPerInstance"
+                or "TotalResearchSecondsPerInstance" or "PowerOutput"
+                or "MaxPowerOutput" or "MinPowerOutput" or "Count")
+                && number < 0)
+                valueIssues.Add(new { rel, prop = propName, value = number,
+                    message = $"{propName} cannot be negative." });
+        }
+        void Walk(PropertyData prop, string context)
+        {
+            switch (prop)
+            {
+                case FloatPropertyData f:
+                    CheckNumber(prop.Name.ToString(), f.Value);
+                    break;
+                case IntPropertyData i:
+                    CheckNumber(prop.Name.ToString(), i.Value);
+                    break;
+                case StructPropertyData s:
+                    foreach (var child in s.Value)
+                        Walk(child, context + "." + prop.Name);
+                    break;
+                case ArrayPropertyData a:
+                    foreach (var child in a.Value)
+                        Walk(child, context + "." + prop.Name);
+                    break;
+                case MapPropertyData m:
+                    foreach (var kv in m.Value)
+                    {
+                        if (prop.Name.ToString() == "ScrapConversionTable"
+                            && kv.Value is FloatPropertyData scrapValue
+                            && (scrapValue.Value < 0 || float.IsNaN(scrapValue.Value)))
+                        {
+                            valueIssues.Add(new { rel, prop = prop.Name.ToString(),
+                                value = scrapValue.Value,
+                                message = "Scrap values cannot be negative." });
+                        }
+                        Walk(kv.Key, context + "." + prop.Name);
+                        Walk(kv.Value, context + "." + prop.Name);
+                    }
+                    break;
+            }
+        }
+        foreach (var export in auditAsset.Exports)
+        {
+            if (export is NormalExport normal && normal.Data != null)
+            {
+                foreach (var prop in normal.Data)
+                    Walk(prop, export.ObjectName.ToString());
+            }
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        assets = files.Count,
+        failures,
+        value_issues = valueIssues,
     }));
     return 0;
 }

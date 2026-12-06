@@ -635,7 +635,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -645,7 +645,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -680,7 +680,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -739,19 +739,50 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     return sorted(set(removed))
 
 
-UNDO_DIR = ".aoy_undo"
+LEGACY_UNDO_DIR = ".aoy_undo"
+
+# Undo history lives outside the workspace and outside the exported mod. It is
+# kept for the lifetime of this AOY process only, so closing the mod (or the
+# app) erases every step.
+_UNDO_ROOT: Path | None = None
+_UNDO_SESSIONS: dict[str, list[dict]] = {}
+_UNDO_CLEANUP_REGISTERED = False
 
 
-def _undo_dir(workspace: Path) -> Path:
-    return workspace / UNDO_DIR
+def _undo_key(workspace_path: str | Path) -> str:
+    return str(Path(workspace_path).expanduser().resolve())
+
+
+def _undo_root() -> Path:
+    global _UNDO_ROOT, _UNDO_CLEANUP_REGISTERED
+    if _UNDO_ROOT is None:
+        import tempfile
+        _UNDO_ROOT = Path(tempfile.mkdtemp(prefix="aoy-undo-"))
+        if not _UNDO_CLEANUP_REGISTERED:
+            import atexit
+            atexit.register(clear_all_undo)
+            _UNDO_CLEANUP_REGISTERED = True
+    return _UNDO_ROOT
+
+
+def _remove_undo_snapshot(info: dict) -> None:
+    snapshot = Path(str(info.get("_snapshot") or ""))
+    if snapshot.is_dir():
+        shutil.rmtree(snapshot, ignore_errors=True)
+
+
+def _public_undo_info(info: dict) -> dict:
+    return {key: value for key, value in info.items()
+            if not str(key).startswith("_")}
 
 
 def backup_workspace(workspace_path: str | Path, label: str,
                      root: str | Path | None = None) -> dict:
     """Snapshot the package folder and editor markers before a save.
 
-    The backup is single-level: saving again replaces it, so Undo always
-    restores the state immediately before the most recent save.
+    Every save adds a step to an in-session history. The snapshots are stored
+    in a temporary folder outside the mod and are deleted when the mod is
+    closed, the app exits, or the process ends.
     """
     workspace = _resolve_workspace(workspace_path, root)
     metafile = read_mod_metafile(workspace, root)
@@ -762,71 +793,692 @@ def backup_workspace(workspace_path: str | Path, label: str,
     if not package.is_dir():
         raise FileNotFoundError(f"Package folder not found: {package}")
 
-    undo = _undo_dir(workspace)
-    if undo.exists():
-        shutil.rmtree(undo)
-    undo.mkdir(parents=True)
-    shutil.copytree(package, undo / "package")
-    editors = _workspace_editors_path(workspace, root)
-    if editors.is_file():
-        shutil.copy2(editors, undo / "editors.json")
+    import tempfile
+    snapshot = Path(tempfile.mkdtemp(prefix="step-", dir=_undo_root()))
+    try:
+        shutil.copytree(package, snapshot / "package")
+        editors = _workspace_editors_path(workspace, root)
+        if editors.is_file():
+            shutil.copy2(editors, snapshot / "editors.json")
+    except Exception:
+        shutil.rmtree(snapshot, ignore_errors=True)
+        raise
     info = {
         "label": str(label or "last save"),
         "package_folder": package_name,
         "created": time.time(),
+        "_snapshot": str(snapshot),
     }
-    _write_json(undo / "undo.json", info)
-    return info
+    _UNDO_SESSIONS.setdefault(_undo_key(workspace), []).append(info)
+    return _public_undo_info(info)
 
 
 def workspace_undo_info(workspace_path: str | Path,
                         root: str | Path | None = None) -> dict | None:
-    """Return details about the pending Undo snapshot, if there is one."""
+    """Return details about the most recent in-session Undo step."""
     workspace = _resolve_workspace(workspace_path, root)
-    undo = _undo_dir(workspace)
-    if not (undo / "package").is_dir():
-        return None
-    try:
-        info = json.loads((undo / "undo.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(info, dict) or not info.get("package_folder"):
-        return None
-    return info
+    stack = _UNDO_SESSIONS.get(_undo_key(workspace)) or []
+    while stack:
+        info = stack[-1]
+        snapshot = Path(str(info.get("_snapshot") or ""))
+        if (snapshot / "package").is_dir():
+            public = _public_undo_info(info)
+            public["steps"] = len(stack)
+            return public
+        stack.pop()
+        _remove_undo_snapshot(info)
+    _UNDO_SESSIONS.pop(_undo_key(workspace), None)
+    return None
+
+
+def undo_depth(workspace_path: str | Path,
+               root: str | Path | None = None) -> int:
+    """Return how many in-session Undo steps are available."""
+    info = workspace_undo_info(workspace_path, root)
+    return int(info.get("steps") or 0) if info else 0
 
 
 def discard_workspace_undo(workspace_path: str | Path,
                            root: str | Path | None = None) -> None:
-    """Drop the pending Undo snapshot without restoring it."""
+    """Drop the newest Undo step without restoring it."""
     workspace = _resolve_workspace(workspace_path, root)
-    shutil.rmtree(_undo_dir(workspace), ignore_errors=True)
+    stack = _UNDO_SESSIONS.get(_undo_key(workspace)) or []
+    if stack:
+        _remove_undo_snapshot(stack.pop())
+    if not stack:
+        _UNDO_SESSIONS.pop(_undo_key(workspace), None)
 
 
 def restore_workspace_undo(workspace_path: str | Path,
                            root: str | Path | None = None) -> dict:
-    """Restore the package folder and editor markers from the last backup."""
+    """Restore the package folder and editor markers from the newest step."""
     workspace = _resolve_workspace(workspace_path, root)
     info = workspace_undo_info(workspace, root)
     if not info:
         raise FileNotFoundError("Nothing to undo.")
+    stack = _UNDO_SESSIONS.get(_undo_key(workspace)) or []
+    internal = stack[-1]
+    snapshot = Path(str(internal.get("_snapshot") or ""))
     package_name = str(info.get("package_folder") or "")
-    undo = _undo_dir(workspace)
-    backup_package = undo / "package"
+    backup_package = snapshot / "package"
     package = workspace / package_name
     if not backup_package.is_dir():
         raise FileNotFoundError("The Undo backup is incomplete.")
-    if package.exists():
-        shutil.rmtree(package)
-    shutil.copytree(backup_package, package)
 
-    editors_backup = undo / "editors.json"
-    editors = _workspace_editors_path(workspace, root)
-    if editors_backup.is_file():
-        shutil.copy2(editors_backup, editors)
-    else:
-        editors.unlink(missing_ok=True)
-    shutil.rmtree(undo, ignore_errors=True)
+    # Keep a rollback copy in the snapshot until the restore succeeds. If the
+    # copy is interrupted, the user can retry without losing the undo step.
+    rollback = snapshot / "rollback"
+    shutil.rmtree(rollback, ignore_errors=True)
+    try:
+        if package.exists():
+            shutil.copytree(package, rollback)
+        if package.exists():
+            shutil.rmtree(package)
+        shutil.copytree(backup_package, package)
+
+        editors_backup = snapshot / "editors.json"
+        editors = _workspace_editors_path(workspace, root)
+        if editors_backup.is_file():
+            shutil.copy2(editors_backup, editors)
+        else:
+            editors.unlink(missing_ok=True)
+    except Exception:
+        if rollback.is_dir():
+            shutil.rmtree(package, ignore_errors=True)
+            try:
+                shutil.copytree(rollback, package)
+            except OSError:
+                pass
+        raise
+    stack.pop()
+    _remove_undo_snapshot(internal)
+    if not stack:
+        _UNDO_SESSIONS.pop(_undo_key(workspace), None)
     return info
+
+
+def clear_workspace_undo(workspace_path: str | Path,
+                         root: str | Path | None = None) -> None:
+    """Erase every Undo step for one mod (called when the mod is closed)."""
+    try:
+        workspace = _resolve_workspace(workspace_path, root)
+    except (ValueError, OSError):
+        workspace = Path(workspace_path).expanduser().resolve()
+    stack = _UNDO_SESSIONS.pop(_undo_key(workspace), [])
+    for info in stack:
+        _remove_undo_snapshot(info)
+
+
+def clear_all_undo() -> None:
+    """Erase all Undo history and the temporary snapshot folder."""
+    global _UNDO_ROOT
+    for stack in list(_UNDO_SESSIONS.values()):
+        for info in stack:
+            _remove_undo_snapshot(info)
+    _UNDO_SESSIONS.clear()
+    if _UNDO_ROOT is not None:
+        shutil.rmtree(_UNDO_ROOT, ignore_errors=True)
+        _UNDO_ROOT = None
+
+
+JUNK_FILE_NAMES = {
+    "thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db",
+}
+JUNK_FILE_SUFFIXES = (
+    ".tmp", ".temp", ".bak", ".backup", ".orig", ".rej", ".log",
+    ".pyc", ".pyo", ".swp", ".swo",
+)
+
+
+def _is_junk_file(name: str) -> bool:
+    lowered = name.casefold()
+    return (lowered in JUNK_FILE_NAMES
+            or lowered.startswith("~$")
+            or lowered.endswith(JUNK_FILE_SUFFIXES))
+
+
+def cleanup_workspace(workspace_path: str | Path,
+                      root: str | Path | None = None) -> list[str]:
+    """Delete safe, regenerable clutter from a mod workspace.
+
+    Only filesystem junk is removed here: temp files, orphaned sidecars,
+    empty folders and the old persistent Undo folder. Mod content is never
+    deleted.
+    """
+    workspace = _resolve_workspace(workspace_path, root)
+    removed: list[str] = []
+
+    legacy = workspace / LEGACY_UNDO_DIR
+    if legacy.is_dir() and not legacy.is_symlink():
+        shutil.rmtree(legacy, ignore_errors=True)
+        removed.append(f"Removed old Undo folder {LEGACY_UNDO_DIR}/")
+
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        return removed
+    package = workspace / package_name
+    if not package.is_dir():
+        return removed
+
+    for dirpath, dirnames, filenames in os.walk(package, topdown=False):
+        current = Path(dirpath)
+        for name in list(dirnames):
+            child = current / name
+            if child.name.casefold() == LEGACY_UNDO_DIR.casefold():
+                shutil.rmtree(child, ignore_errors=True)
+                removed.append(
+                    f"Removed old Undo folder {child.relative_to(package).as_posix()}/")
+                dirnames.remove(name)
+        for name in filenames:
+            file = current / name
+            if file.is_symlink() or not file.is_file():
+                continue
+            rel = file.relative_to(package).as_posix()
+            if _is_junk_file(name):
+                try:
+                    file.unlink()
+                    removed.append(f"Deleted temp file {rel}")
+                except OSError:
+                    pass
+                continue
+            if file.suffix.casefold() in (".uexp", ".ubulk"):
+                if not file.with_suffix(".uasset").is_file():
+                    try:
+                        file.unlink()
+                        removed.append(f"Deleted orphaned {file.suffix[1:]} {rel}")
+                    except OSError:
+                        pass
+        if current != package:
+            try:
+                current.rmdir()
+                removed.append(
+                    f"Deleted empty folder {current.relative_to(package).as_posix()}/")
+            except OSError:
+                pass
+    return removed
+
+
+def prune_workspace_editors(workspace_path: str | Path,
+                            root: str | Path | None = None) -> list[str]:
+    """Remove editor-marker entries whose asset is no longer in the mod."""
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        return []
+    package = workspace / package_name
+    data = read_workspace_editors(workspace, root)
+    if not data:
+        return []
+    changed = False
+    removed: list[str] = []
+    pruned: dict[str, list[str]] = {}
+    for editor, rels in data.items():
+        kept = []
+        for rel in rels:
+            text = str(rel).replace("\\", "/")
+            if text.startswith("__") or not text.casefold().endswith(".uasset"):
+                # Non-asset markers (such as the printer compatibility flag)
+                # carry no file, so they are never stale.
+                kept.append(rel)
+                continue
+            target = package / Path(text)
+            if target.is_file() and not target.is_symlink():
+                kept.append(rel)
+            else:
+                changed = True
+                removed.append(f"Removed stale editor entry: {editor} / {rel}")
+        if kept:
+            pruned[editor] = kept
+    if not changed:
+        return []
+    marker = _workspace_editors_path(workspace, root)
+    if pruned:
+        _write_json(marker, pruned)
+    else:
+        marker.unlink(missing_ok=True)
+    return removed
+
+
+def _asset_exists_in_mod_or_game(ref: str, package: Path,
+                                 extracted: Path) -> bool:
+    text = str(ref or "").split(".")[0].strip()
+    if not text.startswith("/Game/"):
+        return False
+    if text.startswith("/Game/Mods/"):
+        target = package / "Game" / (text[len("/Game/"):] + ".uasset")
+        return target.is_file()
+    rel = item_asset_rel(text)
+    if not rel:
+        return False
+    return (package / rel).is_file() or (extracted / rel).is_file()
+
+
+def _issue(issues: list[dict], severity: str, message: str,
+           path: str = "") -> None:
+    issues.append({"severity": severity, "message": message, "path": path})
+
+
+def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
+                 fix: bool = True) -> dict:
+    """Check the whole workspace and optionally auto-fix safe junk.
+
+    Returns a report with ``issues`` (error/warning), ``fixed`` (safe changes
+    that were made) and a few counters for the summary dialog.
+    """
+    issues: list[dict] = []
+    fixed: list[str] = []
+    checked_assets = 0
+    try:
+        workspace = _resolve_workspace(workspace_path, root)
+    except (ValueError, OSError) as exc:
+        _issue(issues, "error", f"Could not open the workspace: {exc}")
+        return {"issues": issues, "fixed": fixed, "checked_assets": 0}
+
+    if not (workspace / SELECT_MARKER).is_file():
+        if fix:
+            try:
+                ensure_select_marker(workspace, root)
+                fixed.append(f"Created missing {SELECT_MARKER}")
+            except OSError as exc:
+                _issue(issues, "error", f"Could not create {SELECT_MARKER}: {exc}")
+        else:
+            _issue(issues, "error", f"Missing {SELECT_MARKER} marker.")
+
+    try:
+        metafile = read_mod_metafile(workspace, root)
+    except (ValueError, OSError) as exc:
+        _issue(issues, "error", f"Could not read the mod metadata: {exc}")
+        return {"issues": issues, "fixed": fixed, "checked_assets": 0}
+
+    priority = int(metafile.get("priority") or 0)
+    mod_name = str(metafile.get("mod_name") or workspace.name)
+    version = str(metafile.get("version") or "")
+    package_name = str(metafile.get("package_folder") or "")
+    if priority > 998:
+        _issue(issues, "error",
+               f"Priority {priority} is above the allowed maximum of 998. "
+               "999 is reserved for the mod integrator.")
+    try:
+        _validate_mod_version(version)
+    except ValueError as exc:
+        _issue(issues, "error", str(exc))
+    if not package_name:
+        _issue(issues, "error", "No package folder was found in this workspace.")
+        return {"issues": issues, "fixed": fixed, "checked_assets": 0}
+    package = workspace / package_name
+    if not package.is_dir():
+        _issue(issues, "error", f"Package folder is missing: {package_name}")
+        return {"issues": issues, "fixed": fixed, "checked_assets": 0}
+
+    expected_folder = _package_folder_name(priority, mod_name, version)
+    if expected_folder != package_name:
+        _issue(issues, "warning",
+               f"Package folder is named {package_name}, but its metadata "
+               f"implies {expected_folder}. This is safe but unusual.")
+
+    if fix:
+        try:
+            fixed.extend(cleanup_workspace(workspace, root))
+        except (ValueError, OSError) as exc:
+            _issue(issues, "warning", f"Cleanup could not finish: {exc}")
+        try:
+            fixed.extend(prune_workspace_editors(workspace, root))
+        except (ValueError, OSError) as exc:
+            _issue(issues, "warning", f"Could not prune editor entries: {exc}")
+
+    metadata_path = package / "metadata.json"
+    metadata: dict = {}
+    if not metadata_path.is_file():
+        if fix:
+            try:
+                rebuild_integrator(workspace, root)
+                fixed.append("Created missing package metadata.json")
+            except (ValueError, OSError) as exc:
+                _issue(issues, "error", f"Could not create metadata.json: {exc}")
+        else:
+            _issue(issues, "error", "Package metadata.json is missing.")
+    else:
+        try:
+            loaded = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(loaded, dict):
+                raise ValueError("metadata.json must contain a JSON object")
+            metadata = loaded
+        except (OSError, ValueError) as exc:
+            _issue(issues, "error", f"Could not read metadata.json: {exc}")
+    if metadata:
+        if metadata.get("mod_id") and metadata["mod_id"] != mod_name:
+            _issue(issues, "warning",
+                   f"metadata.json mod_id is {metadata['mod_id']}, but the "
+                   f"workspace is {mod_name}.")
+        if metadata.get("version") and metadata["version"] != version:
+            _issue(issues, "warning",
+                   f"metadata.json version is {metadata['version']}, but the "
+                   f"folder version is {version}.")
+        sync = metadata.get("sync")
+        if sync not in (None, "server", "client", "serverclient", "both"):
+            _issue(issues, "warning", f"Unknown compatibility setting: {sync}")
+
+    integrator = metadata.get("integrator") if metadata else None
+    if integrator is not None and not isinstance(integrator, dict):
+        _issue(issues, "error", "integrator in metadata.json must be an object.")
+    elif isinstance(integrator, dict):
+        entries = integrator.get("item_list_entries")
+        if entries is not None and not isinstance(entries, dict):
+            _issue(issues, "error",
+                   "integrator.item_list_entries must be an object.")
+        elif isinstance(entries, dict):
+            extracted = get_extracted_game_path(root)
+            for target, props in entries.items():
+                if not str(target).startswith("/Game/"):
+                    _issue(issues, "warning",
+                           f"Integrator target is not a game path: {target}")
+                if not isinstance(props, dict):
+                    _issue(issues, "error",
+                           f"Integrator target has invalid properties: {target}")
+                    continue
+                for prop, refs in props.items():
+                    if not isinstance(refs, list):
+                        _issue(issues, "error",
+                               f"Integrator {target}.{prop} must be a list.")
+                        continue
+                    for ref in refs:
+                        if not isinstance(ref, str) or not ref.startswith("/Game/"):
+                            _issue(issues, "error",
+                                   f"Integrator {target}.{prop} contains a bad "
+                                   f"reference: {ref}")
+                        elif not _asset_exists_in_mod_or_game(ref, package, extracted):
+                            _issue(issues, "warning",
+                                   f"Integrator reference was not found in the "
+                                   f"game or this mod: {ref}")
+
+    assets = sorted(package.rglob("*.uasset"))
+    for asset in assets:
+        if asset.is_symlink() or not asset.is_file():
+            continue
+        rel = asset.relative_to(package).as_posix()
+        if not asset.with_suffix(".uexp").is_file():
+            _issue(issues, "error",
+                   f"Asset is missing its .uexp sidecar: {rel}", rel)
+    for sidecar in list(package.rglob("*.uexp")) + list(package.rglob("*.ubulk")):
+        if not sidecar.with_suffix(".uasset").is_file():
+            _issue(issues, "warning",
+                   f"Orphaned {sidecar.suffix[1:]} file: "
+                   f"{sidecar.relative_to(package).as_posix()}")
+
+    if assets:
+        try:
+            audit = _aoytrade_json("audit-assets", package, timeout=1800)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "warning",
+                   f"Could not parse every asset with AOYTrade: {exc}")
+        else:
+            checked_assets = int(audit.get("assets") or len(assets))
+            for failure in audit.get("failures", []):
+                _issue(issues, "error",
+                       f"Unreadable asset: {failure.get('rel')} "
+                       f"({failure.get('error')})",
+                       str(failure.get("rel") or ""))
+            for finding in audit.get("value_issues", []):
+                _issue(issues, "error",
+                       f"{finding.get('message')} "
+                       f"[{finding.get('rel')}]",
+                       str(finding.get("rel") or ""))
+
+    editors = read_workspace_editors(workspace, root)
+    if not editors:
+        _issue(issues, "warning",
+               "No editor has saved anything in this mod yet.")
+
+    if "trade" in editors or (package / "Astro/Content/Globals"
+                              / f"{TRADE_VALUE_TABLE_LEAF}.uasset").is_file():
+        table = package / "Astro/Content/Globals" / f"{TRADE_VALUE_TABLE_LEAF}.uasset"
+        if table.is_file():
+            try:
+                sections = read_trade_sections(table)
+            except (ValueError, OSError) as exc:
+                _issue(issues, "error", f"Could not read the Trade Platform table: {exc}")
+            else:
+                if not sections:
+                    _issue(issues, "warning",
+                           "The Trade Platform table has no categories.")
+                for section in sections:
+                    seen_rows: set[str] = set()
+                    for row in section.get("rows") or []:
+                        path = normalize_item_path(row.get("path"))
+                        if path in seen_rows:
+                            _issue(issues, "warning",
+                                   f"Duplicate trade row: {path}")
+                        seen_rows.add(path)
+                        try:
+                            value = float(row.get("value"))
+                        except (TypeError, ValueError):
+                            _issue(issues, "error",
+                                   f"Trade value is not a number: {path}")
+                        else:
+                            if value < 0:
+                                _issue(issues, "error",
+                                       f"Negative trade value: {path}")
+
+    staged_stations = [station for station, rel in STATION_OUTPUT_LISTS.items()
+                       if (package / rel).is_file()]
+    if staged_stations:
+        usage = recipe_usage_index(workspace, root)
+        shared: list[str] = []
+        for station in staged_stations:
+            rel = STATION_OUTPUT_LISTS[station]
+            try:
+                outputs = list_station_outputs(station, workspace, root)
+            except (ValueError, OSError) as exc:
+                _issue(issues, "error",
+                       f"Could not read {station} outputs: {exc}")
+                continue
+            if not outputs:
+                _issue(issues, "warning",
+                       f"{station} has no output items.")
+            seen_outputs: set[str] = set()
+            for item in outputs:
+                path = normalize_item_path(item.get("item_path"))
+                name = item.get("display_name") or item.get("item_name") or path
+                if path in seen_outputs:
+                    _issue(issues, "error",
+                           f"{station} lists the same output twice: {name}")
+                seen_outputs.add(path)
+                try:
+                    recipe = read_station_recipe(
+                        workspace, item["asset_rel"], item["export"], root)
+                except (ValueError, OSError) as exc:
+                    _issue(issues, "error",
+                           f"Could not read the {name} recipe: {exc}")
+                    continue
+                if not recipe:
+                    _issue(issues, "warning",
+                           f"{name} is a {station} output but has no ingredients.")
+                for ingredient in recipe:
+                    try:
+                        count = float(ingredient.get("count") or 0)
+                    except (TypeError, ValueError):
+                        count = 0
+                    if count <= 0:
+                        _issue(issues, "error",
+                               f"{name} has an ingredient with a non-positive count.")
+                labels = [label for label in usage.get(path, [])
+                          if label != station]
+                if labels:
+                    shared.append(f"{name} ({', '.join(labels)})")
+        if shared:
+            preview = "; ".join(shared[:8])
+            if len(shared) > 8:
+                preview += f"; and {len(shared) - 8} more"
+            _issue(issues, "warning",
+                   "These station outputs reuse a recipe that another printer or "
+                   f"station also shows, so editing that recipe changes both: {preview}")
+
+    station_lists = set(STATION_OUTPUT_LISTS.values())
+    for rel in (editors.get("stations") or []):
+        text = str(rel).replace("\\", "/")
+        if not text.casefold().endswith(".uasset") or text in station_lists:
+            continue
+        target = package / text
+        if not target.is_file():
+            _issue(issues, "warning",
+                   f"Station recipe file is missing: {text}", text)
+            continue
+        export = item_export_name(_item_path_for_asset_rel(text))
+        if not export:
+            continue
+        try:
+            recipe = read_asset_recipe(target, export)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "warning",
+                   f"Could not read the station recipe asset {text}: {exc}", text)
+            continue
+        if not recipe:
+            _issue(issues, "warning",
+                   f"Station recipe asset has no ingredients: {text}", text)
+        for ingredient in recipe:
+            try:
+                count = float(ingredient.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count <= 0:
+                _issue(issues, "error",
+                       f"Station recipe asset has a non-positive ingredient "
+                       f"count: {text}", text)
+
+    if "scrap" in editors or (package / SCRAP_CONVERSION_TABLE).is_file():
+        try:
+            scrap = list_scrap_values(workspace, root)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "error", f"Could not read the Shredder table: {exc}")
+        else:
+            if not scrap:
+                _issue(issues, "warning", "The Shredder table has no items.")
+            seen_scrap: set[str] = set()
+            for entry in scrap:
+                path = normalize_item_path(entry.get("item_path"))
+                name = entry.get("display_name") or path
+                if path in seen_scrap:
+                    _issue(issues, "warning",
+                           f"Shredder lists the same item twice: {name}")
+                seen_scrap.add(path)
+                if float(entry.get("value") or 0) < 0:
+                    _issue(issues, "error",
+                           f"Shredder value is negative: {name}")
+
+    if "canisters" in editors:
+        try:
+            canisters = list_canister_capacities(workspace, root)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "error", f"Could not read canister capacities: {exc}")
+        else:
+            for canister in canisters:
+                if float(canister.get("capacity") or 0) <= 0:
+                    _issue(issues, "error",
+                           f"Canister capacity must be positive: {canister.get('name')}")
+
+    if "catalog" in editors:
+        for rel in editors.get("catalog") or []:
+            target = package / rel
+            if not target.is_file():
+                continue
+            value = _first_number_prop(target, "UnlockCost")
+            if value is None:
+                _issue(issues, "warning",
+                       f"Catalog asset has no UnlockCost: {rel}")
+            elif value < 0:
+                _issue(issues, "error",
+                       f"Catalog cost is negative: {rel}")
+
+    if "research" in editors:
+        for rel in editors.get("research") or []:
+            target = package / rel
+            if not target.is_file():
+                continue
+            points = _first_number_prop(target, "TotalPointsPerInstance")
+            seconds = _first_number_prop(target, "TotalResearchSecondsPerInstance")
+            if points is not None and points < 0:
+                _issue(issues, "error", f"Research bytes are negative: {rel}")
+            if seconds is not None and seconds < 0:
+                _issue(issues, "error", f"Research time is negative: {rel}")
+
+    plan_path = workspace / ".aoy_missions.json"
+    if plan_path.is_file():
+        try:
+            plan_data = json.loads(plan_path.read_text(encoding="utf-8"))
+            if isinstance(plan_data, dict):
+                missions = plan_data.get("missions")
+            else:
+                missions = plan_data
+            if not isinstance(missions, list):
+                raise ValueError("mission plan must contain a list of missions")
+            ids: set[str] = set()
+            for mission in missions:
+                if not isinstance(mission, dict):
+                    continue
+                mission_id = str(mission.get("id") or "").strip()
+                if mission_id:
+                    if mission_id in ids:
+                        _issue(issues, "warning",
+                               f"Duplicate mission ID: {mission_id}")
+                    ids.add(mission_id)
+            for mission in missions:
+                if not isinstance(mission, dict):
+                    _issue(issues, "error", "Mission plan contains a non-object entry.")
+                    continue
+                mission_id = str(mission.get("id") or "").strip()
+                if not mission_id:
+                    _issue(issues, "error", "A mission has no ID.")
+                if not str(mission.get("title") or "").strip():
+                    _issue(issues, "warning",
+                           f"Mission {mission_id or '(no ID)'} has no title.")
+                for task in mission.get("tasks") or []:
+                    try:
+                        value = float(task.get("value") or 0)
+                    except (TypeError, ValueError):
+                        value = 0
+                    if value <= 0:
+                        _issue(issues, "warning",
+                               f"Mission {mission_id or '(no ID)'} has a task "
+                               "with a non-positive value.")
+                for reward in mission.get("rewards") or []:
+                    try:
+                        count = float(reward.get("count") or 0)
+                    except (TypeError, ValueError):
+                        count = 0
+                    if count <= 0:
+                        _issue(issues, "warning",
+                               f"Mission {mission_id or '(no ID)'} has a reward "
+                               "with a non-positive count.")
+                for dependency in mission.get("dependencies") or []:
+                    if str(dependency) not in ids:
+                        _issue(issues, "warning",
+                               f"Mission {mission_id or '(no ID)'} depends on "
+                               f"an unknown or later mission: {dependency}")
+        except (OSError, ValueError) as exc:
+            _issue(issues, "error", f"Could not read the mission plan: {exc}")
+
+    root_known = {SELECT_MARKER, LEGACY_UNDO_DIR, WORKSPACE_EDITORS_FILE,
+                  ".aoy_missions.json", "versions", package_name}
+    try:
+        for entry in workspace.iterdir():
+            if entry.name not in root_known and not entry.name.startswith("."):
+                _issue(issues, "warning",
+                       f"Unexpected file or folder at the workspace root: {entry.name}")
+    except OSError:
+        pass
+
+    if _find_repak() is None:
+        _issue(issues, "warning",
+               "repak was not found; Export needs it to build the .pak file.")
+    return {
+        "issues": issues,
+        "fixed": fixed,
+        "checked_assets": checked_assets,
+        "priority": priority,
+        "package": package_name,
+    }
 
 
 def index_game_assets(root: str | Path | None = None) -> list[str]:
@@ -968,6 +1620,7 @@ def rebuild_integrator(workspace_path: str | Path,
 
 
 TRADE_VALUE_TABLE_LEAF = "ItemTradeValueTable"
+SCRAP_CONVERSION_TABLE = "Astro/Content/Globals/ScrapConversionTable.uasset"
 
 
 def pretty_item_name(leaf: str) -> str:
@@ -1573,37 +2226,84 @@ RESOURCE_TRADE_CATEGORIES = ("Minables", "Intermediates", "Composites", "Gases")
 
 
 def _scrap_conversion_values(root: str | Path | None = None) -> dict[str, tuple[str, float]]:
-    """Map item object path -> (item name, scrap value) from ScrapConversionTable."""
+    """Map item path -> (item name, scrap value) from ScrapConversionTable."""
     extracted = get_extracted_game_path(root)
-    asset = (extracted / "Astro" / "Content" / "Globals"
-             / "ScrapConversionTable.uasset")
+    asset = extracted / SCRAP_CONVERSION_TABLE
     if not asset.is_file():
         return {}
-    imports = _aoytrade_json("imports", asset).get("imports", [])
-
-    def resolve(ref):
-        try:
-            index = -int(ref) - 1
-        except (TypeError, ValueError):
-            return {}
-        return imports[index] if 0 <= index < len(imports) else {}
-
     values: dict[str, tuple[str, float]] = {}
-    for row in _aoytrade_json("dump", asset).get("rows", []):
-        prop = row.get("prop") or {}
-        if prop.get("name") != "ScrapConversionTable":
+    for item in _aoytrade_json("scrap-table", asset).get("items", []):
+        if not isinstance(item, dict):
             continue
-        for entry in prop.get("entries", []):
-            info = resolve(entry.get("key", {}).get("value"))
-            name = info.get("item_name") or ""
-            path = info.get("object_path") or ""
-            try:
-                value = float(entry.get("value", {}).get("value"))
-            except (TypeError, ValueError):
-                continue
-            if name and path and not name.startswith("Default__"):
-                values[path] = (name, value)
+        name = str(item.get("item_name") or "").removeprefix("Default__")
+        path = normalize_item_path(item.get("item_path"))
+        try:
+            value = float(item.get("value"))
+        except (TypeError, ValueError):
+            continue
+        if name and path.startswith("/Game/"):
+            values[path] = (name, value)
     return values
+
+
+def list_scrap_values(workspace_path=None,
+                      root: str | Path | None = None) -> list[dict]:
+    """Return the Shredder's item-to-scrap table."""
+    source = _staged_or_game(workspace_path, SCRAP_CONVERSION_TABLE, root)
+    if not source.is_file():
+        return []
+    data = _aoytrade_json("scrap-table", source)
+    items = [item for item in data.get("items", []) if isinstance(item, dict)]
+    entries = []
+    for item in items:
+        path = normalize_item_path(item.get("item_path"))
+        if not path.startswith("/Game/"):
+            continue
+        try:
+            value = float(item.get("value"))
+        except (TypeError, ValueError):
+            continue
+        entries.append({
+            "item_path": path,
+            "item_name": str(item.get("item_name") or "").removeprefix("Default__"),
+            "value": value,
+        })
+    names = item_display_names([{"path": entry["item_path"]} for entry in entries], root)
+    for entry in entries:
+        entry["display_name"] = (names.get(entry["item_path"])
+                                 or pretty_item_name(entry["item_name"]))
+    entries.sort(key=lambda entry: entry["display_name"].casefold())
+    return entries
+
+
+def set_scrap_values(workspace_path, rows: list[dict],
+                     root: str | Path | None = None) -> dict:
+    """Stage the Shredder table and replace its values."""
+    payload = []
+    seen: set[str] = set()
+    for row in rows:
+        path = normalize_item_path(row.get("item_path"))
+        if not path.startswith("/Game/") or path in seen:
+            continue
+        try:
+            value = float(row.get("value"))
+        except (TypeError, ValueError):
+            continue
+        if value < 0:
+            raise ValueError("Scrap values cannot be negative.")
+        seen.add(path)
+        payload.append({"path": path, "value": value})
+    stage_game_asset(workspace_path, SCRAP_CONVERSION_TABLE, root)
+    staged = mod_game_asset(workspace_path, SCRAP_CONVERSION_TABLE, root)
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("scrap-set", staged, payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
 
 
 def _t1_packaged_items(root: str | Path | None = None) -> list[dict]:
@@ -2889,6 +3589,46 @@ def _item_path_for_asset_rel(rel: str) -> str:
     return ""
 
 
+def normalize_item_path(item_path: str | Path | None) -> str:
+    """Return the package path used to identify an item type.
+
+    Import maps can describe the same item as ``/Game/.../Copper`` or
+    ``/Game/.../Copper/Copper``. Both mean the package that owns Copper.
+    """
+    text = str(item_path or "").strip().replace("\\", "/").rstrip("/")
+    parts = text.split("/")
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        return "/".join(parts[:-1])
+    return text
+
+
+def item_asset_rel(item_path: str | Path | None) -> str:
+    """Convert an item package/object path to its game-relative asset path."""
+    path = normalize_item_path(item_path)
+    prefix = "/Game/"
+    if path.startswith(prefix):
+        return "Astro/Content/" + path[len(prefix):] + ".uasset"
+    return ""
+
+
+def item_export_name(item_path: str | Path | None) -> str:
+    path = normalize_item_path(item_path)
+    leaf = path.rstrip("/").rsplit("/", 1)[-1]
+    return f"Default__{leaf}_C" if leaf else ""
+
+
+def read_item_recipe(workspace_path, item_path: str | Path,
+                     root: str | Path | None = None) -> list[dict]:
+    """Read an item type's ConstructionRecipe ingredients."""
+    rel = item_asset_rel(item_path)
+    if not rel:
+        raise ValueError(f"Not an item type path: {item_path}")
+    source = _staged_or_game(workspace_path, rel, root)
+    if not source.is_file():
+        raise FileNotFoundError(f"Item type asset not found: {rel}")
+    return read_asset_recipe(source, item_export_name(item_path))
+
+
 def list_catalog_costs(workspace_path=None,
                        root: str | Path | None = None) -> list[dict]:
     """Return catalog unlock costs (bytes) for every unlockable item."""
@@ -2992,6 +3732,76 @@ def set_station_recipe(workspace_path, asset_rel: str, export: str,
     stage_game_asset(workspace_path, asset_rel, root)
     staged = mod_game_asset(workspace_path, asset_rel, root)
     return set_recipe_ingredients(staged, export, desired)
+
+
+STATION_OUTPUT_PROP = "ItemTypes"
+
+
+def set_station_outputs(workspace_path, station: str, items: list[dict],
+                        root: str | Path | None = None) -> dict:
+    """Replace one station's output item list.
+
+    An output entry uses the item type's existing ConstructionRecipe. The
+    station list only decides which recipes that station exposes.
+    """
+    rel = STATION_OUTPUT_LISTS.get(station)
+    if not rel:
+        raise ValueError(f"Unknown station: {station}")
+    paths: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        path = normalize_item_path(item.get("item_path") if isinstance(item, dict) else item)
+        if not path.startswith("/Game/") or path in seen:
+            continue
+        seen.add(path)
+        paths.append(path)
+    stage_game_asset(workspace_path, rel, root)
+    staged = mod_game_asset(workspace_path, rel, root)
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(paths, fh)
+        payload_file = Path(fh.name)
+    try:
+        return _aoytrade_json("object-array-set", staged,
+                              STATION_OUTPUT_PROP, payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
+def recipe_usage_index(workspace_path=None,
+                       root: str | Path | None = None) -> dict[str, list[str]]:
+    """Map each item path to the printers/stations that can craft it.
+
+    The game stores one ConstructionRecipe per item type, so adding an output
+    to a station reuses the recipe that a printer or another station may
+    already show.
+    """
+    usage: dict[str, list[str]] = {}
+
+    def add(item_path, label: str) -> None:
+        path = normalize_item_path(item_path)
+        if not path.startswith("/Game/"):
+            return
+        labels = usage.setdefault(path, [])
+        if label not in labels:
+            labels.append(label)
+
+    for printer in PRINTER_TARGETS:
+        try:
+            items = read_printer_recipes(printer, root)
+        except (ValueError, OSError):
+            continue
+        for item in items:
+            add(item.get("item_path"), printer)
+    for station in STATION_OUTPUT_LISTS:
+        try:
+            items = list_station_outputs(station, workspace_path, root)
+        except (ValueError, OSError):
+            continue
+        for item in items:
+            add(item.get("item_path"), station)
+    return usage
 
 
 def list_soil_conversions(workspace_path=None,
