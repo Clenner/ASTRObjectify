@@ -726,6 +726,10 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 set_printer_additions(workspace, printer, [], root)
             except (ValueError, OSError):
                 pass
+    # The mission plan lives beside the workspace, not in the package, so it
+    # has to be cleared here as well or the reverted missions come back.
+    if editor == "missions":
+        (workspace / MISSION_PLAN_FILE).unlink(missing_ok=True)
 
     # Remove folders that became empty, but never the package root itself.
     for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
@@ -800,6 +804,9 @@ def backup_workspace(workspace_path: str | Path, label: str,
         editors = _workspace_editors_path(workspace, root)
         if editors.is_file():
             shutil.copy2(editors, snapshot / "editors.json")
+        plan = workspace / MISSION_PLAN_FILE
+        if plan.is_file():
+            shutil.copy2(plan, snapshot / "missions.json")
     except Exception:
         shutil.rmtree(snapshot, ignore_errors=True)
         raise
@@ -882,6 +889,12 @@ def restore_workspace_undo(workspace_path: str | Path,
             shutil.copy2(editors_backup, editors)
         else:
             editors.unlink(missing_ok=True)
+        plan_backup = snapshot / "missions.json"
+        plan = workspace / MISSION_PLAN_FILE
+        if plan_backup.is_file():
+            shutil.copy2(plan_backup, plan)
+        else:
+            plan.unlink(missing_ok=True)
     except Exception:
         if rollback.is_dir():
             shutil.rmtree(package, ignore_errors=True)

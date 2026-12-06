@@ -5504,6 +5504,9 @@ class AOYWindow(QMainWindow):
                 btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
                 table.setCellWidget(row, 2, btn)
 
+            initial = [(core.normalize_item_path(entry.get("item_path")),
+                        int(entry.get("ratio") or 1)) for entry in rows]
+
             def commit_soil() -> None:
                 built = []
                 for row in range(table.rowCount()):
@@ -5520,7 +5523,9 @@ class AOYWindow(QMainWindow):
                         built.append({"item_path": path,
                                       "ratio": int(spin.value())})
                 state["soil_rows"] = built
-                state["soil_dirty"] = True
+                signature = [(core.normalize_item_path(row["item_path"]),
+                              int(row["ratio"])) for row in built]
+                state["soil_dirty"] = signature != initial
 
             for entry in rows:
                 add_soil_row(entry.get("display_name") or entry.get("item_name") or "",
@@ -5555,6 +5560,9 @@ class AOYWindow(QMainWindow):
                 cell.setCheckState(Qt.Checked)
                 table.setItem(row, 0, cell)
 
+            initial_gas = {core.normalize_item_path(item.get("item_path"))
+                           for item in gases}
+
             def commit_gas() -> None:
                 paths = []
                 for row in range(table.rowCount()):
@@ -5562,7 +5570,8 @@ class AOYWindow(QMainWindow):
                     if cell is not None and cell.checkState() == Qt.Checked:
                         paths.append(str(cell.data(Qt.UserRole) or ""))
                 state["gas_paths"] = paths
-                state["gas_dirty"] = True
+                chosen = {core.normalize_item_path(path) for path in paths}
+                state["gas_dirty"] = chosen != initial_gas
 
             state["commit"] = commit_gas
 
