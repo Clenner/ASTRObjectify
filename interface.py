@@ -1274,7 +1274,8 @@ class AOYWindow(QMainWindow):
         try:
             core.backup_workspace(self.active_mod, label)
         except (ValueError, OSError):
-            pass
+            return
+        self._refresh_undo_action()
 
     def undo_last_change(self) -> None:
         if self.active_mod is None:
@@ -4735,6 +4736,7 @@ class AOYWindow(QMainWindow):
                 return
             if changed == 0:
                 core.discard_workspace_undo(self.active_mod)
+                self._refresh_undo_action()
                 dialog.accept()
                 return
             try:
@@ -5104,6 +5106,7 @@ class AOYWindow(QMainWindow):
                 return
             if not owned:
                 core.discard_workspace_undo(self.active_mod)
+                self._refresh_undo_action()
                 dialog.accept()
                 return
             try:
