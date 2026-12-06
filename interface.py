@@ -66,6 +66,11 @@ MODULE_SYNC = {
     "generators": "both",
     "plants": "both",
     "missions": "both",
+    "research": "both",
+    "canisters": "both",
+    "catalog": "both",
+    "power": "both",
+    "stations": "both",
 }
 
 MODULE_SYNC_LABELS = {
@@ -158,9 +163,9 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
       make a new one.</li>
   <li><b>Pick what to change.</b> Use the <b>Registry</b> menu, or click a
       workspace tile: <b>Recipes</b> (Trade Platform, Printers),
-      <b>Power Generation</b> (Generators), <b>Resource Generation</b>
-      (Tapper) and <b>Missions</b>. The menu works even before you have saved
-      anything.</li>
+      <b>Power Generation</b> (Generators), <b>Resources</b> (Tapper,
+      Canisters), <b>Research</b> (Research Chamber, Catalog Costs) and
+      <b>Missions</b>. The menu works even before you have saved anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
       drag the dots/buttons to move things around.</li>
   <li><b>Save.</b> Click <b>Save</b> at the bottom of the editor. Nothing is
@@ -180,7 +185,13 @@ editing; right-click it for its options.</p>
   <li><b>Trade Platform</b> &mdash; saved trade values.</li>
   <li><b>Printers</b> &mdash; saved printer recipes or order changes.</li>
   <li><b>Generators</b> &mdash; saved power output and fuel lists.</li>
+  <li><b>Power</b> &mdash; saved solar, wind, RTG and battery values.</li>
   <li><b>Tapper</b> &mdash; saved plant growth, production and drops.</li>
+  <li><b>Canisters</b> &mdash; saved resource canister capacities.</li>
+  <li><b>Research</b> &mdash; saved research byte values and times.</li>
+  <li><b>Catalog</b> &mdash; saved catalog unlock costs.</li>
+  <li><b>Stations</b> &mdash; saved Smelting Furnace, Chemistry Lab, Soil
+      Centrifuge and Atmospheric Condenser recipes.</li>
   <li><b>Missions</b> &mdash; the custom mission asset and its objectives.</li>
   <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game files
       the mod ships. These are for looking around.</li>
@@ -206,12 +217,16 @@ red. Hover a dot to see its label.</p>
       generator power and fuel.</li>
   <li><b>Registry &rarr; Power Generation &rarr; Solar, Wind, RTG &amp;
       Batteries</b> &mdash; edit power output and battery capacity.</li>
-  <li><b>Registry &rarr; Resource Generation &rarr; Tapper</b> &mdash; edit how
+  <li><b>Registry &rarr; Resources &rarr; Tapper</b> &mdash; edit how
       plants grow and what they drop.</li>
+  <li><b>Registry &rarr; Resources &rarr; Canisters</b> &mdash; edit how much
+      each resource, gas and soil canister holds.</li>
   <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
       rewards and chains.</li>
-  <li><b>Registry &rarr; Research</b> &mdash; edit how many bytes each item
-      gives when researched.</li>
+  <li><b>Registry &rarr; Research &rarr; Research Chamber</b> &mdash; edit how
+      many bytes each item gives when researched.</li>
+  <li><b>Registry &rarr; Research &rarr; Catalog Costs</b> &mdash; edit how
+      many bytes each item costs to unlock in the catalog.</li>
 </ul>
 
 <h3>Trade Platform, step by step</h3>
@@ -321,6 +336,9 @@ not show, it may need a fresh world.</p>
 <ul>
   <li><b>Cancel</b> closes the editor. In the printer editor, unsaved changes
       are discarded.</li>
+  <li><b>Edit &rarr; Undo</b> restores the workspace to how it was before the
+      most recent editor save. It keeps one step of history, and the menu item
+      is grayed out when there is nothing to undo.</li>
   <li><b>Revert Changes</b> removes the edits that editor already saved and
       puts the mod back to the game's files. It is the safe way to undo after
       you have clicked Save.</li>
@@ -484,6 +502,9 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_TrashIcon)
 
         self.edit_menu = self.menuBar().addMenu("Edit")
+        self.undo_action = add_action(self.edit_menu, "Undo", self.undo_last_change,
+                                      QStyle.SP_ArrowBack)
+        self.edit_menu.addSeparator()
         add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
                    QStyle.SP_FileDialogDetailedView)
         add_action(self.edit_menu, "Refresh Workspace", self._refresh_workspace,
@@ -506,13 +527,18 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_ArrowRight)
         add_action(power_menu, "Solar, Wind, RTG & Batteries",
                    self.edit_power_devices, QStyle.SP_ArrowRight)
-        resource_menu = self.registry_menu.addMenu("Resource Generation")
+        resource_menu = self.registry_menu.addMenu("Resources")
         add_action(resource_menu, "Tapper", self.edit_tappable_plants,
                    QStyle.SP_ArrowRight)
+        add_action(resource_menu, "Canisters", self.edit_canister_capacities,
+                   QStyle.SP_DriveHDIcon)
         add_action(self.registry_menu, "Missions", self.edit_missions,
                    QStyle.SP_MessageBoxInformation)
-        add_action(self.registry_menu, "Research", self.edit_research_items,
+        research_menu = self.registry_menu.addMenu("Research")
+        add_action(research_menu, "Research Chamber", self.edit_research_items,
                    QStyle.SP_FileDialogDetailedView)
+        add_action(research_menu, "Catalog Costs", self.edit_catalog_costs,
+                   QStyle.SP_DialogYesButton)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
@@ -683,6 +709,7 @@ class AOYWindow(QMainWindow):
         self.menuBar().hide()
         self.mod_label.clear()
         self._refresh_recent_button()
+        self._refresh_undo_action()
 
     def open_mod_workspace(self, mod_folder):
         mod_folder = Path(mod_folder).expanduser().resolve()
@@ -1120,6 +1147,18 @@ class AOYWindow(QMainWindow):
             if rel
         }
         stations_bases = [base for base in parts if base in stations_owned]
+        canister_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("canisters", [])
+            if rel
+        }
+        canister_bases = [base for base in parts if base in canister_owned]
+        catalog_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("catalog", [])
+            if rel
+        }
+        catalog_bases = [base for base in parts if base in catalog_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1128,7 +1167,9 @@ class AOYWindow(QMainWindow):
                        and base not in mission_bases
                        and base not in research_bases
                        and base not in power_bases
-                       and base not in stations_bases]
+                       and base not in stations_bases
+                       and base not in canister_bases
+                       and base not in catalog_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1153,12 +1194,18 @@ class AOYWindow(QMainWindow):
         if plant_bases or editors.get("plants"):
             modules.append(("Tapper", "Plant drops and speed",
                             self.edit_tappable_plants, "plants"))
+        if canister_bases or editors.get("canisters"):
+            modules.append(("Canisters", "Resource capacity",
+                            self.edit_canister_capacities, "canisters"))
         if mission_bases or editors.get("missions"):
             modules.append(("Missions", "Mission creator",
                             self.edit_missions, "missions"))
         if research_bases or editors.get("research"):
             modules.append(("Research", "Byte values",
                             self.edit_research_items, "research"))
+        if catalog_bases or editors.get("catalog"):
+            modules.append(("Catalog", "Unlock costs",
+                            self.edit_catalog_costs, "catalog"))
         if power_bases or editors.get("power"):
             modules.append(("Power", "Solar, wind, RTG & batteries",
                             self.edit_power_devices, "power"))
@@ -1202,6 +1249,56 @@ class AOYWindow(QMainWindow):
         self.compat_summary.setToolTip(
             "Overall mod compatibility: "
             + MODULE_SYNC_LABELS.get(overall, overall))
+        self._refresh_undo_action()
+
+    def _refresh_undo_action(self) -> None:
+        """Enable Undo only while a workspace backup exists."""
+        action = getattr(self, "undo_action", None)
+        if action is None:
+            return
+        info = None
+        if self.active_mod is not None:
+            try:
+                info = core.workspace_undo_info(self.active_mod)
+            except (ValueError, OSError):
+                info = None
+        action.setEnabled(info is not None)
+        action.setToolTip(
+            f"Undo the last save ({info.get('label')})" if info
+            else "Nothing to undo")
+
+    def _backup_before_save(self, label: str) -> None:
+        """Snapshot the workspace so Edit > Undo can restore this save."""
+        if self.active_mod is None:
+            return
+        try:
+            core.backup_workspace(self.active_mod, label)
+        except (ValueError, OSError):
+            pass
+
+    def undo_last_change(self) -> None:
+        if self.active_mod is None:
+            return
+        try:
+            info = core.workspace_undo_info(self.active_mod)
+        except (ValueError, OSError):
+            info = None
+        if not info:
+            QMessageBox.information(self, "Undo",
+                                    "There is nothing to undo.")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            info = core.restore_workspace_undo(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Undo", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        self._refresh_workspace()
+        QMessageBox.information(
+            self, "Undo",
+            f"Restored the workspace to before {info.get('label', 'the last save')}.")
 
     def _open_trade_module(self) -> None:
         table = self._mod_trade_table()
@@ -1281,7 +1378,9 @@ class AOYWindow(QMainWindow):
             return
         label = {"printers": "printer", "trade": "trade",
                  "generators": "generator", "plants": "tapper",
-                 "missions": "mission"}.get(kind, kind)
+                 "missions": "mission", "research": "research",
+                 "canisters": "canister", "catalog": "catalog",
+                 "power": "power", "stations": "station"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -2238,6 +2337,7 @@ class AOYWindow(QMainWindow):
                     "Turn it off by right-clicking the Trade Platform tile "
                     "before adding, deleting, or reordering.")
                 return
+            self._backup_before_save("Trade Platform")
             try:
                 target = stage_target()
                 if edits:
@@ -3184,6 +3284,7 @@ class AOYWindow(QMainWindow):
                     if answer != QMessageBox.Yes:
                         return
 
+            self._backup_before_save("Printers")
             staged: set[str] = set()
             owned: set[str] = set()
             errors: list[str] = []
@@ -3787,6 +3888,7 @@ class AOYWindow(QMainWindow):
         def on_save() -> None:
             commit()
             plan["missions"] = missions
+            self._backup_before_save("Missions")
             try:
                 core.write_mission_plan(self.active_mod, plan)
             except (ValueError, OSError) as exc:
@@ -4082,6 +4184,7 @@ class AOYWindow(QMainWindow):
             if not edits:
                 dialog.accept()
                 return
+            self._backup_before_save("Generators")
             owned: set[str] = set()
             errors: list[str] = []
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -4242,6 +4345,7 @@ class AOYWindow(QMainWindow):
             if not edits:
                 dialog.accept()
                 return
+            self._backup_before_save("Power Devices")
             owned: set = set()
             errors: list = []
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -4274,6 +4378,257 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         ready["value"] = True
         show_device(devices[0])
+        dialog.exec()
+
+    def edit_canister_capacities(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            canisters = core.list_canister_capacities(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read Canisters", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not canisters:
+            QMessageBox.information(self, "Canisters",
+                                    "No resource canisters were found.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Canister Capacities")
+        dialog.setMinimumSize(680, 460)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Capacity is how many resources one canister holds. The change "
+            "applies to every canister of that type."))
+
+        table = QTableWidget(0, 2)
+        table.setHorizontalHeaderLabels(["Canister", "Capacity"])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        table.setColumnWidth(1, 200)
+        table.verticalHeader().setVisible(False)
+        layout.addWidget(table, 1)
+
+        rows = []
+        for canister in canisters:
+            row = table.rowCount()
+            table.insertRow(row)
+            name_item = QTableWidgetItem(
+                canister.get("display_name") or canister["name"])
+            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
+            table.setItem(row, 0, name_item)
+            capacity = QDoubleSpinBox()
+            capacity.setRange(1.0, 1000000000.0)
+            capacity.setDecimals(0)
+            capacity.setSingleStep(10)
+            capacity.setGroupSeparatorShown(True)
+            capacity.setSuffix(" units")
+            capacity.setValue(float(canister.get("capacity") or 0))
+            table.setCellWidget(row, 1, capacity)
+            rows.append((canister, capacity))
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def on_save() -> None:
+            changes = []
+            for canister, capacity in rows:
+                rel = str(canister.get("asset_rel") or "")
+                if not rel:
+                    continue
+                old = float(canister.get("capacity") or 0)
+                if capacity.value() == old:
+                    continue
+                changes.append((rel, capacity.value(), canister["name"]))
+            if not changes:
+                dialog.accept()
+                return
+
+            self._backup_before_save("Canister Capacities")
+            owned: set[str] = set()
+            errors: list[str] = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for rel, value, name in changes:
+                    try:
+                        core.set_canister_capacities(
+                            self.active_mod, {rel: value})
+                        owned.add(rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{name}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if owned:
+                try:
+                    core.mark_workspace_editor(
+                        self.active_mod, "canisters", owned)
+                except (ValueError, OSError):
+                    pass
+            if errors:
+                if not owned:
+                    core.discard_workspace_undo(self.active_mod)
+                self._refresh_workspace()
+                QMessageBox.critical(
+                    dialog, "Could Not Save Canister Capacities",
+                    "Some canisters could not be saved:\n\n"
+                    + "\n".join(errors[:12]))
+                return
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Canister Capacities",
+                f"Saved {len(owned)} canister capacity change(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def edit_catalog_costs(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            items = core.list_catalog_costs(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read Catalog Costs", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if not items:
+            QMessageBox.information(self, "Catalog Costs",
+                                    "No unlockable catalog items were found.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Catalog Costs")
+        dialog.setMinimumSize(780, 620)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Unlock cost is the number of bytes needed to unlock an item in "
+            "the catalog. Set it to 0 to make the item free. Items that only "
+            "exist in Creative Mode are not listed."))
+
+        filter_row = QHBoxLayout()
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText("Filter catalog items...")
+        filter_row.addWidget(filter_edit, 1)
+        set_shown = QPushButton("Set Shown...")
+        set_shown.setToolTip("Set the unlock cost for every item matching the filter.")
+        filter_row.addWidget(set_shown)
+        layout.addLayout(filter_row)
+
+        table = QTableWidget(0, 2)
+        table.setHorizontalHeaderLabels(["Item", "Unlock cost"])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        table.setColumnWidth(1, 200)
+        table.verticalHeader().setVisible(False)
+        layout.addWidget(table, 1)
+
+        rows = []
+        for item in items:
+            row = table.rowCount()
+            table.insertRow(row)
+            name_item = QTableWidgetItem(
+                item.get("display_name") or item.get("name") or "")
+            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
+            table.setItem(row, 0, name_item)
+            cost = QSpinBox()
+            cost.setRange(0, 2000000000)
+            cost.setSingleStep(100)
+            cost.setGroupSeparatorShown(True)
+            cost.setSuffix(" bytes")
+            cost.setValue(int(item.get("cost") or 0))
+            table.setCellWidget(row, 1, cost)
+            rows.append((item, cost))
+
+        def apply_filter(text: str) -> None:
+            needle = text.strip().casefold()
+            for row in range(table.rowCount()):
+                cell = table.item(row, 0)
+                hidden = bool(needle) and needle not in (cell.text().casefold()
+                                                         if cell else "")
+                table.setRowHidden(row, hidden)
+
+        def set_visible_costs() -> None:
+            value, ok = QInputDialog.getInt(
+                dialog, "Set Catalog Costs",
+                "Unlock cost for the shown items (bytes):",
+                1000, 0, 2000000000, 100)
+            if not ok:
+                return
+            for row, (_item, cost) in enumerate(rows):
+                if not table.isRowHidden(row):
+                    cost.setValue(value)
+
+        filter_edit.textChanged.connect(apply_filter)
+        set_shown.clicked.connect(set_visible_costs)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        def on_save() -> None:
+            changes = []
+            for item, cost in rows:
+                old = int(item.get("cost") or 0)
+                if cost.value() == old:
+                    continue
+                rel = str(item.get("asset_rel") or "")
+                if not rel:
+                    continue
+                changes.append({
+                    "asset_rel": rel,
+                    "export": str(item.get("export") or "*"),
+                    "cost": cost.value(),
+                })
+            if not changes:
+                dialog.accept()
+                return
+
+            self._backup_before_save("Catalog Costs")
+            error = None
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                core.set_catalog_costs(self.active_mod, changes)
+            except (ValueError, OSError) as exc:
+                error = exc
+            finally:
+                QApplication.restoreOverrideCursor()
+            if error is not None:
+                try:
+                    core.mark_workspace_editor(
+                        self.active_mod, "catalog",
+                        [change["asset_rel"] for change in changes])
+                except (ValueError, OSError):
+                    pass
+                self._refresh_workspace()
+                QMessageBox.critical(
+                    dialog, "Could Not Save Catalog Costs", str(error))
+                return
+
+            try:
+                core.mark_workspace_editor(
+                    self.active_mod, "catalog",
+                    [change["asset_rel"] for change in changes])
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(
+                dialog, "Catalog Costs",
+                f"Saved {len(changes)} catalog cost change(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
     def edit_research_items(self) -> None:
@@ -4347,6 +4702,7 @@ class AOYWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def on_save() -> None:
+            self._backup_before_save("Research Chamber")
             owned: set = set()
             errors: list = []
             changed = 0
@@ -4378,6 +4734,7 @@ class AOYWindow(QMainWindow):
                                      + "\n".join(errors[:12]))
                 return
             if changed == 0:
+                core.discard_workspace_undo(self.active_mod)
                 dialog.accept()
                 return
             try:
@@ -4710,6 +5067,7 @@ class AOYWindow(QMainWindow):
             commit = state.get("commit")
             if callable(commit):
                 commit()
+            self._backup_before_save("Crafting Stations")
             owned: set = set()
             errors: list = []
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -4743,6 +5101,10 @@ class AOYWindow(QMainWindow):
             if errors:
                 QMessageBox.critical(dialog, "Could Not Save Station Recipes",
                                      "\n".join(errors[:12]))
+                return
+            if not owned:
+                core.discard_workspace_undo(self.active_mod)
+                dialog.accept()
                 return
             try:
                 core.mark_workspace_editor(self.active_mod, "stations", owned)
@@ -5094,6 +5456,7 @@ class AOYWindow(QMainWindow):
             if not edits:
                 dialog.accept()
                 return
+            self._backup_before_save("Tappable Plants")
             owned: set[str] = set()
             errors: list[str] = []
             QApplication.setOverrideCursor(Qt.WaitCursor)

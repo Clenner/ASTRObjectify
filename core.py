@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -634,7 +635,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -644,7 +645,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -679,7 +680,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -736,6 +737,96 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 break
             current = current.parent
     return sorted(set(removed))
+
+
+UNDO_DIR = ".aoy_undo"
+
+
+def _undo_dir(workspace: Path) -> Path:
+    return workspace / UNDO_DIR
+
+
+def backup_workspace(workspace_path: str | Path, label: str,
+                     root: str | Path | None = None) -> dict:
+    """Snapshot the package folder and editor markers before a save.
+
+    The backup is single-level: saving again replaces it, so Undo always
+    restores the state immediately before the most recent save.
+    """
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
+    package = workspace / package_name
+    if not package.is_dir():
+        raise FileNotFoundError(f"Package folder not found: {package}")
+
+    undo = _undo_dir(workspace)
+    if undo.exists():
+        shutil.rmtree(undo)
+    undo.mkdir(parents=True)
+    shutil.copytree(package, undo / "package")
+    editors = _workspace_editors_path(workspace, root)
+    if editors.is_file():
+        shutil.copy2(editors, undo / "editors.json")
+    info = {
+        "label": str(label or "last save"),
+        "package_folder": package_name,
+        "created": time.time(),
+    }
+    _write_json(undo / "undo.json", info)
+    return info
+
+
+def workspace_undo_info(workspace_path: str | Path,
+                        root: str | Path | None = None) -> dict | None:
+    """Return details about the pending Undo snapshot, if there is one."""
+    workspace = _resolve_workspace(workspace_path, root)
+    undo = _undo_dir(workspace)
+    if not (undo / "package").is_dir():
+        return None
+    try:
+        info = json.loads((undo / "undo.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict) or not info.get("package_folder"):
+        return None
+    return info
+
+
+def discard_workspace_undo(workspace_path: str | Path,
+                           root: str | Path | None = None) -> None:
+    """Drop the pending Undo snapshot without restoring it."""
+    workspace = _resolve_workspace(workspace_path, root)
+    shutil.rmtree(_undo_dir(workspace), ignore_errors=True)
+
+
+def restore_workspace_undo(workspace_path: str | Path,
+                           root: str | Path | None = None) -> dict:
+    """Restore the package folder and editor markers from the last backup."""
+    workspace = _resolve_workspace(workspace_path, root)
+    info = workspace_undo_info(workspace, root)
+    if not info:
+        raise FileNotFoundError("Nothing to undo.")
+    package_name = str(info.get("package_folder") or "")
+    undo = _undo_dir(workspace)
+    backup_package = undo / "package"
+    package = workspace / package_name
+    if not backup_package.is_dir():
+        raise FileNotFoundError("The Undo backup is incomplete.")
+    if package.exists():
+        shutil.rmtree(package)
+    shutil.copytree(backup_package, package)
+
+    editors_backup = undo / "editors.json"
+    editors = _workspace_editors_path(workspace, root)
+    if editors_backup.is_file():
+        shutil.copy2(editors_backup, editors)
+    else:
+        editors.unlink(missing_ok=True)
+    shutil.rmtree(undo, ignore_errors=True)
+    return info
 
 
 def index_game_assets(root: str | Path | None = None) -> list[str]:
@@ -2724,6 +2815,150 @@ def _resolve_item_names(items: list[dict],
         item["display_name"] = (names.get(entry["path"])
                                 or pretty_item_name(item.get("item_name") or ""))
     return items
+
+
+CANISTER_TARGETS = (
+    ("Medium Resource Canister",
+     "Astro/Content/Items/Canisters/MediumResourceCanister_BP.uasset"),
+    ("Large Resource Canister",
+     "Astro/Content/Items/Canisters/LargeResourceCanister_BP.uasset"),
+    ("Extra Large Resource Canister",
+     "Astro/Content/Items/Canisters/ExtraLargeResourceCanister_BP.uasset"),
+    ("Medium Gas Canister",
+     "Astro/Content/Items/Canisters/MediumGasCanister_BP.uasset"),
+    ("Large Gas Canister",
+     "Astro/Content/Items/Canisters/LargeGasCanister_BP.uasset"),
+    ("Medium Fluid & Soil Canister",
+     "Astro/Content/Items/ResourceCanister_Reusable_T2.uasset"),
+    ("Large Fluid & Soil Canister",
+     "Astro/Content/Items/ResourceCanister_Reusable_T3.uasset"),
+)
+
+
+def _first_number_prop(asset_path: str | Path, name: str) -> float | None:
+    for row in _aoytrade_json("dump", Path(asset_path)).get("rows", []):
+        prop = row.get("prop") or {}
+        if prop.get("name") != name:
+            continue
+        try:
+            return float(prop.get("value"))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def list_canister_capacities(workspace_path=None,
+                             root: str | Path | None = None) -> list[dict]:
+    """Return the storage capacity of each resource, gas and soil canister."""
+    canisters = []
+    for name, rel in CANISTER_TARGETS:
+        source = _staged_or_game(workspace_path, rel, root)
+        if not source.is_file():
+            continue
+        capacity = _first_number_prop(source, "Capacity")
+        if capacity is None:
+            continue
+        canisters.append({
+            "name": name,
+            "display_name": name,
+            "asset_rel": rel,
+            "capacity": capacity,
+        })
+    return canisters
+
+
+def set_canister_capacities(workspace_path, values: dict,
+                            root: str | Path | None = None) -> list[str]:
+    """Stage canisters and write their ``Capacity`` property.
+
+    ``values`` maps game-relative asset paths to the new capacity.
+    """
+    owned = []
+    for rel, capacity in values.items():
+        stage_game_asset(workspace_path, rel, root)
+        staged = mod_game_asset(workspace_path, rel, root)
+        _set_named_numbers(staged, {"Capacity": float(capacity)})
+        owned.append(rel)
+    return owned
+
+
+def _item_path_for_asset_rel(rel: str) -> str:
+    prefix = "Astro/Content/"
+    if rel.startswith(prefix) and rel.endswith(".uasset"):
+        return "/Game/" + rel[len(prefix):-len(".uasset")]
+    return ""
+
+
+def list_catalog_costs(workspace_path=None,
+                       root: str | Path | None = None) -> list[dict]:
+    """Return catalog unlock costs (bytes) for every unlockable item."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    data = _aoytrade_json("catalog-scan", content, timeout=900)
+    items = []
+    for item in data.get("items", []):
+        if not isinstance(item, dict) or item.get("creative_only"):
+            continue
+        rel = str(item.get("rel") or "")
+        if not rel:
+            continue
+        item["asset_rel"] = rel
+        item["item_path"] = _item_path_for_asset_rel(rel)
+        try:
+            item["cost"] = int(item.get("cost") or 0)
+        except (TypeError, ValueError):
+            item["cost"] = 0
+        items.append(item)
+
+    # Show the mod's saved value when an item is already staged.
+    if workspace_path is not None:
+        for item in items:
+            try:
+                staged = mod_game_asset(workspace_path, item["asset_rel"], root)
+            except (ValueError, OSError, FileNotFoundError):
+                continue
+            if not staged.is_file():
+                continue
+            value = _first_number_prop(staged, "UnlockCost")
+            if value is not None:
+                item["cost"] = int(value)
+
+    entries = [{"path": item["item_path"]} for item in items]
+    try:
+        names = item_display_names(entries, root)
+    except (OSError, ValueError):
+        names = {}
+    for item, entry in zip(items, entries):
+        item["display_name"] = (names.get(entry["path"])
+                                or pretty_item_name(item.get("name") or ""))
+    items.sort(key=lambda entry: entry["display_name"].casefold())
+    return items
+
+
+def set_catalog_costs(workspace_path, changes: list[dict],
+                      root: str | Path | None = None) -> list[str]:
+    """Stage item assets and set their catalog ``UnlockCost`` in bytes."""
+    owned = []
+    ops = []
+    for change in changes:
+        rel = str(change.get("asset_rel") or "")
+        if not rel:
+            continue
+        try:
+            cost = int(change.get("cost") or 0)
+        except (TypeError, ValueError):
+            continue
+        stage_game_asset(workspace_path, rel, root)
+        staged = mod_game_asset(workspace_path, rel, root)
+        ops.append({
+            "file": str(staged),
+            "export": str(change.get("export") or "*"),
+            "prop": "UnlockCost",
+            "value": cost,
+        })
+        owned.append(rel)
+    if ops:
+        apply_catalog_int_ops(ops)
+    return owned
 
 
 def list_station_outputs(station: str, workspace_path=None,

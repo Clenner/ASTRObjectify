@@ -246,6 +246,7 @@ if (command == "display-names")
 
 if (command != "plants" && command != "generators"
     && command != "power-scan" && command != "research-scan"
+    && command != "catalog-scan"
     && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
@@ -892,6 +893,60 @@ if (command == "research-scan")
                 points = points.Value,
                 seconds = seconds ?? 0f,
             });
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, items }));
+    return 0;
+}
+
+if (command == "catalog-scan")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade catalog-scan <content-root>");
+        return 2;
+    }
+    string contentRoot = path;
+    if (!Directory.Exists(contentRoot))
+    {
+        Console.Error.WriteLine($"Not a directory: {contentRoot}");
+        return 1;
+    }
+    string gameRoot = Path.GetFullPath(Path.Combine(contentRoot, "..", ".."));
+    string baseDir = Path.Combine(contentRoot, "Items", "ItemTypes");
+    var items = new List<object>();
+    if (Directory.Exists(baseDir))
+    {
+        foreach (var file in Directory.EnumerateFiles(baseDir, "*.uasset", SearchOption.AllDirectories)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            UAsset itemAsset;
+            try { itemAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+            catch { continue; }
+            foreach (var exp in itemAsset.Exports.OfType<NormalExport>())
+            {
+                if (exp.Data == null) continue;
+                IntPropertyData? cost = null;
+                bool creativeOnly = false;
+                foreach (var prop in exp.Data)
+                {
+                    if (prop is IntPropertyData ip && ip.Name.ToString() == "UnlockCost")
+                        cost = ip;
+                    else if (prop is BoolPropertyData bp
+                             && bp.Name.ToString() == "bIsCreativeModeOnly")
+                        creativeOnly = bp.Value;
+                }
+                if (cost == null) continue;
+                items.Add(new
+                {
+                    file = Path.GetFullPath(file),
+                    rel = Path.GetRelativePath(gameRoot, file).Replace('\\', '/'),
+                    name = Path.GetFileNameWithoutExtension(file),
+                    export = exp.ObjectName.ToString(),
+                    cost = cost.Value,
+                    creative_only = creativeOnly,
+                });
+            }
         }
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { root = contentRoot, items }));
