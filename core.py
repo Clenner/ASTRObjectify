@@ -3593,10 +3593,7 @@ def item_asset_rel(item_path: str | Path | None) -> str:
     return ""
 
 
-def item_export_name(item_path: str | Path | None) -> str:
-    path = normalize_item_path(item_path)
-    leaf = path.rstrip("/").rsplit("/", 1)[-1]
-    return f"Default__{leaf}_C" if leaf else ""
+
 
 
 def read_item_recipe(workspace_path, item_path: str | Path,
