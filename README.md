@@ -32,8 +32,9 @@ A cross-platform mod manager for **Astroneer**.
 - **Crafting stations** &mdash; add or remove the outputs of the Smelting
   Furnace and Chemistry Lab and edit their recipes, change Soil Centrifuge
   output ratios, and choose the gases the Atmospheric Condenser can collect.
-  Shared recipes are flagged so you know when an edit affects a printer or
-  another station.
+  If an output already has a recipe used by another printer or station, AOY
+  blocks the add and offers to clear the old recipe so you can enter a new
+  one; the replacement applies everywhere that item is craftable.
 - **Missions** &mdash; build custom missions with item or planet objectives,
   rewards and dependency chains, including custom PNG mission symbols.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while

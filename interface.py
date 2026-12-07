@@ -286,9 +286,12 @@ their own catalog group.</p>
         <li>Pick an output to see and edit its ingredient list below. Use
             <b>+ Add Ingredient</b> or the <b>✕</b> button to change it.</li>
       </ul>
-      An item has only one ConstructionRecipe. If the item is also made by a
-      printer or another station, AOY warns you before adding it, because
-      editing the recipe changes it in every place it is used.</li>
+      An item has only one active ConstructionRecipe. If the item already has
+      one used by another printer or station, AOY blocks the add and explains
+      why. You can then choose <b>Remove Original Recipe and Replace</b> to
+      clear the old ingredients and enter the new recipe here. The recipe is
+      shared, so the replacement also applies wherever else the item is
+      craftable.</li>
   <li>For the <b>Soil Centrifuge</b>, edit the output list and each
       <b>Ratio</b>. Use <b>+ Add Output</b> or the <b>✕</b> button to add and
       remove outputs.</li>
@@ -2464,6 +2467,42 @@ class AOYWindow(QMainWindow):
             shutil.rmtree(work_dir, ignore_errors=True)
         if reopen_trade["value"]:
             self.edit_trade_platform()
+
+    def _confirm_replace_recipe(self, parent, item_name: str,
+                                labels: list[str]) -> bool:
+        """Block adding a second recipe and offer to clear the existing one.
+
+        Returns True only when the user chooses to remove the original recipe
+        and enter a new one in the current editor.
+        """
+        dialog = QDialog(parent if parent is not None else self)
+        dialog.setWindowTitle("Item Already Has a Recipe")
+        dialog.setMinimumWidth(540)
+        layout = QVBoxLayout(dialog)
+        heading = QLabel("Item Already Has a Construction Recipe")
+        heading.setObjectName("detailTitle")
+        layout.addWidget(heading)
+        used = f" used by {', '.join(labels)}" if labels else ""
+        body = QLabel(
+            f"<b>{item_name}</b> already has a construction recipe{used}."
+            "<br><br>An item can only have one active construction recipe, so "
+            "AOY will not add a second one.<br><br>"
+            "Choose <b>Remove Original Recipe and Replace</b> to clear the "
+            "existing ingredients, then enter the new recipe in this editor. "
+            "The recipe is shared, so this changes it everywhere it is used.")
+        body.setWordWrap(True)
+        body.setTextFormat(Qt.RichText)
+        layout.addWidget(body)
+        buttons = QDialogButtonBox()
+        replace = buttons.addButton(
+            "Remove Original Recipe and Replace",
+            QDialogButtonBox.DestructiveRole)
+        cancel = buttons.addButton("Cancel", QDialogButtonBox.RejectRole)
+        replace.clicked.connect(dialog.accept)
+        cancel.clicked.connect(dialog.reject)
+        cancel.setDefault(True)
+        layout.addWidget(buttons)
+        return dialog.exec() == QDialog.Accepted
 
     def edit_printer_recipes(self) -> None:
         if self.active_mod is None:
@@ -5406,30 +5445,31 @@ class AOYWindow(QMainWindow):
                         dialog, "Already an Output",
                         "That item is already in this station's output list.")
                     return
-                others = [label for label in usage_for(normalized)
-                          if label != state["station"]]
-                if others:
-                    if QMessageBox.question(
-                            dialog, "Shared Recipe",
-                            f"This item is already craftable at "
-                            f"{', '.join(others)}.\n\n"
-                            "A station output reuses the item's existing "
-                            "ConstructionRecipe, so editing the recipe here "
-                            "will also change it there. Add the output anyway?",
-                            QMessageBox.Yes | QMessageBox.No,
-                            QMessageBox.No) != QMessageBox.Yes:
-                        return
                 name = path.rstrip("/").rsplit("/", 1)[-1]
                 display = combo.currentText().strip() or core.pretty_item_name(name)
+                item_rel = core.item_asset_rel(normalized)
+                item_export = core.item_export_name(normalized)
+                others = [label for label in usage_for(normalized)
+                          if label != state["station"]]
+                replace_recipe = False
+                if others:
+                    if not self._confirm_replace_recipe(dialog, display, others):
+                        return
+                    replace_recipe = True
                 outputs_now.append({
                     "item_path": normalized,
                     "item_name": name,
                     "display_name": display,
-                    "asset_rel": core.item_asset_rel(normalized),
-                    "export": core.item_export_name(normalized),
+                    "asset_rel": item_rel,
+                    "export": item_export,
                 })
                 state["outputs"][state["station"]] = outputs_now
                 state["output_dirty"][state["station"]] = True
+                if replace_recipe:
+                    # The user chose to remove the original recipe. Show an
+                    # empty ingredient table and write the new recipe on Save.
+                    state["recipe_edits"][item_rel] = {
+                        "export": item_export, "desired": []}
                 refresh_output_picker(normalized)
 
             def remove_output() -> None:
