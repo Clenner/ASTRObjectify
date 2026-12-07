@@ -48,22 +48,43 @@ if (args.Length < 2)
 string command = args[0];
 string path = Path.GetFullPath(args[1]);
 
+// Export names are not always predictable from the item path (for example
+// NanoCarbonAlloy's CDO is Default__NanocarbonAlloy_C). "*" means "find the
+// Class Default Object", which is the Default__ export with serialized data.
+static NormalExport? FindCdoExport(UAsset a, string exportName)
+{
+    foreach (var exp in a.Exports)
+    {
+        if (exp is not NormalExport ne || ne.Data == null) continue;
+        string name = ne.ObjectName.ToString();
+        if (exportName.Length == 0 || exportName == "*")
+        {
+            if (name.StartsWith("Default__", StringComparison.Ordinal))
+                return ne;
+        }
+        else if (name == exportName)
+        {
+            return ne;
+        }
+    }
+    return null;
+}
+
 // The game picks AltConstructionRecipe over ConstructionRecipe when the item
 // sets bHasAltConstructionRecipe (for example the Atmospheric Condenser). The
 // game only exposes GetConstructionRecipe(), so AOY has to mirror that choice
 // or it edits a recipe the game never uses.
 static string RecipePropertyName(UAsset a, string exportName)
 {
-    foreach (var exp in a.Exports.OfType<NormalExport>())
+    var exp = FindCdoExport(a, exportName);
+    if (exp?.Data != null)
     {
-        if (exp.ObjectName.ToString() != exportName || exp.Data == null) continue;
         foreach (var p in exp.Data)
         {
             if (p is BoolPropertyData flag
                 && p.Name.ToString() == "bHasAltConstructionRecipe")
                 return flag.Value ? "AltConstructionRecipe" : "ConstructionRecipe";
         }
-        break;
     }
     return "ConstructionRecipe";
 }
@@ -888,6 +909,109 @@ if (command == "audit-assets")
     return 0;
 }
 
+if (command == "recipe-batch")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade recipe-batch <requests.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read recipe requests: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Recipe requests must be a JSON array.");
+        return 2;
+    }
+    var assetCache = new Dictionary<string, UAsset?>(StringComparer.OrdinalIgnoreCase);
+    var results = new List<object>();
+    foreach (var request in doc.RootElement.EnumerateArray())
+    {
+        string file = request.TryGetProperty("file", out var fileEl)
+            ? (fileEl.GetString() ?? "") : "";
+        string exportRequest = request.TryGetProperty("export", out var exportEl)
+            ? (exportEl.GetString() ?? "") : "";
+        string key = request.TryGetProperty("key", out var keyEl)
+            ? (keyEl.GetString() ?? "") : (file + "|" + exportRequest);
+        if (file.Length == 0)
+        {
+            results.Add(new { key, error = "missing file" });
+            continue;
+        }
+        string full = Path.GetFullPath(file);
+        if (!assetCache.TryGetValue(full, out var itemAsset))
+        {
+            try { itemAsset = new UAsset(full, EngineVersion.VER_UE4_27); }
+            catch { itemAsset = null; }
+            assetCache[full] = itemAsset;
+        }
+        if (itemAsset == null)
+        {
+            results.Add(new { key, error = "load failed" });
+            continue;
+        }
+        NormalExport? target = FindCdoExport(itemAsset, exportRequest);
+        if (target?.Data == null)
+        {
+            results.Add(new { key, error = "export not found" });
+            continue;
+        }
+        string exportName = target.ObjectName.ToString();
+        string recipeProp = RecipePropertyName(itemAsset, exportName);
+        StructPropertyData? recipe = target.Data
+            .OfType<StructPropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == recipeProp);
+        if (recipe == null && recipeProp != "ConstructionRecipe")
+        {
+            recipe = target.Data.OfType<StructPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "ConstructionRecipe");
+        }
+        if (recipe == null)
+        {
+            results.Add(new { key, error = "no recipe" });
+            continue;
+        }
+        var ingredients = new List<object>();
+        foreach (var inner in recipe.Value)
+        {
+            if (inner is not ArrayPropertyData ingArray
+                || inner.Name.ToString() != "Ingredients") continue;
+            for (int i = 0; i < ingArray.Value.Length; i++)
+            {
+                if (ingArray.Value[i] is not StructPropertyData ing) continue;
+                int refv = 0;
+                float cnt = 0;
+                foreach (var p in ing.Value)
+                {
+                    if (p.Name.ToString() == "ItemType" && p is ObjectPropertyData io)
+                        refv = io.Value.Index;
+                    else if (p.Name.ToString() == "Count" && p is FloatPropertyData fc)
+                        cnt = fc.Value;
+                }
+                ingredients.Add(new
+                {
+                    index = i,
+                    item_ref = refv,
+                    item_name = ImportName(itemAsset, refv),
+                    item_path = ImportPackagePath(itemAsset, refv),
+                    count = cnt,
+                });
+            }
+        }
+        results.Add(new { key, ingredients });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { results }));
+    return 0;
+}
+
 if (command == "soil-table")
 {
     if (args.Length < 2)
@@ -1411,6 +1535,93 @@ if (command == "ensure-int-batch")
     return 0;
 }
 
+if (command == "ensure-bool-batch")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade ensure-bool-batch <ops.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read batch operations: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Batch operations must be a JSON array.");
+        return 2;
+    }
+    var assets = new Dictionary<string, UAsset>(StringComparer.OrdinalIgnoreCase);
+    int applied = 0;
+    foreach (var op in doc.RootElement.EnumerateArray())
+    {
+        string file = Path.GetFullPath(op.GetProperty("file").GetString() ?? "");
+        string exportName = op.GetProperty("export").GetString() ?? "";
+        string propName = op.GetProperty("prop").GetString() ?? "";
+        bool boolVal = op.GetProperty("value").GetBoolean();
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"Not found: {file}");
+            return 4;
+        }
+        if (!assets.TryGetValue(file, out var batchAsset))
+        {
+            batchAsset = new UAsset(file, EngineVersion.VER_UE4_27);
+            assets[file] = batchAsset;
+        }
+        NormalExport? targetExport = FindCdoExport(batchAsset, exportName);
+        if (targetExport?.Data == null)
+        {
+            Console.Error.WriteLine($"No such export: {exportName} in {file}");
+            return 4;
+        }
+        BoolPropertyData? existing = null;
+        foreach (var prop in targetExport.Data)
+        {
+            if (prop is BoolPropertyData bp && bp.Name.ToString() == propName)
+            {
+                existing = bp;
+                break;
+            }
+        }
+        if (existing != null)
+        {
+            existing.Value = boolVal;
+        }
+        else
+        {
+            batchAsset.AddNameReference(new FString("BoolProperty"));
+            targetExport.Data.Add(new BoolPropertyData(new FName(batchAsset, propName))
+            {
+                Value = boolVal
+            });
+        }
+        applied++;
+    }
+    try
+    {
+        foreach (var pair in assets)
+            pair.Value.Write(pair.Key);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        applied,
+        files = assets.Count,
+    }));
+    return 0;
+}
+
 if (command == "recipe-set")
 {
     if (args.Length < 4)
@@ -1428,8 +1639,12 @@ if (command == "recipe-set")
         Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
         return 1;
     }
-    string recipeProp = RecipePropertyName(recipeAsset, args[2]);
-    var steps = ParsePath($"{args[2]}.{recipeProp}.Ingredients");
+    string exportName = args[2];
+    var targetExport = FindCdoExport(recipeAsset, exportName);
+    if (targetExport != null)
+        exportName = targetExport.ObjectName.ToString();
+    string recipeProp = RecipePropertyName(recipeAsset, exportName);
+    var steps = ParsePath($"{exportName}.{recipeProp}.Ingredients");
     if (steps == null)
     {
         Console.Error.WriteLine($"Bad export path: {args[2]}");
@@ -1439,7 +1654,7 @@ if (command == "recipe-set")
     var ingArr = Navigate(recipeAsset, steps, out navError) as ArrayPropertyData;
     if (ingArr == null && recipeProp != "ConstructionRecipe")
     {
-        steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+        steps = ParsePath($"{exportName}.ConstructionRecipe.Ingredients");
         ingArr = steps == null ? null : Navigate(recipeAsset, steps, out navError) as ArrayPropertyData;
     }
     if (ingArr == null)
@@ -2636,8 +2851,12 @@ if (command == "recipe")
         Console.Error.WriteLine("Usage: AOYTrade recipe <file.uasset> <ExportName> <get|set-count|add|remove> [...]");
         return 2;
     }
-    string recipeProp = RecipePropertyName(asset, args[2]);
-    var steps = ParsePath($"{args[2]}.{recipeProp}.Ingredients");
+    string exportName = args[2];
+    var targetExport = FindCdoExport(asset, exportName);
+    if (targetExport != null)
+        exportName = targetExport.ObjectName.ToString();
+    string recipeProp = RecipePropertyName(asset, exportName);
+    var steps = ParsePath($"{exportName}.{recipeProp}.Ingredients");
     if (steps == null)
     {
         Console.Error.WriteLine($"Bad export path: {args[2]}");
@@ -2647,7 +2866,7 @@ if (command == "recipe")
     var ingArr = Navigate(asset, steps, out navError) as ArrayPropertyData;
     if (ingArr == null && recipeProp != "ConstructionRecipe")
     {
-        steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+        steps = ParsePath($"{exportName}.ConstructionRecipe.Ingredients");
         ingArr = steps == null ? null : Navigate(asset, steps, out navError) as ArrayPropertyData;
     }
     if (ingArr == null)

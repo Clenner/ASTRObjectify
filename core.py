@@ -695,10 +695,22 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     if not package.is_dir():
         raise FileNotFoundError(f"Package folder not found: {package}")
 
+    # A recipe asset can be staged by more than one editor (for example a
+    # printer and a station editing the same item). Reverting one editor must
+    # not delete a file the other editor still owns.
+    other_owned: set[str] = set()
+    for other_editor, other_rels in data.items():
+        if other_editor == editor:
+            continue
+        other_owned.update(str(rel).replace("\\", "/") for rel in other_rels)
+
     removed: list[str] = []
     parents: set[Path] = set()
     for rel in rels:
-        relative = Path(str(rel).replace("\\", "/"))
+        text = str(rel).replace("\\", "/")
+        if text in other_owned:
+            continue
+        relative = Path(text)
         if relative.is_absolute() or ".." in relative.parts:
             continue
         target = (package / relative).resolve()
@@ -1074,15 +1086,24 @@ def _issue(issues: list[dict], severity: str, message: str,
 
 
 def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
-                 fix: bool = True) -> dict:
+                 fix: bool = True, progress=None) -> dict:
     """Check the whole workspace and optionally auto-fix safe junk.
 
     Returns a report with ``issues`` (error/warning), ``fixed`` (safe changes
-    that were made) and a few counters for the summary dialog.
+    that were made) and a few counters for the summary dialog. ``progress`` is
+    an optional callable that receives a short stage description.
     """
+    def _progress(message: str) -> None:
+        if progress is not None:
+            try:
+                progress(message)
+            except Exception:
+                pass
+
     issues: list[dict] = []
     fixed: list[str] = []
     checked_assets = 0
+    _progress("Checking workspace...")
     try:
         workspace = _resolve_workspace(workspace_path, root)
     except (ValueError, OSError) as exc:
@@ -1132,6 +1153,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                f"implies {expected_folder}. This is safe but unusual.")
 
     if fix:
+        _progress("Cleaning safe files...")
         try:
             fixed.extend(cleanup_workspace(workspace, root))
         except (ValueError, OSError) as exc:
@@ -1206,6 +1228,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                                    f"Integrator reference was not found in the "
                                    f"game or this mod: {ref}")
 
+    _progress("Scanning package assets...")
     assets = sorted(package.rglob("*.uasset"))
     for asset in assets:
         if asset.is_symlink() or not asset.is_file():
@@ -1244,6 +1267,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
         _issue(issues, "warning",
                "No editor has saved anything in this mod yet.")
 
+    _progress("Checking the Trade Platform...")
     if "trade" in editors or (package / "Astro/Content/Globals"
                               / f"{TRADE_VALUE_TABLE_LEAF}.uasset").is_file():
         table = package / "Astro/Content/Globals" / f"{TRADE_VALUE_TABLE_LEAF}.uasset"
@@ -1279,13 +1303,35 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
     if staged_stations:
         usage = recipe_usage_index(workspace, root)
         shared: list[str] = []
+        station_outputs: dict[str, list[dict]] = {}
+        batch_entries: list[dict] = []
         for station in staged_stations:
-            rel = STATION_OUTPUT_LISTS[station]
             try:
                 outputs = list_station_outputs(station, workspace, root)
             except (ValueError, OSError) as exc:
                 _issue(issues, "error",
                        f"Could not read {station} outputs: {exc}")
+                continue
+            station_outputs[station] = outputs
+            for item in outputs:
+                rel = str(item.get("asset_rel") or "")
+                export = str(item.get("export") or "*")
+                if not rel:
+                    continue
+                source = _staged_or_game(workspace, rel, root)
+                batch_entries.append({
+                    "key": f"{station}|{rel}|{export}",
+                    "file": str(source),
+                    "export": export,
+                })
+        _progress("Reading station recipes...")
+        try:
+            batch_recipes = read_recipes_batch(batch_entries)
+        except (ValueError, OSError):
+            batch_recipes = {}
+        for station in staged_stations:
+            outputs = station_outputs.get(station)
+            if outputs is None:
                 continue
             if not outputs:
                 _issue(issues, "warning",
@@ -1298,13 +1344,17 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                     _issue(issues, "error",
                            f"{station} lists the same output twice: {name}")
                 seen_outputs.add(path)
-                try:
-                    recipe = read_station_recipe(
-                        workspace, item["asset_rel"], item["export"], root)
-                except (ValueError, OSError) as exc:
-                    _issue(issues, "error",
-                           f"Could not read the {name} recipe: {exc}")
-                    continue
+                rel = str(item.get("asset_rel") or "")
+                export = str(item.get("export") or "*")
+                recipe = batch_recipes.get(f"{station}|{rel}|{export}")
+                if recipe is None:
+                    try:
+                        recipe = read_station_recipe(
+                            workspace, rel, export, root)
+                    except (ValueError, OSError) as exc:
+                        _issue(issues, "error",
+                               f"Could not read the {name} recipe: {exc}")
+                        continue
                 if not recipe:
                     _issue(issues, "warning",
                            f"{name} is a {station} output but has no ingredients.")
@@ -1338,11 +1388,8 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
             _issue(issues, "warning",
                    f"Station recipe file is missing: {text}", text)
             continue
-        export = item_export_name(_item_path_for_asset_rel(text))
-        if not export:
-            continue
         try:
-            recipe = read_asset_recipe(target, export)
+            recipe = read_asset_recipe(target, "*")
         except (ValueError, OSError) as exc:
             _issue(issues, "warning",
                    f"Could not read the station recipe asset {text}: {exc}", text)
@@ -2289,9 +2336,51 @@ def list_scrap_values(workspace_path=None,
     return entries
 
 
+def ensure_items_scrappable(workspace_path, item_paths,
+                            root: str | Path | None = None) -> list[str]:
+    """Stage item types and turn on ``bCanBeScrapped``.
+
+    A ScrapConversionTable entry alone does not make an item shreddable; the
+    item type must also allow scrapping. Every item AOY writes into the table
+    gets the flag so the listed value actually applies in game.
+    """
+    ops = []
+    owned: list[str] = []
+    seen: set[str] = set()
+    for item_path in item_paths:
+        path = normalize_item_path(item_path)
+        if not path.startswith("/Game/"):
+            continue
+        rel = item_asset_rel(path)
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        try:
+            stage_game_asset(workspace_path, rel, root)
+            staged = mod_game_asset(workspace_path, rel, root)
+        except (ValueError, OSError, FileNotFoundError):
+            continue
+        # "*" tells AOYTrade to resolve the Class Default Object, so item names
+        # with irregular capitalization still work.
+        ops.append({"file": str(staged), "export": "*",
+                    "prop": "bCanBeScrapped", "value": True})
+        owned.append(rel)
+    if ops:
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as fh:
+            json.dump(ops, fh)
+            payload_file = Path(fh.name)
+        try:
+            _aoytrade_json("ensure-bool-batch", payload_file, timeout=900)
+        finally:
+            payload_file.unlink(missing_ok=True)
+    return owned
+
+
 def set_scrap_values(workspace_path, rows: list[dict],
                      root: str | Path | None = None) -> dict:
-    """Stage the Shredder table and replace its values."""
+    """Stage the Shredder table, replace its values, and enable scrapping."""
     payload = []
     seen: set[str] = set()
     for row in rows:
@@ -2314,9 +2403,12 @@ def set_scrap_values(workspace_path, rows: list[dict],
         json.dump(payload, fh)
         payload_file = Path(fh.name)
     try:
-        return _aoytrade_json("scrap-set", staged, payload_file)
+        result = _aoytrade_json("scrap-set", staged, payload_file)
     finally:
         payload_file.unlink(missing_ok=True)
+    result["item_assets"] = ensure_items_scrappable(
+        workspace_path, [row["path"] for row in payload], root)
+    return result
 
 
 def _t1_packaged_items(root: str | Path | None = None) -> list[dict]:
@@ -3639,7 +3731,44 @@ def read_item_recipe(workspace_path, item_path: str | Path,
     source = _staged_or_game(workspace_path, rel, root)
     if not source.is_file():
         raise FileNotFoundError(f"Item type asset not found: {rel}")
-    return read_asset_recipe(source, item_export_name(item_path))
+    return read_asset_recipe(source, "*")
+
+
+def read_recipes_batch(entries: list[dict],
+                       timeout: int = 900) -> dict[str, list[dict]]:
+    """Read many item recipes in one AOYTrade process.
+
+    Each entry carries ``key``, an absolute ``file`` and an ``export`` name
+    (``"*"`` finds the Class Default Object). Missing or unreadable entries
+    are simply absent from the returned mapping, so callers can fall back.
+    """
+    payload = []
+    for entry in entries:
+        file = str(entry.get("file") or "")
+        if not file:
+            continue
+        payload.append({"key": str(entry.get("key") or ""),
+                        "file": file,
+                        "export": str(entry.get("export") or "*")})
+    if not payload:
+        return {}
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        payload_file = Path(fh.name)
+    try:
+        data = _aoytrade_json("recipe-batch", payload_file, timeout=timeout)
+    finally:
+        payload_file.unlink(missing_ok=True)
+    result: dict[str, list[dict]] = {}
+    for row in data.get("results", []):
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "")
+        if key and isinstance(row.get("ingredients"), list):
+            result[key] = row["ingredients"]
+    return result
 
 
 def list_catalog_costs(workspace_path=None,
@@ -3727,7 +3856,9 @@ def list_station_outputs(station: str, workspace_path=None,
         item_path = str(item.get("item_path") or "")
         item["asset_rel"] = ("Astro/Content/" + item_path[len("/Game/"):] + ".uasset"
                              if item_path.startswith("/Game/") else "")
-        item["export"] = "Default__" + str(item.get("item_name") or "") + "_C"
+        # Let AOYTrade find the Class Default Object; item names do not always
+        # match the CDO's capitalization (NanoCarbonAlloy vs NanocarbonAlloy).
+        item["export"] = "*"
     return _resolve_item_names(items, root)
 
 

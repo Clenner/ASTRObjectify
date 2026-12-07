@@ -341,8 +341,10 @@ Changes</b> to put the plant files back to the game's values.</p>
       the <b>✕</b> button to remove one.</li>
   <li>Click <b>Save</b>.</li>
 </ol>
-<p>The Shredder table is shared by every Shredder in the game. Removing an item
-only stops the Shredder from accepting it; the item itself is not deleted.</p>
+<p>The Shredder table is shared by every Shredder in the game. Saving the table
+also turns on <b>bCanBeScrapped</b> for every listed item, so a value here
+really makes the item shreddable. Removing an item only takes it out of the
+table; the item itself is not deleted.</p>
 
 <h3>Missions, step by step</h3>
 <ol>
@@ -506,6 +508,27 @@ class _IconCookWorker(QThread):
             result = core.build_texture_icon(
                 self._workspace, self._png_path, self._name)
         except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
+class _ValidateWorker(QThread):
+    """Runs the full workspace validation without freezing the editor."""
+
+    progress = Signal(str)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+
+    def run(self) -> None:
+        try:
+            result = core.validate_mod(
+                self._workspace, fix=True, progress=self.progress.emit)
+        except Exception as exc:
             self.failed.emit(str(exc))
         else:
             self.finished_ok.emit(result)
@@ -4018,6 +4041,9 @@ class AOYWindow(QMainWindow):
         def on_save() -> None:
             commit()
             plan["missions"] = missions
+            if json.dumps(plan, sort_keys=True, ensure_ascii=False) == snapshot:
+                dialog.accept()
+                return
             self._backup_before_save("Missions")
             try:
                 core.write_mission_plan(self.active_mod, plan)
@@ -4057,6 +4083,11 @@ class AOYWindow(QMainWindow):
         buttons.accepted.connect(on_save)
         buttons.rejected.connect(dialog.reject)
         refresh_picker(0)
+        if missions:
+            # Normalize the visible mission once so an immediate Save does not
+            # look like a change just because the UI re-serialized its fields.
+            commit()
+        snapshot = json.dumps(plan, sort_keys=True, ensure_ascii=False)
         dialog.exec()
 
     def edit_generators(self) -> None:
@@ -4698,7 +4729,8 @@ class AOYWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(
             "Scrap value is how much Scrap one item becomes when it is put "
-            "into the Shredder. Add, change, or remove items here."))
+            "into the Shredder. Add, change, or remove items here. Saving "
+            "also makes every listed item shreddable."))
 
         table = QTableWidget(0, 3)
         table.setHorizontalHeaderLabels(["Item", "Scrap", ""])
@@ -4833,7 +4865,7 @@ class AOYWindow(QMainWindow):
             self._backup_before_save("Shredder Scrap Values")
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                core.set_scrap_values(self.active_mod, rows)
+                result = core.set_scrap_values(self.active_mod, rows)
             except (ValueError, OSError) as exc:
                 core.discard_workspace_undo(self.active_mod)
                 self._refresh_undo_action()
@@ -4842,16 +4874,18 @@ class AOYWindow(QMainWindow):
                 return
             finally:
                 QApplication.restoreOverrideCursor()
+            item_assets = list(result.get("item_assets") or [])
+            owned = {core.SCRAP_CONVERSION_TABLE}
+            owned.update(item_assets)
             try:
-                core.mark_workspace_editor(
-                    self.active_mod, "scrap",
-                    {core.SCRAP_CONVERSION_TABLE})
+                core.mark_workspace_editor(self.active_mod, "scrap", owned)
             except (ValueError, OSError):
                 pass
             self._refresh_workspace()
             QMessageBox.information(
                 dialog, "Shredder Scrap Values",
-                f"Saved {len(rows)} Shredder scrap value(s).")
+                f"Saved {len(rows)} Shredder scrap value(s) and made "
+                f"{len(item_assets)} item(s) shreddable.")
             dialog.accept()
 
         buttons.accepted.connect(on_save)
@@ -5448,7 +5482,7 @@ class AOYWindow(QMainWindow):
                 name = path.rstrip("/").rsplit("/", 1)[-1]
                 display = combo.currentText().strip() or core.pretty_item_name(name)
                 item_rel = core.item_asset_rel(normalized)
-                item_export = core.item_export_name(normalized)
+                item_export = "*"
                 others = [label for label in usage_for(normalized)
                           if label != state["station"]]
                 replace_recipe = False
@@ -6142,16 +6176,42 @@ class AOYWindow(QMainWindow):
     def validate_mod(self):
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            result = core.validate_mod(self.active_mod, fix=True)
-        except Exception as exc:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Could Not Validate Mod", str(exc))
+        running = getattr(self, "_validate_worker", None)
+        if running is not None and running.isRunning():
             return
-        QApplication.restoreOverrideCursor()
-        self._refresh_workspace()
+        worker = _ValidateWorker(self.active_mod, self)
+        self._validate_worker = worker
+        progress = QProgressDialog("Checking workspace...", "", 0, 0, self)
+        progress.setWindowTitle("Validate Mod")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
 
+        def on_progress(text: str) -> None:
+            if progress.isVisible():
+                progress.setLabelText(text)
+
+        def on_done(result) -> None:
+            progress.close()
+            self._validate_worker = None
+            self._refresh_workspace()
+            self._show_validation_report(result)
+
+        def on_failed(message: str) -> None:
+            progress.close()
+            self._validate_worker = None
+            QMessageBox.critical(self, "Could Not Validate Mod", message)
+
+        worker.progress.connect(on_progress)
+        worker.finished_ok.connect(on_done)
+        worker.failed.connect(on_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        progress.exec()
+
+    def _show_validation_report(self, result) -> None:
         issues = result.get("issues") or []
         fixed = result.get("fixed") or []
         errors = [issue for issue in issues
