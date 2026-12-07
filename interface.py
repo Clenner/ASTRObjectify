@@ -297,8 +297,11 @@ their own catalog group.</p>
   <li>Click <b>Save</b>. Every station you changed in the window is saved, not
       just the one that is selected.</li>
 </ol>
-<p><b>Note:</b> the game's older AltConstructionRecipe data is not used for
-station outputs. The station always reads the item's one ConstructionRecipe.</p>
+<p><b>Note on recipes:</b> an item can hold two recipes. When
+<b>bHasAltConstructionRecipe</b> is ticked (for example the Atmospheric
+Condenser), the game uses <b>AltConstructionRecipe</b>; otherwise it uses
+<b>ConstructionRecipe</b>. AOY reads and edits whichever one the game actually
+uses, so a recipe change here always matches the game.</p>
 
 <h3>Generators, step by step</h3>
 <ol>

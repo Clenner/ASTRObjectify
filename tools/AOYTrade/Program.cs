@@ -48,6 +48,26 @@ if (args.Length < 2)
 string command = args[0];
 string path = Path.GetFullPath(args[1]);
 
+// The game picks AltConstructionRecipe over ConstructionRecipe when the item
+// sets bHasAltConstructionRecipe (for example the Atmospheric Condenser). The
+// game only exposes GetConstructionRecipe(), so AOY has to mirror that choice
+// or it edits a recipe the game never uses.
+static string RecipePropertyName(UAsset a, string exportName)
+{
+    foreach (var exp in a.Exports.OfType<NormalExport>())
+    {
+        if (exp.ObjectName.ToString() != exportName || exp.Data == null) continue;
+        foreach (var p in exp.Data)
+        {
+            if (p is BoolPropertyData flag
+                && p.Name.ToString() == "bHasAltConstructionRecipe")
+                return flag.Value ? "AltConstructionRecipe" : "ConstructionRecipe";
+        }
+        break;
+    }
+    return "ConstructionRecipe";
+}
+
 if (command == "scan-bools")
 {
     if (args.Length < 3)
@@ -1408,16 +1428,23 @@ if (command == "recipe-set")
         Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
         return 1;
     }
-    var steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+    string recipeProp = RecipePropertyName(recipeAsset, args[2]);
+    var steps = ParsePath($"{args[2]}.{recipeProp}.Ingredients");
     if (steps == null)
     {
         Console.Error.WriteLine($"Bad export path: {args[2]}");
         return 2;
     }
-    var ingArr = Navigate(recipeAsset, steps, out string? navError) as ArrayPropertyData;
+    string? navError = null;
+    var ingArr = Navigate(recipeAsset, steps, out navError) as ArrayPropertyData;
+    if (ingArr == null && recipeProp != "ConstructionRecipe")
+    {
+        steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+        ingArr = steps == null ? null : Navigate(recipeAsset, steps, out navError) as ArrayPropertyData;
+    }
     if (ingArr == null)
     {
-        Console.Error.WriteLine(navError ?? "No ConstructionRecipe.Ingredients array found.");
+        Console.Error.WriteLine(navError ?? $"No {recipeProp}.Ingredients array found.");
         return 4;
     }
     System.Text.Json.JsonDocument doc;
@@ -2327,9 +2354,12 @@ if (command == "printer")
         foreach (var exp in itemAsset.Exports)
         {
             if (exp is not NormalExport ne || ne.Data == null) continue;
+            string recipeProp = ne.Data.Any(p => p is BoolPropertyData b
+                    && p.Name.ToString() == "bHasAltConstructionRecipe" && b.Value)
+                ? "AltConstructionRecipe" : "ConstructionRecipe";
             foreach (var prop in ne.Data)
             {
-                if (prop is not StructPropertyData recipe || prop.Name.ToString() != "ConstructionRecipe") continue;
+                if (prop is not StructPropertyData recipe || prop.Name.ToString() != recipeProp) continue;
                 if (exportName.Length == 0)
                     exportName = exp.ObjectName.ToString();
                 foreach (var inner in recipe.Value)
@@ -2388,7 +2418,8 @@ if (command == "printer")
                 if (foundItemType) break;
             }
             bool hasRecipe = bpAsset.Exports.OfType<NormalExport>()
-                .Any(ne => ne.Data != null && ne.Data.Any(p => p.Name.ToString() == "ConstructionRecipe"));
+                .Any(ne => ne.Data != null && ne.Data.Any(p =>
+                    p.Name.ToString() is "ConstructionRecipe" or "AltConstructionRecipe"));
             if (hasRecipe)
             {
                 recipeAsset = bpAsset;
@@ -2605,16 +2636,23 @@ if (command == "recipe")
         Console.Error.WriteLine("Usage: AOYTrade recipe <file.uasset> <ExportName> <get|set-count|add|remove> [...]");
         return 2;
     }
-    var steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+    string recipeProp = RecipePropertyName(asset, args[2]);
+    var steps = ParsePath($"{args[2]}.{recipeProp}.Ingredients");
     if (steps == null)
     {
         Console.Error.WriteLine($"Bad export path: {args[2]}");
         return 2;
     }
-    var ingArr = Navigate(asset, steps, out string? navError) as ArrayPropertyData;
+    string? navError = null;
+    var ingArr = Navigate(asset, steps, out navError) as ArrayPropertyData;
+    if (ingArr == null && recipeProp != "ConstructionRecipe")
+    {
+        steps = ParsePath($"{args[2]}.ConstructionRecipe.Ingredients");
+        ingArr = steps == null ? null : Navigate(asset, steps, out navError) as ArrayPropertyData;
+    }
     if (ingArr == null)
     {
-        Console.Error.WriteLine(navError ?? "No ConstructionRecipe.Ingredients array found.");
+        Console.Error.WriteLine(navError ?? $"No {recipeProp}.Ingredients array found.");
         return 4;
     }
     string sub = args[3];

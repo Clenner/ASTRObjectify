@@ -15,7 +15,9 @@ A cross-platform mod manager for **Astroneer**.
 
 ## Features
 - **Trade Platform** &mdash; change what each item trades for.
-- **Printers** &mdash; edit recipes, ingredients and catalog order.
+- **Printers** &mdash; edit recipes, ingredients and catalog order. AOY edits
+  whichever recipe the game uses: `AltConstructionRecipe` when an item sets
+  `bHasAltConstructionRecipe`, otherwise `ConstructionRecipe`.
 - **Generators** &mdash; change power output and accepted fuels.
 - **Power** &mdash; tune solar, wind and RTG output, plus battery capacity and
   charge/discharge rates.
