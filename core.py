@@ -635,7 +635,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -645,7 +645,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -680,7 +680,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "scrap"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -1407,25 +1407,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                        f"Station recipe asset has a non-positive ingredient "
                        f"count: {text}", text)
 
-    if "scrap" in editors or (package / SCRAP_CONVERSION_TABLE).is_file():
-        try:
-            scrap = list_scrap_values(workspace, root)
-        except (ValueError, OSError) as exc:
-            _issue(issues, "error", f"Could not read the Shredder table: {exc}")
-        else:
-            if not scrap:
-                _issue(issues, "warning", "The Shredder table has no items.")
-            seen_scrap: set[str] = set()
-            for entry in scrap:
-                path = normalize_item_path(entry.get("item_path"))
-                name = entry.get("display_name") or path
-                if path in seen_scrap:
-                    _issue(issues, "warning",
-                           f"Shredder lists the same item twice: {name}")
-                seen_scrap.add(path)
-                if float(entry.get("value") or 0) < 0:
-                    _issue(issues, "error",
-                           f"Shredder value is negative: {name}")
+    
 
     if "canisters" in editors:
         try:
@@ -2304,111 +2286,6 @@ def _scrap_conversion_values(root: str | Path | None = None) -> dict[str, tuple[
         if name and path.startswith("/Game/"):
             values[path] = (name, value)
     return values
-
-
-def list_scrap_values(workspace_path=None,
-                      root: str | Path | None = None) -> list[dict]:
-    """Return the Shredder's item-to-scrap table."""
-    source = _staged_or_game(workspace_path, SCRAP_CONVERSION_TABLE, root)
-    if not source.is_file():
-        return []
-    data = _aoytrade_json("scrap-table", source)
-    items = [item for item in data.get("items", []) if isinstance(item, dict)]
-    entries = []
-    for item in items:
-        path = normalize_item_path(item.get("item_path"))
-        if not path.startswith("/Game/"):
-            continue
-        try:
-            value = float(item.get("value"))
-        except (TypeError, ValueError):
-            continue
-        entries.append({
-            "item_path": path,
-            "item_name": str(item.get("item_name") or "").removeprefix("Default__"),
-            "value": value,
-        })
-    names = item_display_names([{"path": entry["item_path"]} for entry in entries], root)
-    for entry in entries:
-        entry["display_name"] = (names.get(entry["item_path"])
-                                 or pretty_item_name(entry["item_name"]))
-    entries.sort(key=lambda entry: entry["display_name"].casefold())
-    return entries
-
-
-def ensure_items_scrappable(workspace_path, item_paths,
-                            root: str | Path | None = None) -> list[str]:
-    """Stage item types and turn on ``bCanBeScrapped``.
-
-    A ScrapConversionTable entry alone does not make an item shreddable; the
-    item type must also allow scrapping. Every item AOY writes into the table
-    gets the flag so the listed value actually applies in game.
-    """
-    ops = []
-    owned: list[str] = []
-    seen: set[str] = set()
-    for item_path in item_paths:
-        path = normalize_item_path(item_path)
-        if not path.startswith("/Game/"):
-            continue
-        rel = item_asset_rel(path)
-        if not rel or rel in seen:
-            continue
-        seen.add(rel)
-        try:
-            stage_game_asset(workspace_path, rel, root)
-            staged = mod_game_asset(workspace_path, rel, root)
-        except (ValueError, OSError, FileNotFoundError):
-            continue
-        # "*" tells AOYTrade to resolve the Class Default Object, so item names
-        # with irregular capitalization still work.
-        ops.append({"file": str(staged), "export": "*",
-                    "prop": "bCanBeScrapped", "value": True})
-        owned.append(rel)
-    if ops:
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                         encoding="utf-8") as fh:
-            json.dump(ops, fh)
-            payload_file = Path(fh.name)
-        try:
-            _aoytrade_json("ensure-bool-batch", payload_file, timeout=900)
-        finally:
-            payload_file.unlink(missing_ok=True)
-    return owned
-
-
-def set_scrap_values(workspace_path, rows: list[dict],
-                     root: str | Path | None = None) -> dict:
-    """Stage the Shredder table, replace its values, and enable scrapping."""
-    payload = []
-    seen: set[str] = set()
-    for row in rows:
-        path = normalize_item_path(row.get("item_path"))
-        if not path.startswith("/Game/") or path in seen:
-            continue
-        try:
-            value = float(row.get("value"))
-        except (TypeError, ValueError):
-            continue
-        if value < 0:
-            raise ValueError("Scrap values cannot be negative.")
-        seen.add(path)
-        payload.append({"path": path, "value": value})
-    stage_game_asset(workspace_path, SCRAP_CONVERSION_TABLE, root)
-    staged = mod_game_asset(workspace_path, SCRAP_CONVERSION_TABLE, root)
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as fh:
-        json.dump(payload, fh)
-        payload_file = Path(fh.name)
-    try:
-        result = _aoytrade_json("scrap-set", staged, payload_file)
-    finally:
-        payload_file.unlink(missing_ok=True)
-    result["item_assets"] = ensure_items_scrappable(
-        workspace_path, [row["path"] for row in payload], root)
-    return result
 
 
 def _t1_packaged_items(root: str | Path | None = None) -> list[dict]:

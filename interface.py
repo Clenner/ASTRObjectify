@@ -71,7 +71,6 @@ MODULE_SYNC = {
     "catalog": "both",
     "power": "both",
     "stations": "both",
-    "scrap": "both",
 }
 
 MODULE_SYNC_LABELS = {
@@ -165,7 +164,7 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
   <li><b>Pick what to change.</b> Use the <b>Registry</b> menu, or click a
       workspace tile: <b>Recipes</b> (Trade Platform, Printers, crafting
       stations), <b>Power Generation</b> (Generators), <b>Resources</b>
-      (Tapper, Shredder, Canisters), <b>Research</b> (Research Chamber,
+      (Tapper, Canisters), <b>Research</b> (Research Chamber,
       Catalog Costs) and <b>Missions</b>. The menu works even before you have
       saved anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
@@ -189,7 +188,7 @@ editing; right-click it for its options.</p>
   <li><b>Generators</b> &mdash; saved power output and fuel lists.</li>
   <li><b>Power</b> &mdash; saved solar, wind, RTG and battery values.</li>
   <li><b>Tapper</b> &mdash; saved plant growth, production and drops.</li>
-  <li><b>Shredder</b> &mdash; saved scrap values for each item.</li>
+  
   <li><b>Canisters</b> &mdash; saved resource canister capacities.</li>
   <li><b>Research</b> &mdash; saved research byte values and times.</li>
   <li><b>Catalog</b> &mdash; saved catalog unlock costs.</li>
@@ -222,8 +221,7 @@ red. Hover a dot to see its label.</p>
       Batteries</b> &mdash; edit power output and battery capacity.</li>
   <li><b>Registry &rarr; Resources &rarr; Tapper</b> &mdash; edit how
       plants grow and what they drop.</li>
-  <li><b>Registry &rarr; Resources &rarr; Shredder</b> &mdash; add, change or
-      remove the Scrap value of each item.</li>
+  
   <li><b>Registry &rarr; Resources &rarr; Canisters</b> &mdash; edit how much
       each resource, gas and soil canister holds.</li>
   <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
@@ -332,20 +330,6 @@ apply to existing generators.</p>
 ready, and <b>Wilting</b> items drop from a used plant. Use <b>Revert
 Changes</b> to put the plant files back to the game's values.</p>
 
-<h3>Shredder, step by step</h3>
-<ol>
-  <li>Open <b>Registry &rarr; Resources &rarr; Shredder</b>.</li>
-  <li>Each row shows one item and its <b>Scrap</b> value &mdash; how much Scrap
-      the Shredder produces from that item.</li>
-  <li>Change a value directly, use <b>+ Add Item</b> to accept a new item, or
-      the <b>✕</b> button to remove one.</li>
-  <li>Click <b>Save</b>.</li>
-</ol>
-<p>The Shredder table is shared by every Shredder in the game. Saving the table
-also turns on <b>bCanBeScrapped</b> for every listed item, so a value here
-really makes the item shreddable. Removing an item only takes it out of the
-table; the item itself is not deleted.</p>
-
 <h3>Missions, step by step</h3>
 <ol>
   <li>Open <b>Registry &rarr; Missions</b>. Use <b>+ New Mission</b> or pick an
@@ -403,7 +387,7 @@ not show, it may need a fresh world.</p>
 <h3>Validating and exporting</h3>
 <p><b>File &rarr; Validate Mod...</b> checks the whole mod: metadata, priority,
 package folder, every asset and its sidecar files, editor records, trade rows,
-station outputs and shared recipes, Shredder values, canisters, catalog costs,
+station outputs and shared recipes, canisters, catalog costs,
 research values and missions. It automatically fixes safe filesystem clutter
 and lists both what it fixed and anything that still needs your attention.</p>
 <p><b>File &rarr; Export...</b> builds the mod pak. Export always runs the same
@@ -615,8 +599,6 @@ class AOYWindow(QMainWindow):
         resource_menu = self.registry_menu.addMenu("Resources")
         add_action(resource_menu, "Tapper", self.edit_tappable_plants,
                    QStyle.SP_ArrowRight)
-        add_action(resource_menu, "Shredder", self.edit_scrap_values,
-                   QStyle.SP_TrashIcon)
         add_action(resource_menu, "Canisters", self.edit_canister_capacities,
                    QStyle.SP_DriveHDIcon)
         add_action(self.registry_menu, "Missions", self.edit_missions,
@@ -1256,12 +1238,6 @@ class AOYWindow(QMainWindow):
             if rel
         }
         catalog_bases = [base for base in parts if base in catalog_owned]
-        scrap_owned = {
-            core.asset_base(Path(rel).stem)
-            for rel in editors.get("scrap", [])
-            if rel
-        }
-        scrap_bases = [base for base in parts if base in scrap_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1272,8 +1248,7 @@ class AOYWindow(QMainWindow):
                        and base not in power_bases
                        and base not in stations_bases
                        and base not in canister_bases
-                       and base not in catalog_bases
-                       and base not in scrap_bases]
+                       and base not in catalog_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1316,9 +1291,6 @@ class AOYWindow(QMainWindow):
         if stations_bases or editors.get("stations"):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
-        if scrap_bases or editors.get("scrap"):
-            modules.append(("Shredder", "Scrap values",
-                            self.edit_scrap_values, "scrap"))
         if item_bases:
             modules.append(("Items", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Items", item_bases), None))
@@ -1496,8 +1468,7 @@ class AOYWindow(QMainWindow):
                  "generators": "generator", "plants": "tapper",
                  "missions": "mission", "research": "research",
                  "canisters": "canister", "catalog": "catalog",
-                 "power": "power", "stations": "station",
-                 "scrap": "shredder"}.get(kind, kind)
+                 "power": "power", "stations": "station"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -4650,248 +4621,6 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
-    def edit_scrap_values(self) -> None:
-        if self.active_mod is None:
-            return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            entries = core.list_scrap_values(self.active_mod)
-        except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Could Not Read the Shredder",
-                                 str(exc))
-            return
-        QApplication.restoreOverrideCursor()
-        if not entries:
-            QMessageBox.information(
-                self, "Shredder",
-                "No Shredder scrap values were found in the game files.")
-            return
-
-        baseline = {core.normalize_item_path(entry.get("item_path")):
-                    float(entry.get("value") or 0)
-                    for entry in entries}
-        choices_cache: dict = {"items": None}
-
-        def item_choices() -> list:
-            if choices_cache["items"] is None:
-                QApplication.setOverrideCursor(Qt.WaitCursor)
-                try:
-                    items = core.list_item_types()
-                except (ValueError, OSError):
-                    items = []
-                finally:
-                    QApplication.restoreOverrideCursor()
-                choices_cache["items"] = [
-                    (entry.get("display_name") or entry["name"], entry["path"])
-                    for entry in items]
-            return choices_cache["items"]
-
-        def make_combo(path: str = "") -> QComboBox:
-            combo = QComboBox()
-            combo.setEditable(True)
-            combo.setInsertPolicy(QComboBox.NoInsert)
-            combo.setMinimumWidth(320)
-            for display, value in item_choices():
-                combo.addItem(display, value)
-            if path:
-                index = combo.findData(path)
-                if index < 0:
-                    leaf = path.rstrip("/").rsplit("/", 1)[-1]
-                    for i in range(combo.count()):
-                        if str(combo.itemData(i) or "").rstrip("/").rsplit(
-                                "/", 1)[-1] == leaf:
-                            index = i
-                            break
-                if index < 0:
-                    combo.addItem(core.pretty_item_name(
-                        path.rsplit("/", 1)[-1]), path)
-                    index = combo.count() - 1
-                combo.setCurrentIndex(index)
-            completer = combo.completer()
-            if completer is not None:
-                completer.setFilterMode(Qt.MatchContains)
-                completer.setCaseSensitivity(Qt.CaseInsensitive)
-            return combo
-
-        def combo_path(combo: QComboBox) -> str:
-            path = str(combo.currentData() or "")
-            if not path:
-                index = combo.findText(combo.currentText())
-                if index >= 0:
-                    path = str(combo.itemData(index) or "")
-            return core.normalize_item_path(path)
-
-        dialog = QDialog(self)
-        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Shredder Scrap Values")
-        dialog.setMinimumSize(780, 600)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(
-            "Scrap value is how much Scrap one item becomes when it is put "
-            "into the Shredder. Add, change, or remove items here. Saving "
-            "also makes every listed item shreddable."))
-
-        table = QTableWidget(0, 3)
-        table.setHorizontalHeaderLabels(["Item", "Scrap", ""])
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-        table.setColumnWidth(1, 150)
-        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        table.setColumnWidth(2, 40)
-        table.verticalHeader().setVisible(False)
-        layout.addWidget(table, 1)
-
-        button_row = QHBoxLayout()
-        add_button = QPushButton("+ Add Item")
-        button_row.addWidget(add_button)
-        button_row.addStretch(1)
-        layout.addLayout(button_row)
-
-        def remove_row(button: QPushButton) -> None:
-            for row in range(table.rowCount()):
-                if table.cellWidget(row, 2) is button:
-                    table.removeRow(row)
-                    return
-
-        def add_spin(value: float) -> QDoubleSpinBox:
-            spin = QDoubleSpinBox()
-            spin.setRange(0.0, 1000.0)
-            spin.setDecimals(2)
-            spin.setSingleStep(0.05)
-            spin.setValue(float(value))
-            return spin
-
-        def add_existing(entry: dict) -> None:
-            row = table.rowCount()
-            table.insertRow(row)
-            name_item = QTableWidgetItem(
-                entry.get("display_name") or entry.get("item_name")
-                or entry.get("item_path") or "")
-            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
-            name_item.setData(Qt.UserRole,
-                              core.normalize_item_path(entry.get("item_path")))
-            table.setItem(row, 0, name_item)
-            table.setCellWidget(row, 1, add_spin(float(entry.get("value") or 0)))
-            btn = QPushButton("✕")
-            btn.setObjectName("rowbtn")
-            btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
-            table.setCellWidget(row, 2, btn)
-
-        def add_new() -> None:
-            chooser = QDialog(dialog)
-            chooser.setWindowTitle("Add Shredder Item")
-            chooser.setMinimumWidth(480)
-            chooser_layout = QVBoxLayout(chooser)
-            chooser_layout.addWidget(QLabel(
-                "Choose an item that the Shredder should accept."))
-            combo = make_combo("")
-            chooser_layout.addWidget(combo)
-            chooser_buttons = QDialogButtonBox(
-                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            chooser_buttons.accepted.connect(chooser.accept)
-            chooser_buttons.rejected.connect(chooser.reject)
-            chooser_layout.addWidget(chooser_buttons)
-            if chooser.exec() != QDialog.Accepted:
-                return
-            path = combo_path(combo)
-            if not path:
-                return
-            for row in range(table.rowCount()):
-                cell = table.item(row, 0)
-                if cell is not None and str(cell.data(Qt.UserRole) or "") == path:
-                    QMessageBox.information(
-                        dialog, "Already Listed",
-                        "That item already has a Shredder scrap value.")
-                    return
-                widget = table.cellWidget(row, 0)
-                if isinstance(widget, QComboBox) and combo_path(widget) == path:
-                    QMessageBox.information(
-                        dialog, "Already Listed",
-                        "That item already has a Shredder scrap value.")
-                    return
-            name = path.rsplit("/", 1)[-1]
-            row = table.rowCount()
-            table.insertRow(row)
-            row_combo = make_combo(path)
-            row_combo.setEnabled(False)
-            table.setCellWidget(row, 0, row_combo)
-            table.setCellWidget(row, 1, add_spin(1.0))
-            btn = QPushButton("✕")
-            btn.setObjectName("rowbtn")
-            btn.clicked.connect(lambda _c=False, b=btn: remove_row(b))
-            table.setCellWidget(row, 2, btn)
-            table.scrollToBottom()
-
-        for entry in entries:
-            add_existing(entry)
-        add_button.clicked.connect(add_new)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
-        help_button.clicked.connect(lambda: self.show_help(dialog))
-        layout.addWidget(buttons)
-
-        def collect() -> list[dict]:
-            rows = []
-            seen: set[str] = set()
-            for row in range(table.rowCount()):
-                cell = table.item(row, 0)
-                widget = table.cellWidget(row, 0)
-                if cell is not None:
-                    path = core.normalize_item_path(cell.data(Qt.UserRole))
-                elif isinstance(widget, QComboBox):
-                    path = combo_path(widget)
-                else:
-                    continue
-                spin = table.cellWidget(row, 1)
-                if not path or path in seen or spin is None:
-                    continue
-                seen.add(path)
-                rows.append({"item_path": path,
-                             "value": float(spin.value())})
-            return rows
-
-        def on_save() -> None:
-            rows = collect()
-            changed = (len(rows) != len(baseline)
-                       or any(core.normalize_item_path(row["item_path"]) not in baseline
-                              or abs(float(row["value"])
-                                     - baseline[row["item_path"]]) > 1e-6
-                              for row in rows))
-            if not changed:
-                dialog.accept()
-                return
-            self._backup_before_save("Shredder Scrap Values")
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                result = core.set_scrap_values(self.active_mod, rows)
-            except (ValueError, OSError) as exc:
-                core.discard_workspace_undo(self.active_mod)
-                self._refresh_undo_action()
-                QMessageBox.critical(dialog, "Could Not Save Shredder Values",
-                                     str(exc))
-                return
-            finally:
-                QApplication.restoreOverrideCursor()
-            item_assets = list(result.get("item_assets") or [])
-            owned = {core.SCRAP_CONVERSION_TABLE}
-            owned.update(item_assets)
-            try:
-                core.mark_workspace_editor(self.active_mod, "scrap", owned)
-            except (ValueError, OSError):
-                pass
-            self._refresh_workspace()
-            QMessageBox.information(
-                dialog, "Shredder Scrap Values",
-                f"Saved {len(rows)} Shredder scrap value(s) and made "
-                f"{len(item_assets)} item(s) shreddable.")
-            dialog.accept()
-
-        buttons.accepted.connect(on_save)
-        buttons.rejected.connect(dialog.reject)
-        dialog.exec()
-
     def edit_catalog_costs(self) -> None:
         if self.active_mod is None:
             return
@@ -6195,12 +5924,14 @@ class AOYWindow(QMainWindow):
 
         def on_done(result) -> None:
             progress.close()
+            worker.wait()
             self._validate_worker = None
             self._refresh_workspace()
             self._show_validation_report(result)
 
         def on_failed(message: str) -> None:
             progress.close()
+            worker.wait()
             self._validate_worker = None
             QMessageBox.critical(self, "Could Not Validate Mod", message)
 

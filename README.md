@@ -22,8 +22,7 @@ A cross-platform mod manager for **Astroneer**.
 - **Power** &mdash; tune solar, wind and RTG output, plus battery capacity and
   charge/discharge rates.
 - **Tapper** &mdash; change plant growth, production and drops.
-- **Shredder** &mdash; add, change or remove the Scrap value of each item.
-  Saving the table also makes every listed item shreddable.
+
 - **Canisters** &mdash; change how much each resource, gas and soil canister
   holds.
 - **Research Chamber** &mdash; edit the byte value and research time of catalog
