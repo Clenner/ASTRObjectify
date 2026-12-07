@@ -3857,9 +3857,10 @@ if (command is "get" or "set")
     bool isFloat = leaf is FloatPropertyData;
     bool isInt = leaf is IntPropertyData;
     bool isBool = leaf is BoolPropertyData;
-    if (!isFloat && !isInt && !isBool)
+    bool isByte = leaf is BytePropertyData;
+    if (!isFloat && !isInt && !isBool && !isByte)
     {
-        Console.Error.WriteLine($"Cannot set values of type {leaf.GetType().Name}; only float, int and bool leaves are supported.");
+        Console.Error.WriteLine($"Cannot set values of type {leaf.GetType().Name}; only float, int, byte and bool leaves are supported.");
         return 4;
     }
     if (newVal == null)
@@ -3871,6 +3872,7 @@ if (command is "get" or "set")
     {
         if (leaf is FloatPropertyData fp) fp.Value = Convert.ToSingle(newVal, System.Globalization.CultureInfo.InvariantCulture);
         else if (leaf is IntPropertyData ip) ip.Value = Convert.ToInt32(newVal, System.Globalization.CultureInfo.InvariantCulture);
+        else if (leaf is BytePropertyData byp) byp.Value = Convert.ToByte(newVal, System.Globalization.CultureInfo.InvariantCulture);
         else ((BoolPropertyData)leaf).Value = Convert.ToBoolean(newVal, System.Globalization.CultureInfo.InvariantCulture);
     }
     catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is OverflowException)
@@ -4133,6 +4135,7 @@ string FlatProp(PropertyData prop) => prop switch
     IntPropertyData i => i.Value.ToString(),
     NamePropertyData n => n.Value.ToString(),
     ObjectPropertyData o => o.Value.ToString(),
+    BytePropertyData by => by.Value.ToString(),
     BoolPropertyData b => b.Value.ToString(),
     EnumPropertyData e => e.Value.ToString(),
     TextPropertyData t => TextOf(t),
