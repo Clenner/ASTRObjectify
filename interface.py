@@ -274,9 +274,10 @@ dot to move it to that page.</p>
   <li>Use <b>Edit Recipe</b> to change ingredient counts, add an ingredient, or
       remove one.</li>
   <li>Use <b>+ Add Item</b> to put one more craftable item in this printer, or
-      <b>+ New Category</b> to add a whole game category at once. If the item
-      belongs to a category this printer does not have yet, that new category
-      appears automatically.</li>
+      <b>+ New Category</b> to make an empty category. Select that empty
+      category and use <b>+ Add Item</b> to fill it. If you add an item while
+      another category is selected, it joins its own game category
+      automatically.</li>
   <li>Use <b>Remove Item</b> for one recipe, or <b>Delete Category</b> to
       remove every recipe in the selected category.</li>
   <li>Click <b>Save</b> when you are done.</li>
@@ -2865,7 +2866,7 @@ class AOYWindow(QMainWindow):
         layout.addWidget(screen, 1)
 
         state = {"printer": printers[0], "index": 0, "row_order": {},
-                 "order_changed": set()}
+                 "extra_rows": {}, "row_select": {}, "order_changed": set()}
 
         def clear(layout) -> None:
             while layout.count():
@@ -2901,6 +2902,22 @@ class AOYWindow(QMainWindow):
                     groups[key] = group
                     appeared.append(key)
                 group["entries"].append((index, item))
+            # Blank categories the user created stay visible until they add
+            # or drag items into them.
+            for key in state["extra_rows"].get(printer, []):
+                if key in groups:
+                    continue
+                groups[key] = {
+                    "key": key,
+                    "label": "New Category",
+                    "first": 10 ** 9,
+                    "category": "",
+                    "sequence": 10 ** 9,
+                    "base_package": "",
+                    "entries": [],
+                    "blank": True,
+                }
+                appeared.append(key)
             # The game groups rows by catalog category and shows the printer's
             # own category first; within a category, rows follow the editor.
             if appeared:
@@ -2942,6 +2959,14 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def selected_position(groups: list[dict]) -> tuple[int, int]:
+            selected_key = state["row_select"].get(state["printer"])
+            if selected_key:
+                for gp, group in enumerate(groups):
+                    if group["key"] == selected_key:
+                        for cp, (flat, _item) in enumerate(group["entries"]):
+                            if flat == state["index"]:
+                                return gp, cp
+                        return gp, 0
             for gp, group in enumerate(groups):
                 for cp, (flat, _item) in enumerate(group["entries"]):
                     if flat == state["index"]:
@@ -2953,9 +2978,11 @@ class AOYWindow(QMainWindow):
             if not groups:
                 return
             row = min(max(row, 0), len(groups) - 1)
+            state["row_select"][state["printer"]] = groups[row]["key"]
             _gp, col = selected_position(groups)
             entries = groups[row]["entries"]
-            state["index"] = entries[min(col, len(entries) - 1)][0]
+            if entries:
+                state["index"] = entries[min(col, len(entries) - 1)][0]
             refresh()
 
         def make_printer_button(name: str, index: int, on_move) -> QPushButton:
@@ -3076,7 +3103,12 @@ class AOYWindow(QMainWindow):
                 warning.setObjectName("warning")
                 warning.setWordWrap(True)
                 detail_col.addWidget(warning)
-            item = items[state["index"]] if items else None
+            item = None
+            if groups:
+                selected_entries = groups[gp]["entries"]
+                if selected_entries:
+                    item = selected_entries[
+                        min(max(col, 0), len(selected_entries) - 1)][1]
             if item is not None:
                 name_label = QLabel(item.get("display_name")
                                     or item.get("item_name") or "?")
@@ -3090,7 +3122,13 @@ class AOYWindow(QMainWindow):
                 recipe_label.setWordWrap(True)
                 detail_col.addWidget(recipe_label)
             else:
-                empty = QLabel("This printer has no recipes. Use + Add Item.")
+                if groups and not groups[gp]["entries"]:
+                    empty = QLabel(
+                        "This category is empty. Use + Add Item while it is "
+                        "selected to put recipes in it.")
+                else:
+                    empty = QLabel(
+                        "This printer has no recipes. Use + Add Item.")
                 empty.setObjectName("detailHint")
                 empty.setWordWrap(True)
                 detail_col.addWidget(empty)
@@ -3352,57 +3390,24 @@ class AOYWindow(QMainWindow):
             refresh()
 
         def add_category(printer: str) -> None:
-            present = {entry.get("blueprint_path") for entry in open_state[printer]}
-            rows: dict[str, list[dict]] = {}
-            for path, entry in catalog.items():
-                if not path or path in present:
-                    continue
-                key = entry.get("catalog_row") or "other"
-                rows.setdefault(key, []).append(entry)
-            if not rows:
-                QMessageBox.information(
-                    dialog, "New Category",
-                    "Every known printer category is already in this printer.")
-                return
-
-            form = QDialog(dialog)
-            form.setWindowTitle(f"New Category - {printer}")
-            form.setMinimumWidth(380)
-            form_layout = QFormLayout(form)
-            picker = QComboBox()
-            ordered_rows = sorted(
-                rows.items(),
-                key=lambda item: (
-                    (item[1][0].get("catalog_label") or "Other").casefold(),
-                    (item[1][0].get("catalog_row") or "")))
-            for key, entries in ordered_rows:
-                label = entries[0].get("catalog_label") or "Other"
-                picker.addItem(f"{label} ({len(entries)} item(s))", key)
-            form_layout.addRow("Category:", picker)
-            hint = QLabel(
-                "This adds every item in the chosen category. You can remove "
-                "individual items afterwards.")
-            hint.setObjectName("detailHint")
-            hint.setWordWrap(True)
-            form_layout.addRow(hint)
-            form_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            form_layout.addRow(form_buttons)
-            form_buttons.accepted.connect(form.accept)
-            form_buttons.rejected.connect(form.reject)
-            if form.exec() != QDialog.Accepted:
-                return
-
-            entries = rows.get(picker.currentData()) or []
-            if not entries:
-                return
-            start = len(open_state[printer])
-            for source in entries:
-                entry = dict(source)
-                entry["mod"] = True
-                entry["ingredients"] = [dict(g) for g in (source.get("ingredients") or [])]
-                open_state[printer].append(entry)
-            state["index"] = start
-            state["order_changed"].add(printer)
+            existing = state["extra_rows"].setdefault(printer, [])
+            counters = state.setdefault("blank_counter", {})
+            counters[printer] = counters.get(printer, 0) + 1
+            key = f"__blank{counters[printer]}"
+            while key in existing:
+                counters[printer] += 1
+                key = f"__blank{counters[printer]}"
+            existing.append(key)
+            # Put the empty category at the end and select it.
+            order = state["row_order"].get(printer)
+            if isinstance(order, list):
+                order.append(key)
+            state["row_select"][printer] = key
+            groups = grouped_recipes(printer)
+            for index, group in enumerate(groups):
+                if group["key"] == key:
+                    select_recipe_row(index)
+                    return
             refresh()
 
         def add_item(printer: str) -> None:
@@ -3441,8 +3446,23 @@ class AOYWindow(QMainWindow):
             entry = dict(choice)
             entry["mod"] = True
             entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
+            # Adding while a blank category is selected puts the item in it.
+            groups = grouped_recipes(printer)
+            gp, _col = selected_position(groups)
+            blank_key = None
+            if groups and groups[gp].get("blank"):
+                blank_key = groups[gp]["key"]
+            if blank_key:
+                entry["catalog_row"] = blank_key
+                entry["catalog_label"] = "New Category"
+                entry["catalog_category"] = ""
+                entry["catalog_sequence"] = 10 ** 9
+                entry["catalog_variation"] = 0
+                entry["catalog_base_package"] = ""
             open_state[printer].append(entry)
             state["index"] = len(open_state[printer]) - 1
+            if blank_key:
+                state["row_select"][printer] = blank_key
             state["order_changed"].add(printer)
             refresh()
 
@@ -3459,6 +3479,17 @@ class AOYWindow(QMainWindow):
                 return
             entries = group.get("entries") or []
             if not entries:
+                # Empty category created with + New Category.
+                key = group.get("key")
+                rows = state["extra_rows"].get(printer)
+                if rows and key in rows:
+                    rows.remove(key)
+                order = state["row_order"].get(printer)
+                if isinstance(order, list) and key in order:
+                    order.remove(key)
+                if state["row_select"].get(printer) == key:
+                    state["row_select"].pop(printer, None)
+                refresh()
                 return
             if QMessageBox.question(
                     dialog, "Delete Category",
