@@ -5049,8 +5049,16 @@ class AOYWindow(QMainWindow):
 
         categories = ["Edited"]
         grouped: dict[str, list[dict]] = {"Edited": edited}
+        edited_ids = {id(item) for item in edited}
         for item in items:
-            label = str(item.get("category_label") or "").strip() or "Other"
+            label = str(item.get("category_label") or "").strip()
+            if not label:
+                # Uncategorized items stay out of the grid; the full editor
+                # (Browse All Items) still lists them.
+                continue
+            if id(item) in edited_ids:
+                # Edited items live in the first column only.
+                continue
             if label not in grouped:
                 grouped[label] = []
                 categories.append(label)
@@ -5079,7 +5087,8 @@ class AOYWindow(QMainWindow):
         columns_layout.setContentsMargins(0, 0, 0, 0)
         for category in categories:
             column = QVBoxLayout()
-            heading = QLabel(category)
+            heading = QLabel(
+                f"{category} ({len(grouped[category])})")
             heading.setStyleSheet("font-weight: bold;")
             column.addWidget(heading)
             listing = QListWidget()
