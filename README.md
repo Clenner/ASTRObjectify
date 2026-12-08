@@ -39,7 +39,14 @@ A cross-platform mod manager for **Astroneer**.
   rewards and dependency chains, including custom PNG mission symbols.
 - **Items** &mdash; rename existing items and change their description, menu
   icon, square-icon background, and (when the item has a catalog entry) its
-  catalog category, order and 3D catalog mesh.
+  catalog category, order and 3D catalog mesh. All item types are covered,
+  including expansion items, Glitchwalker items, hoverboards and
+  megastructures.
+- **Custom items** &mdash; Advanced &rarr; Add Item clones a game item
+  template into a new mod-owned item with its own name, description, icon and
+  catalog entry. Each custom item gets its own workspace tile; the item's
+  icon can be picked from the game or uploaded as a PNG (cooked with Unreal
+  Engine 4.27). The new item is registered in the game's item lists.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

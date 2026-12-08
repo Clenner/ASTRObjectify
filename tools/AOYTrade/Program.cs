@@ -4148,6 +4148,191 @@ if (command == "item-set")
     return 0;
 }
 
+if (command == "item-clone")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade item-clone <file.uasset> <NewClassName>");
+        return 2;
+    }
+    string newClass = args[2].Trim();
+    if (newClass.Length == 0 || newClass.EndsWith("_C", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("New class name must not be empty or end in _C.");
+        return 2;
+    }
+    var classExport = asset.Exports.OfType<ClassExport>().FirstOrDefault();
+    if (classExport == null)
+    {
+        Console.Error.WriteLine("No class export found; this is not a blueprinted asset.");
+        return 4;
+    }
+    string oldClassName = classExport.ObjectName.ToString();
+    if (!oldClassName.EndsWith("_C", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine($"Unexpected class export name: {oldClassName}");
+        return 4;
+    }
+    string oldBase = oldClassName[..^2];
+    classExport.ObjectName = new FName(asset, newClass + "_C");
+    var renamed = new List<string> { oldClassName, newClass + "_C" };
+    foreach (var exp in asset.Exports)
+    {
+        string name = exp.ObjectName.ToString();
+        string? replacement = name switch
+        {
+            var n when n == "Default__" + oldClassName
+                => "Default__" + newClass + "_C",
+            var n when n == oldBase => newClass,
+            _ => null,
+        };
+        if (replacement == null) continue;
+        exp.ObjectName = new FName(asset, replacement);
+        renamed.Add(name);
+        renamed.Add(replacement);
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, old_class = oldClassName, new_class = newClass + "_C",
+        renames = renamed.Count / 2,
+    }));
+    return 0;
+}
+
+if (command == "array-add-ref")
+{
+    if (args.Length < 5)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade array-add-ref <file.uasset> <ExportName.Prop> "
+            + "<object_path> <class_package> <class_name>");
+        return 2;
+    }
+    var steps = ParsePath(args[2]);
+    if (steps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    if (Navigate(asset, steps, out string? navError) is not ArrayPropertyData arr)
+    {
+        Console.Error.WriteLine(navError ?? $"No such array property: {args[2]}");
+        return 4;
+    }
+    FPackageIndex importRef;
+    try
+    {
+        importRef = EnsureAssetImport(args[3], args[5], args[4]);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not add import: {ex.Message}");
+        return 2;
+    }
+    foreach (var element in arr.Value)
+    {
+        if (element is ObjectPropertyData existing
+            && existing.Value.Index == importRef.Index)
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                file = path, added = false, already_present = true, count = arr.Value.Length,
+            }));
+            return 0;
+        }
+    }
+    arr.Value = arr.Value.Append(new ObjectPropertyData(new FName(asset, "None"))
+    {
+        Value = importRef,
+    }).ToArray();
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, added = true, count = arr.Value.Length,
+    }));
+    return 0;
+}
+
+if (command == "array-remove-ref")
+{
+    if (args.Length < 5)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade array-remove-ref <file.uasset> <ExportName.Prop> "
+            + "<object_path> <class_package> <class_name>");
+        return 2;
+    }
+    var rmSteps = ParsePath(args[2]);
+    if (rmSteps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    if (Navigate(asset, rmSteps, out string? rmError) is not ArrayPropertyData rmArr)
+    {
+        Console.Error.WriteLine(rmError ?? $"No such array property: {args[2]}");
+        return 4;
+    }
+    var keep = new List<PropertyData>();
+    int removedCount = 0;
+    string wantPath = args[3];
+    if (wantPath.EndsWith("_C", StringComparison.Ordinal))
+        wantPath = wantPath[..^2];
+    foreach (var element in rmArr.Value)
+    {
+        if (element is ObjectPropertyData obj)
+        {
+            string elementPath = ImportObjectPath(asset, obj.Value.Index);
+            if (elementPath == wantPath)
+            {
+                removedCount++;
+                continue;
+            }
+        }
+        keep.Add(element);
+    }
+    if (removedCount == 0)
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path, removed = false, count = rmArr.Value.Length,
+        }));
+        return 0;
+    }
+    rmArr.Value = keep.ToArray();
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, removed = true, count = rmArr.Value.Length,
+    }));
+    return 0;
+}
+
 if (command is "get" or "set")
 {
     if (args.Length < 3 || (command == "set" && args.Length < 4))

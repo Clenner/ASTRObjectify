@@ -704,6 +704,34 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
             continue
         other_owned.update(str(rel).replace("\\", "/") for rel in other_rels)
 
+    # Custom items are also registered in the game's shared item lists.
+    # Reverting the item editor must unregister them, or the lists keep
+    # pointing at assets that are about to be deleted.
+    if editor == "items":
+        try:
+            plan = read_item_plan(workspace, root)
+        except (ValueError, OSError):
+            plan = {"items": []}
+        owned_rels = {str(rel).replace("\\", "/") for rel in rels}
+        keep_entries = []
+        changed_plan = False
+        for entry in plan.get("items") or []:
+            rel = str(entry.get("asset_rel") or "").replace("\\", "/")
+            if rel in owned_rels and rel not in other_owned:
+                changed_plan = True
+                continue
+            keep_entries.append(entry)
+        if changed_plan:
+            plan["items"] = keep_entries
+            try:
+                _sync_item_registries(workspace, plan, root)
+            except (ValueError, OSError):
+                pass
+            try:
+                write_item_plan(workspace, plan, root)
+            except (ValueError, OSError):
+                pass
+
     removed: list[str] = []
     parents: set[Path] = set()
     for rel in rels:
@@ -1482,10 +1510,68 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                     if not path:
                         continue
                     target = _object_path_content_file(path, game_content)
-                    if target is None or not target.is_file():
+                    exists = target is not None and target.is_file()
+                    if not exists and target is not None:
+                        # Uploaded icons and other mod-owned assets live in
+                        # the package, not the extracted game tree.
+                        try:
+                            rel_asset = target.relative_to(game_content)
+                        except ValueError:
+                            rel_asset = None
+                        if rel_asset is not None:
+                            exists = (package / "Astro" / "Content"
+                                      / rel_asset).is_file()
+                    if not exists:
                         _issue(issues, "warning",
                                f"Item {text} asset is missing: {label} "
                                f"({path})", rel)
+
+    item_plan_path = workspace / ITEM_PLAN_FILE
+    if item_plan_path.is_file():
+        _progress("Checking custom items...")
+        try:
+            item_plan = json.loads(item_plan_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            _issue(issues, "error", f"Could not read the item plan: {exc}")
+        else:
+            entries = item_plan.get("items") if isinstance(item_plan, dict) else None
+            if not isinstance(entries, list):
+                _issue(issues, "error",
+                       "The item plan does not contain an items list.")
+            else:
+                seen_ids: set[str] = set()
+                seen_assets: set[str] = set()
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        _issue(issues, "warning",
+                               "Ignored a malformed custom item entry.")
+                        continue
+                    item_id = str(entry.get("id") or "").strip()
+                    asset_rel = str(entry.get("asset_rel") or "").replace(
+                        "\\", "/")
+                    if not item_id:
+                        _issue(issues, "error",
+                               "A custom item has no id.")
+                    elif item_id in seen_ids:
+                        _issue(issues, "error",
+                               f"Duplicate custom item id: {item_id}")
+                    else:
+                        seen_ids.add(item_id)
+                    if asset_rel in seen_assets:
+                        _issue(issues, "error",
+                               f"Duplicate custom item asset: {asset_rel}")
+                    elif asset_rel:
+                        seen_assets.add(asset_rel)
+                        target = package / asset_rel
+                        if not target.is_file():
+                            _issue(issues, "error",
+                                   f"Custom item asset is missing: {asset_rel}")
+                    template_rel = str(entry.get("template_rel") or "").replace(
+                        "\\", "/")
+                    if template_rel and not _game_content_file(
+                            template_rel, root).is_file():
+                        _issue(issues, "warning",
+                               f"Custom item template is missing: {template_rel}")
 
     plan_path = workspace / ".aoy_missions.json"
     if plan_path.is_file():
@@ -3333,6 +3419,9 @@ def _object_path_content_file(object_path: str, content: Path) -> Path | None:
     return content.joinpath(*parts).with_suffix(".uasset")
 
 
+_ITEM_PATH_CACHE: dict[tuple[str, str], list[Path]] = {}
+
+
 def _item_type_asset_paths(content: Path) -> list[Path]:
     """List every item-type asset, not just the ones under Items/ItemTypes.
 
@@ -3341,11 +3430,33 @@ def _item_type_asset_paths(content: Path) -> list[Path]:
     Some of those avoid the ``IT_`` naming convention, so a cheap property
     signature scan fills in the gaps.
     """
+    try:
+        cache_key = (str(content), str(get_game_version() or ""))
+    except OSError:
+        cache_key = (str(content), "")
+    cached = _ITEM_PATH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     found: set[Path] = set()
     item_types = content / "Items" / "ItemTypes"
     if item_types.is_dir():
         found.update(item_types.rglob("*.uasset"))
 
+    # Naming-based scan over the whole content tree. This catches expansion
+    # and root-level item types without reading every asset.
+    for path in content.rglob("*.uasset"):
+        rel = path.relative_to(content).as_posix()
+        if rel.startswith("Developers/"):
+            continue
+        stem = path.stem
+        if (stem.startswith("IT_") or stem.startswith("ItemType_")
+                or stem.endswith("_IT")):
+            found.add(path)
+
+    # Some item types avoid the naming convention (for example legacy
+    # research items). Their CDO always carries a WidgetIcon property, so a
+    # cheap byte scan over the likely folders fills in the gaps.
     scan_roots = (
         "Items",
         "U32_Expansion",
@@ -3393,6 +3504,16 @@ def _item_type_asset_paths(content: Path) -> list[Path]:
             except OSError:
                 continue
 
+    # Root-level item assets sit outside every folder above.
+    for path in content.glob("*.uasset"):
+        if path in found:
+            continue
+        try:
+            if b"WidgetIcon" in path.read_bytes():
+                found.add(path)
+        except OSError:
+            continue
+
     # The item types folder was added above; filter out developer scratch
     # assets and anything outside the game content tree.
     result = []
@@ -3405,6 +3526,7 @@ def _item_type_asset_paths(content: Path) -> list[Path]:
             continue
         result.append(path)
     result.sort(key=lambda p: str(p).casefold())
+    _ITEM_PATH_CACHE[cache_key] = result
     return result
 
 
@@ -3432,6 +3554,28 @@ def item_editor_data(workspace_path=None,
                 source = candidate.resolve()
         files.append(str(source))
         entries.append((rel, source))
+
+    # Custom items live in the mod, not in the game tree, so add them here.
+    custom_by_rel: dict[str, dict] = {}
+    if workspace_path is not None:
+        try:
+            plan = read_item_plan(workspace_path, root)
+        except (ValueError, OSError, FileNotFoundError):
+            plan = {"items": []}
+        known_rels = {rel for rel, _source in entries}
+        for plan_entry in plan.get("items") or []:
+            rel = str(plan_entry.get("asset_rel") or "").replace("\\", "/")
+            if not rel or rel in known_rels:
+                continue
+            try:
+                staged = mod_game_asset(workspace_path, rel, root)
+            except (FileNotFoundError, ValueError, OSError):
+                continue
+            if not staged.is_file():
+                continue
+            files.append(str(staged.resolve()))
+            entries.append((rel, staged.resolve()))
+            custom_by_rel[rel] = plan_entry
 
     scanned: dict[str, dict] = {}
     if files:
@@ -3461,6 +3605,13 @@ def item_editor_data(workspace_path=None,
         item["internal_name"] = Path(rel).stem
         item["display_name"] = (str(item.get("display_name") or "").strip()
                                 or pretty_item_name(item["internal_name"]))
+        plan_entry = custom_by_rel.get(rel)
+        if plan_entry is not None:
+            item["custom"] = True
+            item["custom_id"] = plan_entry.get("id")
+            item["template_rel"] = plan_entry.get("template_rel")
+        else:
+            item["custom"] = False
         items.append(item)
 
     try:
@@ -3535,6 +3686,11 @@ def set_item_details(workspace_path, game_rel: str, changes: dict,
         raise ValueError("Nothing to change.")
     stage_game_asset(workspace_path, rel, root)
     staged = mod_game_asset(workspace_path, rel, root)
+    return _write_item_settings(staged, payload)
+
+
+def _write_item_settings(staged: str | Path, payload: dict) -> dict:
+    """Write a settings payload onto an already-staged item asset."""
     import tempfile
     with tempfile.NamedTemporaryFile(
             "w", suffix=".json", delete=False, encoding="utf-8") as fh:
@@ -3544,6 +3700,213 @@ def set_item_details(workspace_path, game_rel: str, changes: dict,
         return _aoytrade_json("item-set", staged, settings_file, timeout=300)
     finally:
         settings_file.unlink(missing_ok=True)
+
+
+CUSTOM_ITEM_ROOT = "Astro/Content/AOYItems"
+ITEM_PLAN_FILE = ".aoy_items.json"
+# Items are registered in the game's own item lists so the catalog and
+# registry can see them. Both are shared assets, like the trade table.
+ITEM_REGISTRY_LISTS = (
+    ("Astro/Content/Items/ItemTypes/MasterItemList.uasset",
+     "Default__MasterItemList_C.ItemTypes"),
+    ("Astro/Content/Items/ItemTypes/BaseGameInitialKnownItemList.uasset",
+     "Default__BaseGameInitialKnownItemList_C.ItemTypes"),
+)
+NEW_ITEM_TEMPLATE_RECOMMENDED = (
+    "Astro/Content/Items/ItemTypes/Components/Beacon.uasset"
+)
+
+
+def read_item_plan(workspace_path: str | Path,
+                   root: str | Path | None = None) -> dict:
+    """Read this mod's custom item list, creating an empty plan if absent."""
+    workspace = _resolve_workspace(workspace_path, root)
+    path = workspace / ITEM_PLAN_FILE
+    if not path.is_file():
+        return {"items": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read item plan: {path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("Item plan must contain an items list.")
+    return data
+
+
+def write_item_plan(workspace_path: str | Path, data: dict,
+                    root: str | Path | None = None) -> None:
+    """Save this mod's custom item list."""
+    workspace = _resolve_workspace(workspace_path, root)
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("Item plan must contain an items list.")
+    _write_json(workspace / ITEM_PLAN_FILE, data)
+
+
+def _validate_new_item_class(class_name: str) -> str:
+    name = str(class_name or "").strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,60}", name):
+        raise ValueError(
+            "Item name must be 3-61 letters, numbers or underscores and "
+            "start with a letter.")
+    if name.endswith("_C"):
+        raise ValueError("Item name must not end with _C.")
+    return name
+
+
+def _custom_item_rel(class_name: str) -> str:
+    return f"{CUSTOM_ITEM_ROOT}/{class_name}/{class_name}.uasset"
+
+
+def _copy_asset_with_siblings(source: Path, target: Path) -> list[Path]:
+    """Copy an asset and its .uexp/.ubulk siblings to a new location."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    written = []
+    for sibling in source.parent.glob(source.stem + ".*"):
+        if not sibling.is_file():
+            continue
+        destination = target.with_suffix(sibling.suffix)
+        shutil.copy2(sibling, destination)
+        written.append(destination)
+    return written
+
+
+def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
+    extracted = get_extracted_game_path(root)
+    return extracted / str(game_rel).replace("\\", "/")
+
+
+def _sync_item_registries(workspace_path, plan: dict,
+                          root: str | Path | None = None) -> None:
+    """Rebuild the game's item lists so they match the custom item plan.
+
+    Removing an item by array index would leave its import behind, pointing at
+    a deleted asset. Starting from the game's list again and re-adding the
+    remaining items keeps the list clean.
+    """
+    for list_rel, prop_path in ITEM_REGISTRY_LISTS:
+        source = _game_content_file(list_rel, root)
+        if not source.is_file():
+            continue
+        try:
+            staged = mod_game_asset(workspace_path, list_rel, root)
+        except (FileNotFoundError, ValueError, OSError):
+            continue
+        if staged.is_file() or staged.parent.is_dir():
+            for sibling in staged.parent.glob(staged.stem + ".*"):
+                if sibling.is_file() and not sibling.is_symlink():
+                    sibling.unlink()
+        entries = plan.get("items") or []
+        if not entries:
+            continue
+        stage_game_asset(workspace_path, list_rel, root)
+        staged = mod_game_asset(workspace_path, list_rel, root)
+        for entry in entries:
+            class_name = str(entry.get("class_name") or entry.get("id") or "")
+            if not class_name:
+                continue
+            object_path = f"/Game/AOYItems/{class_name}/{class_name}_C"
+            _aoytrade_json("array-add-ref", staged, prop_path, object_path,
+                           "/Script/Engine", "BlueprintGeneratedClass",
+                           timeout=300)
+
+
+def create_custom_item(workspace_path, template_rel: str, class_name: str,
+                       changes: dict, root: str | Path | None = None) -> dict:
+    """Clone a template item into a mod-owned item and register it."""
+    workspace = _resolve_workspace(workspace_path, root)
+    name = _validate_new_item_class(class_name)
+    plan = read_item_plan(workspace, root)
+    if any(str(entry.get("id")) == name for entry in plan["items"]):
+        raise ValueError(f"A custom item named {name} already exists.")
+    template_rel = str(template_rel or "").replace("\\", "/")
+    source = _game_content_file(template_rel, root)
+    if not source.is_file():
+        raise FileNotFoundError(f"Template item not found: {template_rel}")
+
+    target_rel = _custom_item_rel(name)
+    target = mod_game_asset(workspace, target_rel, root)
+    if target.is_file():
+        raise FileExistsError(f"An item asset already exists: {target_rel}")
+    _copy_asset_with_siblings(source, target)
+    _aoytrade_json("item-clone", target, name, timeout=300)
+
+    payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
+    payload.setdefault("name", name)
+    if not str(payload.get("name") or "").strip():
+        payload["name"] = name
+    _write_item_settings(target, payload)
+
+    entry = {
+        "id": name,
+        "class_name": name,
+        "asset_rel": target_rel,
+        "template_rel": template_rel,
+        "display_name": str(payload.get("name") or name),
+        "icon": str(changes.get("icon") or ""),
+    }
+    plan["items"].append(entry)
+    _sync_item_registries(workspace, plan, root)
+    write_item_plan(workspace, plan, root)
+    return entry
+
+
+def update_custom_item(workspace_path, item_id: str, changes: dict,
+                       root: str | Path | None = None) -> dict:
+    """Update the display fields of an existing custom item."""
+    workspace = _resolve_workspace(workspace_path, root)
+    plan = read_item_plan(workspace, root)
+    entry = next((item for item in plan["items"]
+                  if str(item.get("id")) == item_id), None)
+    if entry is None:
+        raise ValueError(f"No custom item named {item_id}.")
+    payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
+    if not payload:
+        raise ValueError("Nothing to change.")
+    staged = mod_game_asset(workspace, entry["asset_rel"], root)
+    if not staged.is_file():
+        raise FileNotFoundError(
+            f"Custom item asset is missing: {entry['asset_rel']}")
+    result = _write_item_settings(staged, payload)
+    if "name" in payload:
+        entry["display_name"] = str(payload["name"] or entry.get("display_name"))
+    if "icon" in payload:
+        entry["icon"] = str(payload.get("icon") or "")
+    write_item_plan(workspace, plan, root)
+    return entry
+
+
+def delete_custom_item(workspace_path, item_id: str,
+                       root: str | Path | None = None) -> list[str]:
+    """Delete a custom item, its files and its registry entries."""
+    workspace = _resolve_workspace(workspace_path, root)
+    plan = read_item_plan(workspace, root)
+    entry = next((item for item in plan["items"]
+                  if str(item.get("id")) == item_id), None)
+    if entry is None:
+        raise ValueError(f"No custom item named {item_id}.")
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    removed: list[str] = []
+    if package_name:
+        package = (workspace / package_name).resolve()
+        target = package / str(entry["asset_rel"]).replace("\\", "/")
+        if package in target.parents and target.parent.is_dir():
+            for sibling in target.parent.glob(target.stem + ".*"):
+                if sibling.is_file() and not sibling.is_symlink():
+                    removed.append(sibling.relative_to(package).as_posix())
+                    sibling.unlink()
+            try:
+                target.parent.rmdir()
+            except OSError:
+                pass
+    plan["items"] = [item for item in plan["items"]
+                     if str(item.get("id")) != item_id]
+    try:
+        _sync_item_registries(workspace, plan, root)
+    except (ValueError, OSError):
+        pass
+    write_item_plan(workspace, plan, root)
+    return removed
 
 
 def build_mission_asset(template_path: str | Path, missions: list[dict],
@@ -4606,7 +4969,14 @@ def prune_staged_icons(workspace_path: str | Path, used_object_paths,
     if not icon_dir.is_dir():
         return []
     used = set()
-    for path in used_object_paths or []:
+    extra_paths = list(used_object_paths or [])
+    try:
+        item_plan = read_item_plan(workspace, root)
+        extra_paths.extend(str(entry.get("icon") or "")
+                           for entry in item_plan.get("items") or [])
+    except (ValueError, OSError):
+        pass
+    for path in extra_paths:
         leaf = str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
         if leaf:
             used.add(leaf)
