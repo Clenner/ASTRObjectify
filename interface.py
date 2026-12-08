@@ -5498,8 +5498,11 @@ class AOYWindow(QMainWindow):
                 return
             QApplication.restoreOverrideCursor()
             try:
+                owned_rels = [entry["asset_rel"]]
+                if entry.get("actor_rel"):
+                    owned_rels.append(entry["actor_rel"])
                 core.mark_workspace_editor(
-                    self.active_mod, "items", [entry["asset_rel"]])
+                    self.active_mod, "items", owned_rels)
             except (ValueError, OSError):
                 pass
             self._refresh_workspace()

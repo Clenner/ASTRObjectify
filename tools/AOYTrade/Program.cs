@@ -4084,7 +4084,7 @@ if (command == "item-set")
         }
         prop.Value = string.IsNullOrWhiteSpace(objectPath)
             ? new FPackageIndex(0)
-            : EnsureAssetImport(objectPath, className, classPackage);
+            : EnsureAssetImport(asset, objectPath, className, classPackage);
         changed = true;
     }
 
@@ -4260,7 +4260,7 @@ if (command == "array-add-ref")
     FPackageIndex importRef;
     try
     {
-        importRef = EnsureAssetImport(args[3], args[5], args[4]);
+        importRef = EnsureAssetImport(asset, args[3], args[5], args[4]);
     }
     catch (Exception ex)
     {
@@ -4358,6 +4358,76 @@ if (command == "array-remove-ref")
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
         file = path, removed = true, count = rmArr.Value.Length,
+    }));
+    return 0;
+}
+
+if (command == "item-link")
+{
+    if (args.Length < 5)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade item-link <item.uasset> <actor.uasset> "
+            + "<item_class_path> <actor_class_path>");
+        return 2;
+    }
+    string actorPath = Path.GetFullPath(args[2]);
+    string itemClassPath = args[3];
+    string actorClassPath = args[4];
+    UAsset actorAsset;
+    try
+    {
+        actorAsset = new UAsset(actorPath, EngineVersion.VER_UE4_27);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Actor load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var itemCdo = FindItemPropertiesExport(asset);
+    if (itemCdo?.Data == null)
+    {
+        Console.Error.WriteLine("No item properties export found in the item asset.");
+        return 4;
+    }
+    var pickupProp = FindItemProp(itemCdo, "PickupActor") as ObjectPropertyData;
+    if (pickupProp == null)
+    {
+        pickupProp = new ObjectPropertyData(new FName(asset, "PickupActor"));
+        itemCdo.Data.Add(pickupProp);
+    }
+    pickupProp.Value = EnsureAssetImport(
+        asset, actorClassPath, "BlueprintGeneratedClass", "/Script/Engine");
+
+    bool linkedItemType = false;
+    foreach (var export in actorAsset.Exports.OfType<NormalExport>())
+    {
+        if (export.Data == null) continue;
+        var itemTypeProp = FindItemProp(export, "ItemType") as ObjectPropertyData;
+        if (itemTypeProp == null) continue;
+        itemTypeProp.Value = EnsureAssetImport(
+            actorAsset, itemClassPath, "BlueprintGeneratedClass", "/Script/Engine");
+        linkedItemType = true;
+    }
+    if (!linkedItemType)
+    {
+        Console.Error.WriteLine(
+            "The actor has no ItemType property; printing may not create the "
+            + "custom item.");
+    }
+    try
+    {
+        asset.Write(path);
+        actorAsset.Write(actorPath);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, actor = actorPath, linked_item_type = linkedItemType,
     }));
     return 0;
 }
@@ -4759,8 +4829,8 @@ string SetTextLiteral(TextPropertyData prop, string text)
             ImportName(itemAsset, objectRef));
 }
 
-FPackageIndex EnsureAssetImport(string objectPath, string className,
-                                string classPackage)
+FPackageIndex EnsureAssetImport(UAsset target, string objectPath,
+                                string className, string classPackage)
 {
     var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
     if (bits.Length < 2)
@@ -4774,28 +4844,28 @@ FPackageIndex EnsureAssetImport(string objectPath, string className,
 
     FPackageIndex EnsurePackage(string pkg)
     {
-        for (int i = 0; i < asset.Imports.Count; i++)
+        for (int i = 0; i < target.Imports.Count; i++)
         {
-            var imp = asset.Imports[i];
+            var imp = target.Imports[i];
             if (imp.ClassName?.ToString() == "Package"
                 && imp.ObjectName.ToString() == pkg)
                 return new FPackageIndex(-i - 1);
         }
-        return asset.AddImport(new Import("/Script/CoreUObject", "Package",
-            new FPackageIndex(0), pkg, false, asset));
+        return target.AddImport(new Import("/Script/CoreUObject", "Package",
+            new FPackageIndex(0), pkg, false, target));
     }
 
     var packageRef = EnsurePackage(packagePath);
-    for (int i = 0; i < asset.Imports.Count; i++)
+    for (int i = 0; i < target.Imports.Count; i++)
     {
-        var imp = asset.Imports[i];
+        var imp = target.Imports[i];
         if (imp.ObjectName.ToString() == objectName
             && imp.ClassName?.ToString() == className
             && imp.OuterIndex.Index == packageRef.Index)
             return new FPackageIndex(-i - 1);
     }
-    return asset.AddImport(new Import(classPackage, className,
-        packageRef, objectName, false, asset));
+    return target.AddImport(new Import(classPackage, className,
+        packageRef, objectName, false, target));
 }
 
 string FlatProp(PropertyData prop) => prop switch

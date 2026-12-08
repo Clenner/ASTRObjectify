@@ -590,7 +590,10 @@ def scan_mod_assets(package_dir: str | Path) -> tuple[list[str], list[str]]:
         elif ref.startswith("/Game/Items/ItemTypes/AOYCustom/"):
             # Custom items built by the item editor. They are added to the
             # game's master item list through the mod integrator rather than
-            # by shipping a modified MasterItemList asset.
+            # by shipping a modified MasterItemList asset. Cloned actor
+            # blueprints live under Actors/ and are not items.
+            if "/AOYCustom/Actors/" in ref:
+                continue
             item_types.add(ref)
     return sorted(item_types), sorted(blueprints)
 
@@ -3819,6 +3822,23 @@ def _copy_asset_with_siblings(source: Path, target: Path) -> list[Path]:
     return written
 
 
+def _game_rel_from_object_path(object_path: str) -> str:
+    """Map a /Game object or package path to its game-relative asset path."""
+    text = str(object_path or "").replace("\\", "/").strip()
+    if not text.startswith("/Game/"):
+        return ""
+    parts = text[len("/Game/"):].split("/")
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        parts = parts[:-1]
+    if not parts:
+        return ""
+    return "Astro/Content/" + "/".join(parts) + ".uasset"
+
+
+def _custom_actor_rel(class_name: str) -> str:
+    return f"{CUSTOM_ITEM_ROOT}/Actors/{class_name}Actor.uasset"
+
+
 def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
     extracted = get_extracted_game_path(root)
     return extracted / str(game_rel).replace("\\", "/")
@@ -3892,6 +3912,28 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     _write_item_settings(target, payload)
 
     scan = _scan_staged_item(target, root)
+    actor_rel = ""
+    pickup = str(scan.get("pickup_actor") or "")
+    if pickup:
+        template_actor_rel = _game_rel_from_object_path(pickup)
+        source_actor = _game_content_file(template_actor_rel, root)
+        if source_actor.is_file():
+            actor_rel = _custom_actor_rel(name)
+            actor_target = mod_game_asset(workspace, actor_rel, root)
+            if not actor_target.is_file():
+                _copy_asset_with_siblings(source_actor, actor_target)
+                _aoytrade_json("item-clone", actor_target, f"{name}Actor",
+                               timeout=300)
+            item_class_path = f"/Game/Items/ItemTypes/AOYCustom/{name}/{name}_C"
+            actor_class_path = (f"/Game/Items/ItemTypes/AOYCustom/Actors/"
+                                f"{name}Actor/{name}Actor_C")
+            _aoytrade_json("item-link", target, actor_target, item_class_path,
+                           actor_class_path, timeout=300)
+        else:
+            actor_rel = ""
+
+    # Re-scan so pickup_actor points at the cloned actor, not the template.
+    scan = _scan_staged_item(target, root)
     entry = {
         "id": name,
         "class_name": name,
@@ -3900,6 +3942,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "display_name": str(payload.get("name") or name),
         "icon": str(changes.get("icon") or ""),
         "pickup_actor": str(scan.get("pickup_actor") or ""),
+        "actor_rel": actor_rel,
         "recipe_export": f"Default__{name}_C",
     }
     plan["items"].append(entry)
@@ -3947,8 +3990,15 @@ def delete_custom_item(workspace_path, item_id: str,
     removed: list[str] = []
     if package_name:
         package = (workspace / package_name).resolve()
-        target = package / str(entry["asset_rel"]).replace("\\", "/")
-        if package in target.parents and target.parent.is_dir():
+        rels_to_delete = [str(entry.get("asset_rel") or "")]
+        rels_to_delete.append(str(entry.get("actor_rel") or ""))
+        for rel in rels_to_delete:
+            rel = rel.replace("\\", "/")
+            if not rel:
+                continue
+            target = package / rel
+            if package not in target.parents or not target.parent.is_dir():
+                continue
             for sibling in target.parent.glob(target.stem + ".*"):
                 if sibling.is_file() and not sibling.is_symlink():
                     removed.append(sibling.relative_to(package).as_posix())
