@@ -432,7 +432,11 @@ editable.</p>
 <p><b>Note:</b> a new item is visible in the creative catalog (when its
 template has catalog data) and can be referenced by trades, missions and
 recipes. AOY does not add a crafting recipe automatically. Uploading a custom
-3D mesh is not supported yet; pick a catalog mesh from the game instead.</p>
+3D mesh is not supported yet; pick a catalog mesh from the game instead.
+Custom items are added to the game's item lists by the mod loader's
+integrator, so re-integrate the mod with AstroModLoader (or just start the
+game) before checking the catalog, and check a fresh world if the item does
+not show in an old save.</p>
 
 <h3>Changed your mind?</h3>
 <ul>

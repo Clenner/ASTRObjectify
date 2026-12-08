@@ -46,7 +46,8 @@ A cross-platform mod manager for **Astroneer**.
   template into a new mod-owned item with its own name, description, icon and
   catalog entry. Each custom item gets its own workspace tile; the item's
   icon can be picked from the game or uploaded as a PNG (cooked with Unreal
-  Engine 4.27). The new item is registered in the game's item lists.
+  Engine 4.27). The new item is added to the game's item lists through the mod
+  loader's integrator, so re-integrate the mod before checking the catalog.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

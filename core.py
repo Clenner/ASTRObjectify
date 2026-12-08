@@ -581,13 +581,17 @@ def scan_mod_assets(package_dir: str | Path) -> tuple[list[str], list[str]]:
     item_types: set[str] = set()
     blueprints: set[str] = set()
     for ref in _iter_package_refs(package_dir):
-        if not re.fullmatch(r"/Game/Mods/[A-Za-z0-9.]+/.+", ref):
-            continue
-        leaf = ref.rsplit("/", 1)[-1]
-        if leaf.endswith("_IT"):
+        if re.fullmatch(r"/Game/Mods/[A-Za-z0-9.]+/.+", ref):
+            leaf = ref.rsplit("/", 1)[-1]
+            if leaf.endswith("_IT"):
+                item_types.add(ref)
+            elif leaf.endswith("_BP"):
+                blueprints.add(ref)
+        elif ref.startswith("/Game/Items/ItemTypes/AOYCustom/"):
+            # Custom items built by the item editor. They are added to the
+            # game's master item list through the mod integrator rather than
+            # by shipping a modified MasterItemList asset.
             item_types.add(ref)
-        elif leaf.endswith("_BP"):
-            blueprints.add(ref)
     return sorted(item_types), sorted(blueprints)
 
 
@@ -724,10 +728,6 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
         if changed_plan:
             plan["items"] = keep_entries
             try:
-                _sync_item_registries(workspace, plan, root)
-            except (ValueError, OSError):
-                pass
-            try:
                 write_item_plan(workspace, plan, root)
             except (ValueError, OSError):
                 pass
@@ -770,6 +770,17 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     # has to be cleared here as well or the reverted missions come back.
     if editor == "missions":
         (workspace / MISSION_PLAN_FILE).unlink(missing_ok=True)
+    # Custom item entries live in metadata.json, so refresh the integrator
+    # after the item assets have actually been deleted.
+    if editor == "items":
+        try:
+            plan = read_item_plan(workspace, root)
+        except (ValueError, OSError):
+            plan = {"items": []}
+        try:
+            sync_custom_item_integrator(workspace, plan, root)
+        except (ValueError, OSError):
+            pass
 
     # Remove folders that became empty, but never the package root itself.
     for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
@@ -3704,14 +3715,6 @@ def _write_item_settings(staged: str | Path, payload: dict) -> dict:
 
 CUSTOM_ITEM_ROOT = "Astro/Content/Items/ItemTypes/AOYCustom"
 ITEM_PLAN_FILE = ".aoy_items.json"
-# Items are registered in the game's own item lists so the catalog and
-# registry can see them. Both are shared assets, like the trade table.
-ITEM_REGISTRY_LISTS = (
-    ("Astro/Content/Items/ItemTypes/MasterItemList.uasset",
-     "Default__MasterItemList_C.ItemTypes"),
-    ("Astro/Content/Items/ItemTypes/BaseGameInitialKnownItemList.uasset",
-     "Default__BaseGameInitialKnownItemList_C.ItemTypes"),
-)
 NEW_ITEM_TEMPLATE_RECOMMENDED = (
     "Astro/Content/Items/ItemTypes/Components/Beacon.uasset"
 )
@@ -3754,7 +3757,7 @@ def _validate_new_item_class(class_name: str) -> str:
 
 
 def _custom_item_rel(class_name: str) -> str:
-    return f"{CUSTOM_ITEM_ROOT}/{class_name}/{class_name}.uasset"
+    return f"{CUSTOM_ITEM_ROOT}/{class_name}.uasset"
 
 
 def _copy_asset_with_siblings(source: Path, target: Path) -> list[Path]:
@@ -3775,40 +3778,42 @@ def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
     return extracted / str(game_rel).replace("\\", "/")
 
 
-def _sync_item_registries(workspace_path, plan: dict,
-                          root: str | Path | None = None) -> None:
-    """Rebuild the game's item lists so they match the custom item plan.
+def sync_custom_item_integrator(workspace_path, plan: dict,
+                                root: str | Path | None = None) -> None:
+    """Register custom items through the mod integrator's item list entries.
 
-    Removing an item by array index would leave its import behind, pointing at
-    a deleted asset. Starting from the game's list again and re-adding the
-    remaining items keeps the list clean.
+    The game's own MasterItemList asset must not be shipped by the mod: the
+    mod loader rebuilds it while integrating every mod. Adding the item to the
+    metadata instead lets the loader inject it and copy it into the known-item
+    lists automatically. Stale entries for deleted items are pruned here.
     """
-    for list_rel, prop_path in ITEM_REGISTRY_LISTS:
-        source = _game_content_file(list_rel, root)
-        if not source.is_file():
-            continue
-        try:
-            staged = mod_game_asset(workspace_path, list_rel, root)
-        except (FileNotFoundError, ValueError, OSError):
-            continue
-        if staged.is_file() or staged.parent.is_dir():
-            for sibling in staged.parent.glob(staged.stem + ".*"):
-                if sibling.is_file() and not sibling.is_symlink():
-                    sibling.unlink()
-        entries = plan.get("items") or []
-        if not entries:
-            continue
-        stage_game_asset(workspace_path, list_rel, root)
-        staged = mod_game_asset(workspace_path, list_rel, root)
-        for entry in entries:
-            class_name = str(entry.get("class_name") or entry.get("id") or "")
-            if not class_name:
-                continue
-            object_path = (f"/Game/Items/ItemTypes/AOYCustom/"
-                           f"{class_name}/{class_name}_C")
-            _aoytrade_json("array-add-ref", staged, prop_path, object_path,
-                           "/Script/Engine", "BlueprintGeneratedClass",
-                           timeout=300)
+    workspace = _resolve_workspace(workspace_path, root)
+    rebuild_integrator(workspace, root)
+    path = _mod_metadata_path(workspace, root)
+    data = _load_package_metadata(path)
+    integrator = data.get("integrator")
+    if not isinstance(integrator, dict):
+        return
+    entries = integrator.get("item_list_entries")
+    if not isinstance(entries, dict):
+        return
+    props = entries.get(MASTER_ITEM_LIST)
+    if not isinstance(props, dict):
+        return
+    refs = props.get("ItemTypes")
+    if not isinstance(refs, list):
+        return
+    valid = set()
+    for entry in plan.get("items") or []:
+        class_name = str(entry.get("class_name") or entry.get("id") or "")
+        if class_name:
+            valid.add(f"/Game/Items/ItemTypes/AOYCustom/{class_name}")
+    prefix = "/Game/Items/ItemTypes/AOYCustom/"
+    props["ItemTypes"] = sorted(
+        {ref for ref in refs
+         if isinstance(ref, str)
+         and (not ref.startswith(prefix) or ref in valid)})
+    _write_json(path, data)
 
 
 def create_custom_item(workspace_path, template_rel: str, class_name: str,
@@ -3849,7 +3854,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "icon": str(changes.get("icon") or ""),
     }
     plan["items"].append(entry)
-    _sync_item_registries(workspace, plan, root)
+    sync_custom_item_integrator(workspace, plan, root)
     write_item_plan(workspace, plan, root)
     return entry
 
@@ -3906,7 +3911,7 @@ def delete_custom_item(workspace_path, item_id: str,
     plan["items"] = [item for item in plan["items"]
                      if str(item.get("id")) != item_id]
     try:
-        _sync_item_registries(workspace, plan, root)
+        sync_custom_item_integrator(workspace, plan, root)
     except (ValueError, OSError):
         pass
     write_item_plan(workspace, plan, root)
