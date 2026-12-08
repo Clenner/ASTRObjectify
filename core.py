@@ -3333,6 +3333,81 @@ def _object_path_content_file(object_path: str, content: Path) -> Path | None:
     return content.joinpath(*parts).with_suffix(".uasset")
 
 
+def _item_type_asset_paths(content: Path) -> list[Path]:
+    """List every item-type asset, not just the ones under Items/ItemTypes.
+
+    Item types also live in expansion, vehicle, scenario and megastructure
+    folders (for example ``U36_Expansion/MegaStructures/Museum/IT_Museum``).
+    Some of those avoid the ``IT_`` naming convention, so a cheap property
+    signature scan fills in the gaps.
+    """
+    found: set[Path] = set()
+    item_types = content / "Items" / "ItemTypes"
+    if item_types.is_dir():
+        found.update(item_types.rglob("*.uasset"))
+
+    scan_roots = (
+        "Items",
+        "U32_Expansion",
+        "U36_Expansion",
+        "U38_Update",
+        "U39_Update",
+        "U40_Update",
+        "U41_Update",
+        "Update_2026",
+        "Vehicles",
+        "Scenarios",
+        "Planets",
+        "Worlds",
+        "Components_Large",
+        "Components_Medium",
+        "Components_Small",
+        "Components_XL",
+        "Components_Terrain",
+        "Chassis_Blocks",
+        "Platforms",
+        "Exploration",
+        "Missions",
+        "Story",
+        "Tutorial",
+        "Decorators",
+        "Rewards",
+        "ControlPanels",
+        "Symbols",
+    )
+    for root_name in scan_roots:
+        root_dir = content / root_name
+        if not root_dir.is_dir():
+            continue
+        for path in root_dir.rglob("*.uasset"):
+            if path in found:
+                continue
+            stem = path.stem
+            if (stem.startswith("IT_") or stem.startswith("ItemType_")
+                    or stem.endswith("_IT")):
+                found.add(path)
+                continue
+            try:
+                if b"WidgetIcon" in path.read_bytes():
+                    found.add(path)
+            except OSError:
+                continue
+
+    # The item types folder was added above; filter out developer scratch
+    # assets and anything outside the game content tree.
+    result = []
+    for path in found:
+        try:
+            rel = path.relative_to(content).as_posix()
+        except ValueError:
+            continue
+        if rel.startswith("Developers/"):
+            continue
+        result.append(path)
+    result.sort(key=lambda p: str(p).casefold())
+    return result
+
+
 def item_editor_data(workspace_path=None,
                      root: str | Path | None = None) -> dict:
     """Return everything the item editor needs in one pass.
@@ -3342,14 +3417,13 @@ def item_editor_data(workspace_path=None,
     """
     extracted = get_extracted_game_path(root)
     content = (extracted / "Astro" / "Content").resolve()
-    base = content / "Items" / "ItemTypes"
-    if not base.is_dir():
+    if not content.is_dir():
         return {"items": [], "categories": [], "meshes": [], "icons": []}
 
     package = _staged_package_dir(workspace_path, root)
     files: list[str] = []
     entries: list[tuple[str, Path]] = []
-    for path in sorted(base.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+    for path in _item_type_asset_paths(content):
         rel = path.relative_to(extracted).as_posix()
         source = path.resolve()
         if package is not None:
