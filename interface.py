@@ -425,15 +425,18 @@ editable.</p>
       <b>Upload PNG...</b> cooks your own image into a game texture with
       Unreal Engine 4.27, the same way mission symbols work.</li>
   <li>If the template has a catalog entry, choose a <b>Catalog category</b>,
-      <b>Category order</b>, <b>Variant order</b> and <b>Catalog mesh</b>.</li>
+      <b>Category order</b>, <b>Variant order</b> and <b>Catalog mesh</b>.
+      <b>Upload Mesh...</b> cooks your own <b>.fbx</b> or <b>.obj</b> into a
+      game StaticMesh with Unreal Engine 4.27 and uses it as the catalog
+      model.</li>
   <li>Click <b>Create Item</b>. The item is registered in the game's item
       lists and gets its own workspace tile. Click that tile to edit or
       delete it later.</li>
 </ol>
 <p><b>Note:</b> a new item is visible in the creative catalog (when its
 template has catalog data) and can be referenced by trades, missions and
-recipes. AOY does not add a crafting recipe automatically. Uploading a custom
-3D mesh is not supported yet; pick a catalog mesh from the game instead.
+recipes. AOY does not add a crafting recipe automatically, but you can add
+the item to a printer with <b>+ Add Item</b> and give it ingredients there.
 Custom items are added to the game's item lists by the mod loader's
 integrator, so re-integrate the mod with AstroModLoader (or just start the
 game) before checking the catalog, and check a fresh world if the item does
@@ -562,6 +565,28 @@ class _IconCookWorker(QThread):
         try:
             result = core.build_texture_icon(
                 self._workspace, self._png_path, self._name)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
+class _MeshCookWorker(QThread):
+    """Runs the Unreal FBX/OBJ import + cook without freezing the editor."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, mesh_path: str, name: str, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+        self._mesh_path = mesh_path
+        self._name = name
+
+    def run(self) -> None:
+        try:
+            result = core.build_static_mesh(
+                self._workspace, self._mesh_path, self._name)
         except Exception as exc:  # surface anything back to the dialog
             self.failed.emit(str(exc))
         else:
@@ -5306,10 +5331,12 @@ class AOYWindow(QMainWindow):
         mesh_edit = QLineEdit()
         mesh_edit.setPlaceholderText("/Game/... static mesh, or choose one")
         mesh_choose = QPushButton("Choose...")
+        mesh_upload = QPushButton("Upload Mesh...")
         mesh_clear = QPushButton("Clear")
         mesh_row = QHBoxLayout()
         mesh_row.addWidget(mesh_edit, 1)
         mesh_row.addWidget(mesh_choose)
+        mesh_row.addWidget(mesh_upload)
         mesh_row.addWidget(mesh_clear)
         catalog_hint = QLabel(
             "This template has no catalog entry, so category, order and the "
@@ -5437,6 +5464,45 @@ class AOYWindow(QMainWindow):
                 f"Staged {len(result['files'])} cooked texture file(s).")
 
         icon_upload.clicked.connect(upload_icon)
+
+        def upload_mesh() -> None:
+            mesh, _selected = QFileDialog.getOpenFileName(
+                dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
+            if not mesh:
+                return
+            mesh_name = sanitize(Path(mesh).stem)
+            progress = QProgressDialog(
+                "Importing and cooking the mesh with Unreal Engine 4.27.\n"
+                "The first one can take a few minutes...",
+                "", 0, 0, dialog)
+            progress.setWindowTitle("Upload Mesh")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _MeshCookWorker(self.active_mod, mesh, mesh_name, dialog)
+            outcome: dict = {}
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            if outcome.get("error"):
+                QMessageBox.critical(dialog, "Could Not Build Mesh",
+                                     str(outcome["error"]))
+                return
+            result = outcome.get("result")
+            if result is None:
+                return
+            mesh_edit.setText(result["object_path"])
+            QMessageBox.information(
+                dialog, "Mesh Ready",
+                f"Staged {len(result['files'])} cooked mesh file(s).")
+
+        mesh_upload.clicked.connect(upload_mesh)
 
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
@@ -5657,10 +5723,12 @@ class AOYWindow(QMainWindow):
         mesh_edit = QLineEdit()
         mesh_edit.setPlaceholderText("/Game/... static mesh, or choose one")
         mesh_choose = QPushButton("Choose...")
+        mesh_upload = QPushButton("Upload Mesh...")
         mesh_clear = QPushButton("Clear")
         mesh_row = QHBoxLayout()
         mesh_row.addWidget(mesh_edit, 1)
         mesh_row.addWidget(mesh_choose)
+        mesh_row.addWidget(mesh_upload)
         mesh_row.addWidget(mesh_clear)
 
         catalog_hint = QLabel(
@@ -5857,6 +5925,46 @@ class AOYWindow(QMainWindow):
         mesh_choose.clicked.connect(
             lambda: choose_asset("Choose Catalog Mesh", meshes, mesh_edit))
         mesh_clear.clicked.connect(mesh_edit.clear)
+
+        def upload_editor_mesh() -> None:
+            mesh, _selected = QFileDialog.getOpenFileName(
+                dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
+            if not mesh:
+                return
+            mesh_name = core._safe_asset_name(Path(mesh).stem)
+            progress = QProgressDialog(
+                "Importing and cooking the mesh with Unreal Engine 4.27.\n"
+                "The first one can take a few minutes...",
+                "", 0, 0, dialog)
+            progress.setWindowTitle("Upload Mesh")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _MeshCookWorker(self.active_mod, mesh, mesh_name, dialog)
+            outcome: dict = {}
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            if outcome.get("error"):
+                QMessageBox.critical(dialog, "Could Not Build Mesh",
+                                     str(outcome["error"]))
+                return
+            result = outcome.get("result")
+            if result is None:
+                return
+            mesh_edit.setText(result["object_path"])
+            QMessageBox.information(
+                dialog, "Mesh Ready",
+                f"Staged {len(result['files'])} cooked mesh file(s). "
+                "Click Save to use it.")
+
+        mesh_upload.clicked.connect(upload_editor_mesh)
 
         if item_list.count() > 0:
             target_row = 0

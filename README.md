@@ -44,10 +44,11 @@ A cross-platform mod manager for **Astroneer**.
   megastructures.
 - **Custom items** &mdash; Advanced &rarr; Add Item clones a game item
   template into a new mod-owned item with its own name, description, icon and
-  catalog entry. Each custom item gets its own workspace tile; the item's
-  icon can be picked from the game or uploaded as a PNG (cooked with Unreal
-  Engine 4.27). The new item is added to the game's item lists through the mod
-  loader's integrator, so re-integrate the mod before checking the catalog.
+  catalog entry. Icons can be picked from the game or uploaded as a PNG, and
+  the catalog mesh can be picked from the game or uploaded as an FBX/OBJ
+  (both cooked with Unreal Engine 4.27). Each custom item gets its own
+  workspace tile and its own placed-actor blueprint, and it is added to the
+  game's item lists through the mod loader's integrator.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

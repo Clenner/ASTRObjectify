@@ -3944,6 +3944,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "pickup_actor": str(scan.get("pickup_actor") or ""),
         "actor_rel": actor_rel,
         "recipe_export": f"Default__{name}_C",
+        "catalog_mesh": str(payload.get("catalog_mesh") or ""),
     }
     plan["items"].append(entry)
     sync_custom_item_integrator(workspace, plan, root)
@@ -3972,6 +3973,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         entry["display_name"] = str(payload["name"] or entry.get("display_name"))
     if "icon" in payload:
         entry["icon"] = str(payload.get("icon") or "")
+    if "catalog_mesh" in payload:
+        entry["catalog_mesh"] = str(payload.get("catalog_mesh") or "")
     write_item_plan(workspace, plan, root)
     return entry
 
@@ -5036,6 +5039,127 @@ def cooked_texture_files(name: str, project_file: str | Path | None = None,
     base = (project.parent / "Saved" / "Cooked" / platform / project.stem
             / "Content" / "AOYIcons")
     return sorted(path for path in base.glob(f"{asset_name}.*") if path.is_file())
+
+
+MESH_PACKAGE = "/Game/AOYMeshes"
+
+
+def import_mesh_as_static_mesh(mesh_path: str | Path, name: str,
+                               project_file: str | Path | None = None,
+                               ue_cmd: str | Path | None = None,
+                               timeout: int = 900) -> dict:
+    """Import an FBX/OBJ into the host project as a StaticMesh."""
+    import tempfile
+    project = _resolve_project(project_file or aoy_asset_project())
+    editor = _resolve_editor(ue_cmd)
+    source = Path(mesh_path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"Mesh file not found: {source}")
+    if source.suffix.lower() not in (".fbx", ".obj"):
+        raise ValueError("Mesh files must be .fbx or .obj.")
+    asset_name = _safe_asset_name(name)
+    package = f"{MESH_PACKAGE}/{asset_name}"
+    python = (
+        "import os\n"
+        "import unreal\n"
+        "task = unreal.AssetImportTask()\n"
+        f"task.filename = {source.as_posix()!r}\n"
+        f"task.destination_path = {MESH_PACKAGE!r}\n"
+        f"task.destination_name = {asset_name!r}\n"
+        "task.automated = True\n"
+        "task.save = True\n"
+        "task.replace_existing = True\n"
+        "unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
+        "os._exit(0)\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                     encoding="utf-8") as handle:
+        handle.write(python)
+        script = Path(handle.name)
+    try:
+        command = [
+            str(editor), str(project),
+            f"-ExecCmds=py {script.as_posix()}",
+            "-EnablePlugins=PythonScriptPlugin",
+            "-DisablePlugins=AssetGenerator,AssetDumper",
+            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+        ]
+        result = _run(command, timeout)
+    finally:
+        script.unlink(missing_ok=True)
+    if result.returncode != 0:
+        detail = (result.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {result.returncode}"
+        raise OSError(f"Unreal mesh import failed: {message}")
+    directory = project.parent / "Content" / "AOYMeshes"
+    asset = directory / f"{asset_name}.uasset"
+    actual_name = asset_name
+    if not asset.is_file():
+        # FBX often names the asset after the mesh inside the file. Fall back
+        # to the most recently written asset in the folder.
+        candidates = sorted(
+            (path for path in directory.glob("*.uasset") if path.is_file()),
+            key=lambda path: path.stat().st_mtime, reverse=True)
+        if not candidates:
+            raise OSError(f"Unreal did not create a mesh asset: {asset}")
+        asset = candidates[0]
+        actual_name = asset.stem
+    return {
+        "project": project,
+        "asset": asset,
+        "name": actual_name,
+        "package": f"{MESH_PACKAGE}/{actual_name}",
+        "object_path": f"{MESH_PACKAGE}/{actual_name}",
+    }
+
+
+def cooked_mesh_files(name: str, project_file: str | Path | None = None,
+                      platform: str = "WindowsNoEditor") -> list[Path]:
+    """List the cooked files for one mesh, including its materials."""
+    project = _resolve_project(project_file or aoy_asset_project())
+    asset_name = _safe_asset_name(name)
+    base = (project.parent / "Saved" / "Cooked" / platform / project.stem
+            / "Content" / "AOYMeshes")
+    if not base.is_dir():
+        return []
+    files = []
+    for path in sorted(base.iterdir()):
+        if not path.is_file():
+            continue
+        if path.stem == asset_name or path.stem.startswith(asset_name + "_") \
+                or path.stem.startswith("Material_") \
+                or path.name.startswith(asset_name + "."):
+            files.append(path)
+    return files
+
+
+def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
+                      name: str, project_file: str | Path | None = None,
+                      ue_cmd: str | Path | None = None,
+                      timeout: int = 900) -> dict:
+    """Import a mesh, cook it and stage the cooked StaticMesh into a mod."""
+    workspace = _resolve_workspace(workspace_path)
+    imported = import_mesh_as_static_mesh(mesh_path, name,
+                                          project_file=project_file,
+                                          ue_cmd=ue_cmd, timeout=timeout)
+    cook_texture_project(project_file=project_file, ue_cmd=ue_cmd,
+                         timeout=timeout)
+    cooked = cooked_mesh_files(imported["name"], project_file=project_file)
+    if not cooked:
+        raise OSError("Unreal cooked no mesh files.")
+    dest_dir = mod_game_asset(
+        workspace, f"Astro/Content/AOYMeshes/{imported['name']}.uasset").parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    staged = []
+    for source in cooked:
+        target = dest_dir / source.name
+        shutil.copy2(source, target)
+        staged.append(str(target))
+    return {
+        "object_path": imported["object_path"],
+        "name": imported["name"],
+        "files": staged,
+    }
 
 
 def build_texture_icon(workspace_path: str | Path, png_path: str | Path, name: str,
