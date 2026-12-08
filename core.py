@@ -3702,7 +3702,7 @@ def _write_item_settings(staged: str | Path, payload: dict) -> dict:
         settings_file.unlink(missing_ok=True)
 
 
-CUSTOM_ITEM_ROOT = "Astro/Content/AOYItems"
+CUSTOM_ITEM_ROOT = "Astro/Content/Items/ItemTypes/AOYCustom"
 ITEM_PLAN_FILE = ".aoy_items.json"
 # Items are registered in the game's own item lists so the catalog and
 # registry can see them. Both are shared assets, like the trade table.
@@ -3804,7 +3804,8 @@ def _sync_item_registries(workspace_path, plan: dict,
             class_name = str(entry.get("class_name") or entry.get("id") or "")
             if not class_name:
                 continue
-            object_path = f"/Game/AOYItems/{class_name}/{class_name}_C"
+            object_path = (f"/Game/Items/ItemTypes/AOYCustom/"
+                           f"{class_name}/{class_name}_C")
             _aoytrade_json("array-add-ref", staged, prop_path, object_path,
                            "/Script/Engine", "BlueprintGeneratedClass",
                            timeout=300)
@@ -3834,6 +3835,9 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     payload.setdefault("name", name)
     if not str(payload.get("name") or "").strip():
         payload["name"] = name
+    # A clone of a variant (canister, augment, ...) would otherwise stay
+    # hidden inside its base item's variant list.
+    payload["standalone"] = True
     _write_item_settings(target, payload)
 
     entry = {

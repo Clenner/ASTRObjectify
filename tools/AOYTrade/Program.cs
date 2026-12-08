@@ -4102,7 +4102,8 @@ if (command == "item-set")
     bool needsCatalog = settings.TryGetProperty("category", out _)
                         || settings.TryGetProperty("category_sequence", out _)
                         || settings.TryGetProperty("variation_sequence", out _)
-                        || settings.TryGetProperty("catalog_mesh", out _);
+                        || settings.TryGetProperty("catalog_mesh", out _)
+                        || settings.TryGetProperty("standalone", out _);
     if (needsCatalog && catalogExport?.Data == null)
     {
         Console.Error.WriteLine("This item has no catalog data export.");
@@ -4122,6 +4123,23 @@ if (command == "item-set")
         if (settings.TryGetProperty("catalog_mesh", out var meshEl))
             SetObject(catalogExport, "CatalogMesh", ReadObjectPath(meshEl),
                       "StaticMesh", "/Script/Engine");
+        if (settings.TryGetProperty("standalone", out var standaloneEl)
+            && standaloneEl.ValueKind == System.Text.Json.JsonValueKind.True)
+        {
+            // A clone of a variant item (for example a canister) stays hidden
+            // inside its base item's variant list. Dropping the variant links
+            // makes the new item its own catalog entry.
+            foreach (var variantName in new[]
+                     { "BaseItemType", "bIsBaseItem", "VariantType" })
+            {
+                var variantProp = FindItemProp(catalogExport, variantName);
+                if (variantProp != null)
+                {
+                    catalogExport.Data.Remove(variantProp);
+                    changed = true;
+                }
+            }
+        }
     }
 
     if (!changed)
