@@ -635,7 +635,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -645,7 +645,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -680,7 +680,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -1444,6 +1444,48 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                 _issue(issues, "error", f"Research bytes are negative: {rel}")
             if seconds is not None and seconds < 0:
                 _issue(issues, "error", f"Research time is negative: {rel}")
+
+    if "items" in editors:
+        owned_items = {str(rel).replace("\\", "/")
+                       for rel in (editors.get("items") or [])}
+        _progress("Checking item edits...")
+        try:
+            item_data = item_editor_data(workspace, root)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "error", f"Could not read item edits: {exc}")
+        else:
+            game_content = (get_extracted_game_path(root)
+                            / "Astro" / "Content").resolve()
+            for item in item_data.get("items", []):
+                rel = str(item.get("asset_rel") or "")
+                if rel not in owned_items:
+                    continue
+                label = (item.get("display_name")
+                         or item.get("internal_name") or rel)
+                if item.get("has_name") \
+                        and not str(item.get("name_text") or "").strip():
+                    _issue(issues, "warning",
+                           f"Item display name is empty: {label}", rel)
+                for key, text in (("category_sequence", "Category order"),
+                                  ("variation_sequence", "Variant order")):
+                    try:
+                        value = int(item.get(key) or 0)
+                    except (TypeError, ValueError):
+                        value = 0
+                    if value < 0:
+                        _issue(issues, "error",
+                               f"{text} is negative: {label}", rel)
+                for key, text in (("icon_path", "menu icon"),
+                                  ("category", "catalog category"),
+                                  ("catalog_mesh", "catalog mesh")):
+                    path = str(item.get(key) or "")
+                    if not path:
+                        continue
+                    target = _object_path_content_file(path, game_content)
+                    if target is None or not target.is_file():
+                        _issue(issues, "warning",
+                               f"Item {text} asset is missing: {label} "
+                               f"({path})", rel)
 
     plan_path = workspace / ".aoy_missions.json"
     if plan_path.is_file():
@@ -3251,6 +3293,183 @@ def list_item_types(root: str | Path | None = None) -> list[dict]:
                                  or pretty_item_name(entry["name"]))
     entries.sort(key=lambda entry: entry["display_name"].casefold())
     return entries
+
+
+ITEM_EDITOR_FIELDS = (
+    "name",
+    "description",
+    "icon",
+    "square_icon_background",
+    "category",
+    "category_sequence",
+    "variation_sequence",
+    "catalog_mesh",
+)
+
+
+def _staged_package_dir(workspace_path, root=None) -> Path | None:
+    """Return the mod's package folder so staged assets can override game ones."""
+    if workspace_path is None:
+        return None
+    try:
+        workspace = _resolve_workspace(workspace_path, root)
+        metafile = read_mod_metafile(workspace, root)
+        package_name = metafile.get("package_folder")
+        if package_name:
+            return (workspace / package_name).resolve()
+    except (OSError, ValueError, FileNotFoundError):
+        pass
+    return None
+
+
+def _object_path_content_file(object_path: str, content: Path) -> Path | None:
+    """Map a /Game object path to the .uasset that contains it."""
+    text = str(object_path or "").strip()
+    if not text.startswith("/Game/"):
+        return None
+    parts = text[len("/Game/"):].split("/")
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        parts = parts[:-1]
+    return content.joinpath(*parts).with_suffix(".uasset")
+
+
+def item_editor_data(workspace_path=None,
+                     root: str | Path | None = None) -> dict:
+    """Return everything the item editor needs in one pass.
+
+    Items prefer the mod's staged copy so saved name, icon, catalog and mesh
+    changes show up again when the editor is reopened.
+    """
+    extracted = get_extracted_game_path(root)
+    content = (extracted / "Astro" / "Content").resolve()
+    base = content / "Items" / "ItemTypes"
+    if not base.is_dir():
+        return {"items": [], "categories": [], "meshes": [], "icons": []}
+
+    package = _staged_package_dir(workspace_path, root)
+    files: list[str] = []
+    entries: list[tuple[str, Path]] = []
+    for path in sorted(base.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+        rel = path.relative_to(extracted).as_posix()
+        source = path.resolve()
+        if package is not None:
+            candidate = package / rel
+            if candidate.is_file():
+                source = candidate.resolve()
+        files.append(str(source))
+        entries.append((rel, source))
+
+    scanned: dict[str, dict] = {}
+    if files:
+        import tempfile
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+            json.dump(files, fh)
+            list_file = Path(fh.name)
+        try:
+            data = _aoytrade_json("item-scan", content, list_file, timeout=900)
+        finally:
+            list_file.unlink(missing_ok=True)
+        for scan in data.get("items", []):
+            if not isinstance(scan, dict):
+                continue
+            file_key = str(Path(str(scan.get("file") or "")).resolve()).casefold()
+            if file_key:
+                scanned[file_key] = scan
+
+    items = []
+    for rel, source in entries:
+        item = scanned.get(str(source).casefold())
+        if not item:
+            continue
+        item["asset_rel"] = rel
+        item["item_path"] = _item_path_for_asset_rel(rel)
+        item["internal_name"] = Path(rel).stem
+        item["display_name"] = (str(item.get("display_name") or "").strip()
+                                or pretty_item_name(item["internal_name"]))
+        items.append(item)
+
+    try:
+        category_data = _aoytrade_json("category-scan", content, timeout=300)
+        categories = [entry for entry in category_data.get("categories", [])
+                      if isinstance(entry, dict)]
+    except (OSError, ValueError):
+        categories = []
+    if not categories:
+        category_dir = base / "CatalogCategories"
+        for path in sorted(category_dir.glob("*.uasset"),
+                           key=lambda p: str(p).casefold()):
+            stem = path.stem
+            categories.append({
+                "name": stem,
+                "label": pretty_item_name(stem),
+                "path": (f"/Game/Items/ItemTypes/CatalogCategories/"
+                         f"{stem}/{stem}"),
+            })
+    categories_by_path = {entry.get("path"): entry for entry in categories}
+
+    mesh_dir = content / "TestContent" / "Content"
+    meshes = []
+    if mesh_dir.is_dir():
+        for path in sorted(mesh_dir.rglob("*.uasset"),
+                           key=lambda p: str(p).casefold()):
+            stem = path.stem
+            if not stem.casefold().startswith(("catalog_icon", "catalogue_icon")):
+                continue
+            rel = path.relative_to(content).with_suffix("").as_posix()
+            label = pretty_item_name(stem)
+            for prefix in ("Catalog Icon ", "Catalogue Icon "):
+                if label.casefold().startswith(prefix.casefold()):
+                    label = label[len(prefix):]
+                    break
+            meshes.append({
+                "name": stem,
+                "label": label or stem,
+                "path": "/Game/" + rel + "/" + stem,
+            })
+
+    for item in items:
+        item["icon_label"] = pretty_item_name(item.get("icon_name") or "")
+        item["category_label"] = str(
+            (categories_by_path.get(item.get("category")) or {}).get("label")
+            or pretty_item_name(item.get("category_name") or ""))
+        item["catalog_mesh_label"] = pretty_item_name(
+            item.get("catalog_mesh_name") or "")
+
+    items.sort(key=lambda entry: (entry["display_name"].casefold(),
+                                  entry["internal_name"].casefold()))
+    try:
+        icons = list_mission_icons(root)
+    except (OSError, ValueError):
+        icons = []
+    return {
+        "items": items,
+        "categories": categories,
+        "meshes": meshes,
+        "icons": icons,
+    }
+
+
+def set_item_details(workspace_path, game_rel: str, changes: dict,
+                     root: str | Path | None = None) -> dict:
+    """Stage an item asset and write its display, icon, catalog and mesh fields."""
+    rel = str(game_rel or "").replace("\\", "/")
+    if not rel:
+        raise ValueError("No item asset was selected.")
+    payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
+    if not payload:
+        raise ValueError("Nothing to change.")
+    stage_game_asset(workspace_path, rel, root)
+    staged = mod_game_asset(workspace_path, rel, root)
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        settings_file = Path(fh.name)
+    try:
+        return _aoytrade_json("item-set", staged, settings_file, timeout=300)
+    finally:
+        settings_file.unlink(missing_ok=True)
 
 
 def build_mission_asset(template_path: str | Path, missions: list[dict],

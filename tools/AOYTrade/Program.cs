@@ -285,6 +285,195 @@ if (command == "display-names")
     return 0;
 }
 
+if (command == "item-scan")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade item-scan <content-root> <files.json>");
+        return 2;
+    }
+    if (!Directory.Exists(path))
+    {
+        Console.Error.WriteLine($"Not a directory: {path}");
+        return 1;
+    }
+    var scanFiles = new List<string>();
+    try
+    {
+        using var sdoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+        if (sdoc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in sdoc.RootElement.EnumerateArray())
+                if (e.GetString() is string s) scanFiles.Add(s);
+        }
+        else if (sdoc.RootElement.TryGetProperty("files", out var sarr)
+                 && sarr.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var e in sarr.EnumerateArray())
+                if (e.GetString() is string s) scanFiles.Add(s);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad item list JSON: {ex.Message}");
+        return 2;
+    }
+
+    var scanCache = new Dictionary<string, FStringTable?>();
+    var scanItems = new List<object>();
+    foreach (var file in scanFiles)
+    {
+        UAsset itemAsset;
+        try { itemAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+        catch { continue; }
+        var cdo = FindItemPropertiesExport(itemAsset);
+        var catalog = FindItemCatalogExport(itemAsset);
+        var (nameText, descriptionText) = ResolveItemTexts(itemAsset, path, scanCache);
+        bool hasName = false, hasDescription = false, hasIcon = false, hasSquare = false;
+        string iconPath = "", iconName = "";
+        bool square = false;
+        if (cdo?.Data != null)
+        {
+            foreach (var prop in cdo.Data)
+            {
+                string propName = prop.Name.ToString();
+                if (propName == "Name" && prop is TextPropertyData)
+                    hasName = true;
+                else if (propName == "Description" && prop is TextPropertyData)
+                    hasDescription = true;
+                else if (propName == "WidgetIcon" && prop is ObjectPropertyData wi)
+                {
+                    hasIcon = true;
+                    (iconPath, iconName) = ResolveObjectRef(itemAsset, wi.Value.Index);
+                }
+                else if (propName == "UseSquareIconBackground" && prop is BoolPropertyData sb)
+                {
+                    hasSquare = true;
+                    square = sb.Value;
+                }
+            }
+        }
+
+        bool hasCategory = false, hasCategorySeq = false, hasVariationSeq = false;
+        bool hasMesh = false, hasBaseItem = false;
+        string categoryPath = "", categoryName = "";
+        string meshPath = "", meshName = "";
+        string baseItemPath = "", baseItemName = "";
+        int categorySeq = 0, variationSeq = 0;
+        if (catalog?.Data != null)
+        {
+            foreach (var prop in catalog.Data)
+            {
+                string propName = prop.Name.ToString();
+                if (propName == "Category" && prop is ObjectPropertyData cp)
+                {
+                    hasCategory = true;
+                    (categoryPath, categoryName) = ResolveObjectRef(itemAsset, cp.Value.Index);
+                }
+                else if (propName == "CategorySequenceNumber" && prop is IntPropertyData cs)
+                {
+                    hasCategorySeq = true;
+                    categorySeq = cs.Value;
+                }
+                else if (propName == "VariationSequenceNumber" && prop is IntPropertyData vs)
+                {
+                    hasVariationSeq = true;
+                    variationSeq = vs.Value;
+                }
+                else if (propName == "CatalogMesh" && prop is ObjectPropertyData cm)
+                {
+                    hasMesh = true;
+                    (meshPath, meshName) = ResolveObjectRef(itemAsset, cm.Value.Index);
+                }
+                else if (propName == "BaseItemType" && prop is ObjectPropertyData bi)
+                {
+                    hasBaseItem = bi.Value.Index != 0;
+                    (baseItemPath, baseItemName) = ResolveObjectRef(itemAsset, bi.Value.Index);
+                }
+            }
+        }
+
+        if (!hasName && !hasDescription && !hasIcon && catalog == null)
+            continue;
+
+        scanItems.Add(new
+        {
+            file = Path.GetFullPath(file),
+            name = Path.GetFileNameWithoutExtension(file),
+            display_name = nameText,
+            name_text = nameText,
+            description_text = descriptionText,
+            has_name = hasName,
+            has_description = hasDescription,
+            has_icon = hasIcon,
+            icon_path = iconPath,
+            icon_name = iconName,
+            has_square = hasSquare,
+            square_background = square,
+            has_catalog = catalog != null,
+            has_category = hasCategory,
+            category = categoryPath,
+            category_name = categoryName,
+            has_category_sequence = hasCategorySeq,
+            category_sequence = categorySeq,
+            has_variation_sequence = hasVariationSeq,
+            variation_sequence = variationSeq,
+            has_catalog_mesh = hasMesh,
+            catalog_mesh = meshPath,
+            catalog_mesh_name = meshName,
+            has_base_item = hasBaseItem,
+            base_item = baseItemPath,
+            base_item_name = baseItemName,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { items = scanItems }));
+    return 0;
+}
+
+if (command == "category-scan")
+{
+    if (!Directory.Exists(path))
+    {
+        Console.Error.WriteLine($"Not a directory: {path}");
+        return 1;
+    }
+    var categoryDir = Path.Combine(path, "Items", "ItemTypes", "CatalogCategories");
+    var categories = new List<object>();
+    var categoryCache = new Dictionary<string, FStringTable?>();
+    if (Directory.Exists(categoryDir))
+    {
+        foreach (var file in Directory.EnumerateFiles(categoryDir, "*.uasset")
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            UAsset categoryAsset;
+            try { categoryAsset = new UAsset(file, EngineVersion.VER_UE4_27); }
+            catch { continue; }
+            string label = "";
+            foreach (var exp in categoryAsset.Exports.OfType<NormalExport>())
+            {
+                if (exp.Data == null) continue;
+                foreach (var prop in exp.Data)
+                {
+                    if (prop.Name.ToString() != "CategoryName"
+                        || prop is not TextPropertyData tp) continue;
+                    label = ResolveTextProperty(tp, path, categoryCache);
+                    break;
+                }
+                if (label.Length > 0) break;
+            }
+            string stem = Path.GetFileNameWithoutExtension(file);
+            categories.Add(new
+            {
+                name = stem,
+                label = label.Length > 0 ? label : stem,
+                path = "/Game/Items/ItemTypes/CatalogCategories/" + stem + "/" + stem,
+            });
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { categories }));
+    return 0;
+}
+
 if (command != "plants" && command != "generators"
     && command != "power-scan" && command != "research-scan"
     && command != "catalog-scan" && command != "audit-assets"
@@ -3808,6 +3997,157 @@ if (command == "add-import")
     return 0;
 }
 
+if (command == "item-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade item-set <file.uasset> <settings.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try { doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2])); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read item settings: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+    {
+        Console.Error.WriteLine("Item settings must be a JSON object.");
+        return 2;
+    }
+    var settings = doc.RootElement;
+    var itemExport = FindItemPropertiesExport(asset);
+    if (itemExport?.Data == null)
+    {
+        Console.Error.WriteLine("No item properties export found in this asset.");
+        return 4;
+    }
+    var catalogExport = FindItemCatalogExport(asset);
+    bool changed = false;
+
+    void SetText(string propName, string text)
+    {
+        var prop = FindItemProp(itemExport, propName) as TextPropertyData;
+        if (prop == null)
+        {
+            prop = new TextPropertyData(new FName(asset, propName));
+            itemExport.Data.Add(prop);
+        }
+        SetTextLiteral(prop, text);
+        changed = true;
+    }
+
+    void SetBool(string propName, bool value)
+    {
+        var prop = FindItemProp(itemExport, propName) as BoolPropertyData;
+        if (prop == null)
+        {
+            prop = new BoolPropertyData(new FName(asset, propName));
+            itemExport.Data.Add(prop);
+        }
+        prop.Value = value;
+        changed = true;
+    }
+
+    void SetInt(NormalExport target, string propName, int value)
+    {
+        var prop = FindItemProp(target, propName) as IntPropertyData;
+        if (prop == null)
+        {
+            prop = new IntPropertyData(new FName(asset, propName));
+            target.Data.Add(prop);
+        }
+        prop.Value = value;
+        changed = true;
+    }
+
+    void SetObject(NormalExport target, string propName, string? objectPath,
+                   string className, string classPackage)
+    {
+        var prop = FindItemProp(target, propName) as ObjectPropertyData;
+        if (prop == null)
+        {
+            prop = new ObjectPropertyData(new FName(asset, propName));
+            target.Data.Add(prop);
+        }
+        prop.Value = string.IsNullOrWhiteSpace(objectPath)
+            ? new FPackageIndex(0)
+            : EnsureAssetImport(objectPath, className, classPackage);
+        changed = true;
+    }
+
+    string? ReadObjectPath(System.Text.Json.JsonElement el)
+    {
+        if (el.ValueKind == System.Text.Json.JsonValueKind.Null) return null;
+        if (el.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+        string value = el.GetString() ?? "";
+        return value.Length > 0 ? value : null;
+    }
+
+    if (settings.TryGetProperty("name", out var nameEl)
+        && nameEl.ValueKind == System.Text.Json.JsonValueKind.String)
+        SetText("Name", nameEl.GetString() ?? "");
+    if (settings.TryGetProperty("description", out var descEl)
+        && descEl.ValueKind == System.Text.Json.JsonValueKind.String)
+        SetText("Description", descEl.GetString() ?? "");
+    if (settings.TryGetProperty("square_icon_background", out var squareEl)
+        && (squareEl.ValueKind == System.Text.Json.JsonValueKind.True
+            || squareEl.ValueKind == System.Text.Json.JsonValueKind.False))
+        SetBool("UseSquareIconBackground", squareEl.GetBoolean());
+    if (settings.TryGetProperty("icon", out var iconEl))
+        SetObject(itemExport, "WidgetIcon", ReadObjectPath(iconEl),
+                  "Texture2D", "/Script/Engine");
+
+    bool needsCatalog = settings.TryGetProperty("category", out _)
+                        || settings.TryGetProperty("category_sequence", out _)
+                        || settings.TryGetProperty("variation_sequence", out _)
+                        || settings.TryGetProperty("catalog_mesh", out _);
+    if (needsCatalog && catalogExport?.Data == null)
+    {
+        Console.Error.WriteLine("This item has no catalog data export.");
+        return 4;
+    }
+    if (catalogExport?.Data != null)
+    {
+        if (settings.TryGetProperty("category", out var categoryEl))
+            SetObject(catalogExport, "Category", ReadObjectPath(categoryEl),
+                      "ItemCatalogCategoryDefinition", "/Script/Astro");
+        if (settings.TryGetProperty("category_sequence", out var categorySeqEl)
+            && categorySeqEl.TryGetInt32(out int categorySeq))
+            SetInt(catalogExport, "CategorySequenceNumber", categorySeq);
+        if (settings.TryGetProperty("variation_sequence", out var variationSeqEl)
+            && variationSeqEl.TryGetInt32(out int variationSeq))
+            SetInt(catalogExport, "VariationSequenceNumber", variationSeq);
+        if (settings.TryGetProperty("catalog_mesh", out var meshEl))
+            SetObject(catalogExport, "CatalogMesh", ReadObjectPath(meshEl),
+                      "StaticMesh", "/Script/Engine");
+    }
+
+    if (!changed)
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path, changed = false,
+        }));
+        return 0;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, changed = true,
+    }));
+    return 0;
+}
+
 if (command is "get" or "set")
 {
     if (args.Length < 3 || (command == "set" && args.Length < 4))
@@ -3985,105 +4325,157 @@ if (command is "set-value" or "set-values")
     return 0;
 }
 
-string ResolveDisplayName(UAsset itemAsset, string contentRoot,
-                          Dictionary<string, FStringTable?> tableCache)
+NormalExport? FindItemPropertiesExport(UAsset itemAsset)
+{
+    // The item's display fields live on its class default object.
+    foreach (var exp in itemAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data != null
+            && exp.ObjectName.ToString().StartsWith("Default__",
+                StringComparison.Ordinal))
+            return exp;
+    }
+    // Some item-like assets have no CDO; fall back to the first export that
+    // carries an editable display field.
+    foreach (var exp in itemAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop.Name.ToString() is "Name" or "Description" or "WidgetIcon"
+                or "UseSquareIconBackground")
+                return exp;
+        }
+    }
+    return null;
+}
+
+NormalExport? FindItemCatalogExport(UAsset itemAsset)
+{
+    foreach (var exp in itemAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.ObjectName.ToString().StartsWith("ItemCatalogData",
+                StringComparison.Ordinal))
+            return exp;
+    }
+    return null;
+}
+
+PropertyData? FindItemProp(NormalExport exp, string name)
+    => exp.Data?.FirstOrDefault(p => p.Name.ToString() == name);
+
+(TextPropertyData? name, TextPropertyData? description) FindItemTextProps(
+    UAsset itemAsset)
+{
+    TextPropertyData? nameProp = null;
+    TextPropertyData? descriptionProp = null;
+    var export = FindItemPropertiesExport(itemAsset);
+    if (export?.Data != null)
+    {
+        foreach (var prop in export.Data)
+        {
+            if (prop is not TextPropertyData tp) continue;
+            string propName = prop.Name.ToString();
+            if (propName == "Name" && nameProp == null)
+                nameProp = tp;
+            else if (descriptionProp == null
+                     && propName.Contains("Description", StringComparison.Ordinal))
+                descriptionProp = tp;
+        }
+    }
+    return (nameProp, descriptionProp);
+}
+
+FStringTable? LoadStringTable(string tablePath, string contentRoot,
+                              Dictionary<string, FStringTable?> tableCache)
+{
+    string packagePath = tablePath;
+    int dot = packagePath.LastIndexOf('.');
+    if (dot > 0) packagePath = packagePath[..dot];
+    var parts = packagePath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+    if (parts.Count < 2 || parts[0] != "Game") return null;
+    string tableFile = Path.Combine(contentRoot,
+        string.Join('/', parts.Skip(1)) + ".uasset");
+    if (!tableCache.TryGetValue(tableFile, out var table))
+    {
+        table = null;
+        try
+        {
+            var tableAsset = new UAsset(tableFile, EngineVersion.VER_UE4_27);
+            foreach (var export in tableAsset.Exports)
+            {
+                if (export is StringTableExport ste)
+                {
+                    table = ste.Table;
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            table = null;
+        }
+        tableCache[tableFile] = table;
+    }
+    return table;
+}
+
+string LoadStringTableValue(string tablePath, string key, string contentRoot,
+                            Dictionary<string, FStringTable?> tableCache)
+{
+    if (tablePath.Length == 0 || key.Length == 0) return "";
+    var table = LoadStringTable(tablePath, contentRoot, tableCache);
+    if (table == null) return "";
+    try
+    {
+        foreach (var kv in table)
+        {
+            if (kv.Key is null) continue;
+            if (kv.Key.ToString() == key)
+                return kv.Value?.ToString() ?? "";
+        }
+    }
+    catch
+    {
+        return "";
+    }
+    return "";
+}
+
+string ResolveTextProperty(TextPropertyData tp, string contentRoot,
+                           Dictionary<string, FStringTable?> tableCache)
+{
+    string key = tp.Value?.ToString() ?? "";
+    if (tp.HistoryType == TextHistoryType.Base
+        || tp.HistoryType == TextHistoryType.None)
+        return tp.CultureInvariantString?.ToString() ?? key;
+    if (tp.HistoryType == TextHistoryType.RawText)
+        return key;
+    if (tp.HistoryType != TextHistoryType.StringTableEntry)
+        return key;
+    string tablePath = tp.TableId?.ToString() ?? "";
+    string value = LoadStringTableValue(tablePath, key, contentRoot, tableCache);
+    if (value.Length == 0)
+        value = tp.CultureInvariantString?.ToString() ?? "";
+    return value;
+}
+
+(string name, string description) ResolveItemTexts(
+    UAsset itemAsset, string contentRoot,
+    Dictionary<string, FStringTable?> tableCache)
 {
     try
     {
-        TextPropertyData? nameProp = null;
-        TextPropertyData? descriptionProp = null;
-        foreach (var exp in itemAsset.Exports)
-        {
-            if (exp is not NormalExport ne || ne.Data == null) continue;
-            foreach (var prop in ne.Data)
-            {
-                if (prop is not TextPropertyData tp) continue;
-                string propName = prop.Name.ToString();
-                if (propName == "Name" && nameProp == null)
-                    nameProp = tp;
-                else if (descriptionProp == null
-                         && propName.Contains("Description", StringComparison.Ordinal))
-                    descriptionProp = tp;
-            }
-        }
-
-        FStringTable? LoadTable(string tablePath)
-        {
-            string packagePath = tablePath;
-            int dot = packagePath.LastIndexOf('.');
-            if (dot > 0) packagePath = packagePath[..dot];
-            var parts = packagePath.Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
-            if (parts.Count < 2 || parts[0] != "Game") return null;
-            string tableFile = Path.Combine(contentRoot,
-                string.Join('/', parts.Skip(1)) + ".uasset");
-            if (!tableCache.TryGetValue(tableFile, out var table))
-            {
-                table = null;
-                try
-                {
-                    var tableAsset = new UAsset(tableFile, EngineVersion.VER_UE4_27);
-                    foreach (var export in tableAsset.Exports)
-                    {
-                        if (export is StringTableExport ste)
-                        {
-                            table = ste.Table;
-                            break;
-                        }
-                    }
-                }
-                catch
-                {
-                    table = null;
-                }
-                tableCache[tableFile] = table;
-            }
-            return table;
-        }
-
-        string Lookup(string tablePath, string key)
-        {
-            if (tablePath.Length == 0 || key.Length == 0) return "";
-            var table = LoadTable(tablePath);
-            if (table == null) return "";
-            try
-            {
-                foreach (var kv in table)
-                {
-                    if (kv.Key is null) continue;
-                    if (kv.Key.ToString() == key)
-                        return kv.Value?.ToString() ?? "";
-                }
-            }
-            catch
-            {
-                return "";
-            }
-            return "";
-        }
-
-        string ResolveText(TextPropertyData tp)
-        {
-            string key = tp.Value?.ToString() ?? "";
-            if (tp.HistoryType == TextHistoryType.Base)
-                return tp.CultureInvariantString?.ToString() ?? key;
-            if (tp.HistoryType == TextHistoryType.RawText)
-                return key;
-            if (tp.HistoryType != TextHistoryType.StringTableEntry)
-                return key;
-            string tablePath = tp.TableId?.ToString() ?? "";
-            return Lookup(tablePath, key);
-        }
-
-        if (nameProp != null)
-        {
-            string direct = ResolveText(nameProp);
-            if (direct.Length > 0) return direct;
-        }
+        var (nameProp, descriptionProp) = FindItemTextProps(itemAsset);
+        string name = nameProp != null
+            ? ResolveTextProperty(nameProp, contentRoot, tableCache) : "";
+        string description = descriptionProp != null
+            ? ResolveTextProperty(descriptionProp, contentRoot, tableCache) : "";
 
         // Some item types (for example the crafted Fault Finder) have no
         // Name property. Their Description still points into a string table;
         // derive the matching *_Name key from it.
-        if (descriptionProp != null
+        if (name.Length == 0 && descriptionProp != null
             && descriptionProp.HistoryType == TextHistoryType.StringTableEntry)
         {
             string tablePath = descriptionProp.TableId?.ToString() ?? "";
@@ -4115,18 +4507,81 @@ string ResolveDisplayName(UAsset itemAsset, string contentRoot,
                 }
                 foreach (var candidate in candidates)
                 {
-                    string value = Lookup(tablePath, candidate);
-                    if (value.Length > 0) return value;
+                    string value = LoadStringTableValue(
+                        tablePath, candidate, contentRoot, tableCache);
+                    if (value.Length > 0)
+                    {
+                        name = value;
+                        break;
+                    }
                 }
             }
         }
 
-        return "";
+        return (name, description);
     }
     catch
     {
-        return "";
+        return ("", "");
     }
+}
+
+string ResolveDisplayName(UAsset itemAsset, string contentRoot,
+                          Dictionary<string, FStringTable?> tableCache)
+    => ResolveItemTexts(itemAsset, contentRoot, tableCache).name;
+
+string SetTextLiteral(TextPropertyData prop, string text)
+{
+    prop.HistoryType = TextHistoryType.None;
+    prop.Value = null;
+    prop.CultureInvariantString = new FString(text, System.Text.Encoding.UTF8);
+    return text;
+}
+
+(string path, string name) ResolveObjectRef(UAsset itemAsset, int objectRef)
+{
+    if (objectRef >= 0) return ("", "");
+    return (ImportObjectPath(itemAsset, objectRef),
+            ImportName(itemAsset, objectRef));
+}
+
+FPackageIndex EnsureAssetImport(string objectPath, string className,
+                                string classPackage)
+{
+    var bits = objectPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+    if (bits.Length < 2)
+        throw new ArgumentException(
+            "Object path must include at least a package and object name.");
+    string objectName = bits[^1];
+    // Package is everything before the object name. Canonical object paths
+    // repeat the name (Package/Name/Name), so after this slice the package
+    // still ends with the asset name.
+    string packagePath = "/" + string.Join('/', bits[..^1]);
+
+    FPackageIndex EnsurePackage(string pkg)
+    {
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package"
+                && imp.ObjectName.ToString() == pkg)
+                return new FPackageIndex(-i - 1);
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Package",
+            new FPackageIndex(0), pkg, false, asset));
+    }
+
+    var packageRef = EnsurePackage(packagePath);
+    for (int i = 0; i < asset.Imports.Count; i++)
+    {
+        var imp = asset.Imports[i];
+        if (imp.ObjectName.ToString() == objectName
+            && imp.ClassName?.ToString() == className
+            && imp.OuterIndex.Index == packageRef.Index)
+            return new FPackageIndex(-i - 1);
+    }
+    return asset.AddImport(new Import(classPackage, className,
+        packageRef, objectName, false, asset));
 }
 
 string FlatProp(PropertyData prop) => prop switch

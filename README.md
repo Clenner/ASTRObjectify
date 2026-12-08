@@ -37,6 +37,9 @@ A cross-platform mod manager for **Astroneer**.
   one; the replacement applies everywhere that item is craftable.
 - **Missions** &mdash; build custom missions with item or planet objectives,
   rewards and dependency chains, including custom PNG mission symbols.
+- **Items** &mdash; rename existing items and change their description, menu
+  icon, square-icon background, and (when the item has a catalog entry) its
+  catalog category, order and 3D catalog mesh.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

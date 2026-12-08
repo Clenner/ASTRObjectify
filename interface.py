@@ -10,6 +10,7 @@ try:
     from PySide6.QtGui import QColor, QDesktopServices, QDrag, QPainter
     from PySide6.QtWidgets import (
         QApplication,
+        QCheckBox,
         QComboBox,
         QDialog,
         QDialogButtonBox,
@@ -28,6 +29,7 @@ try:
         QMainWindow,
         QMenu,
         QMessageBox,
+        QPlainTextEdit,
         QProgressDialog,
         QPushButton,
         QScrollArea,
@@ -69,6 +71,7 @@ MODULE_SYNC = {
     "research": "both",
     "canisters": "both",
     "catalog": "both",
+    "items": "both",
     "power": "both",
     "stations": "both",
 }
@@ -120,8 +123,8 @@ class CompatTile(QPushButton):
 ABOUT_BODY = """
 <h2>ASTRObjectify</h2>
 <p>A user-friendly editor for <b>Astroneer</b> mods. Open a mod, change trade
-values, recipes, generators, plants and missions, then export a ready-to-play
-package.</p>
+values, recipes, generators, plants, items and missions, then export a
+ready-to-play package.</p>
 
 <h3>Main menu</h3>
 <ul>
@@ -165,8 +168,9 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
       workspace tile: <b>Recipes</b> (Trade Platform, Printers, crafting
       stations), <b>Power Generation</b> (Generators), <b>Resources</b>
       (Tapper, Canisters), <b>Research</b> (Research Chamber,
-      Catalog Costs) and <b>Missions</b>. The menu works even before you have
-      saved anything.</li>
+      Catalog Costs), <b>Missions</b> and <b>Items</b> (names, icons and
+      catalog entries). The menu works even before you have saved
+      anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
       drag the dots/buttons to move things around.</li>
   <li><b>Save.</b> Click <b>Save</b> at the bottom of the editor. Nothing is
@@ -195,8 +199,9 @@ editing; right-click it for its options.</p>
   <li><b>Stations</b> &mdash; saved Smelting Furnace, Chemistry Lab, Soil
       Centrifuge and Atmospheric Condenser outputs and recipes.</li>
   <li><b>Missions</b> &mdash; the custom mission asset and its objectives.</li>
-  <li><b>Items</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game files
-      the mod ships. These are for looking around.</li>
+  <li><b>Item Editor</b> &mdash; saved item names, icons and catalog entries.</li>
+  <li><b>Item Files</b>, <b>Blueprints</b> and <b>Files</b> &mdash; extra game
+      files the mod ships. These are for looking around.</li>
 </ul>
 
 <h3>Compatibility blobs</h3>
@@ -226,6 +231,8 @@ red. Hover a dot to see its label.</p>
       each resource, gas and soil canister holds.</li>
   <li><b>Registry &rarr; Missions</b> &mdash; build custom missions, tasks,
       rewards and chains.</li>
+  <li><b>Registry &rarr; Items &rarr; Item Editor</b> &mdash; rename existing
+      items and change their description, menu icon and catalog entry.</li>
   <li><b>Registry &rarr; Research &rarr; Research Chamber</b> &mdash; edit how
       many bytes each item gives when researched.</li>
   <li><b>Registry &rarr; Research &rarr; Catalog Costs</b> &mdash; edit how
@@ -369,6 +376,29 @@ Changes</b> to put the plant files back to the game's values.</p>
 with AstroModLoader so the new trailhead is baked in. If a mission still does
 not show, it may need a fresh world.</p>
 
+<h3>Item editor, step by step</h3>
+<ol>
+  <li>Open <b>Registry &rarr; Items &rarr; Item Editor</b>. Type in the
+      <b>Filter</b> box to find an item, then click it in the list on the
+      left.</li>
+  <li>Change the <b>Display name</b> or <b>Description</b>. These show in the
+      catalog, tooltips and the backpack.</li>
+  <li>Use <b>Choose...</b> next to <b>Menu icon</b> to pick the picture shown
+      for the item. <b>Clear</b> removes it. <b>Use square icon background</b>
+      switches that item's icon tile between the round and square style.</li>
+  <li>If the item has a catalog entry, you can also pick a
+      <b>Catalog category</b> and set its <b>Category order</b> (where it sits
+      in the list) and <b>Variant order</b> (where it sits among related
+      items). Use <b>Choose...</b> next to <b>Catalog mesh</b> to pick the 3D
+      model shown on the catalog card, or <b>Clear</b> to remove it.</li>
+  <li>Click <b>Save</b>. Every item you changed in the window is saved, not
+      just the one that is selected.</li>
+</ol>
+<p><b>Note:</b> the item editor changes items that already exist in the game.
+It does not create new items or change stack sizes or mass. Items without a
+catalog entry in the game cannot have a category, order or catalog mesh, so
+those fields are greyed out for them.</p>
+
 <h3>Changed your mind?</h3>
 <ul>
   <li><b>Cancel</b> closes the editor. In the printer editor, unsaved changes
@@ -388,7 +418,8 @@ not show, it may need a fresh world.</p>
 <p><b>File &rarr; Validate Mod...</b> checks the whole mod: metadata, priority,
 package folder, every asset and its sidecar files, editor records, trade rows,
 station outputs and shared recipes, canisters, catalog costs,
-research values and missions. It automatically fixes safe filesystem clutter
+research values, item names, icons and catalog entries, and missions. It
+automatically fixes safe filesystem clutter
 and lists both what it fixed and anything that still needs your attention.</p>
 <p><b>File &rarr; Export...</b> builds the mod pak. Export always runs the same
 safe cleanup first and shows a list of what it deleted &mdash; temp files,
@@ -603,6 +634,9 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_DriveHDIcon)
         add_action(self.registry_menu, "Missions", self.edit_missions,
                    QStyle.SP_MessageBoxInformation)
+        items_menu = self.registry_menu.addMenu("Items")
+        add_action(items_menu, "Item Editor", self.edit_items,
+                   QStyle.SP_FileDialogContentsView)
         research_menu = self.registry_menu.addMenu("Research")
         add_action(research_menu, "Research Chamber", self.edit_research_items,
                    QStyle.SP_FileDialogDetailedView)
@@ -1238,6 +1272,12 @@ class AOYWindow(QMainWindow):
             if rel
         }
         catalog_bases = [base for base in parts if base in catalog_owned]
+        items_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("items", [])
+            if rel
+        }
+        items_bases = [base for base in parts if base in items_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1248,7 +1288,8 @@ class AOYWindow(QMainWindow):
                        and base not in power_bases
                        and base not in stations_bases
                        and base not in canister_bases
-                       and base not in catalog_bases]
+                       and base not in catalog_bases
+                       and base not in items_bases]
 
         item_bases = [base for base in other_bases
                       if any(kind == "Item" or "/Items/" in ref
@@ -1279,6 +1320,9 @@ class AOYWindow(QMainWindow):
         if mission_bases or editors.get("missions"):
             modules.append(("Missions", "Mission creator",
                             self.edit_missions, "missions"))
+        if items_bases or editors.get("items"):
+            modules.append(("Item Editor", "Names, icons and catalog",
+                            self.edit_items, "items"))
         if research_bases or editors.get("research"):
             modules.append(("Research", "Byte values",
                             self.edit_research_items, "research"))
@@ -1292,8 +1336,8 @@ class AOYWindow(QMainWindow):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
         if item_bases:
-            modules.append(("Items", f"{len(item_bases)} item file(s)",
-                            lambda: self.show_part_list("Items", item_bases), None))
+            modules.append(("Item Files", f"{len(item_bases)} item file(s)",
+                            lambda: self.show_part_list("Item Files", item_bases), None))
         if blueprint_bases:
             modules.append(("Blueprints", f"{len(blueprint_bases)} blueprint file(s)",
                             lambda: self.show_part_list("Blueprints", blueprint_bases), None))
@@ -1468,7 +1512,8 @@ class AOYWindow(QMainWindow):
                  "generators": "generator", "plants": "tapper",
                  "missions": "mission", "research": "research",
                  "canisters": "canister", "catalog": "catalog",
-                 "power": "power", "stations": "station"}.get(kind, kind)
+                 "items": "item", "power": "power",
+                 "stations": "station"}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -4877,6 +4922,350 @@ class AOYWindow(QMainWindow):
             self._refresh_workspace()
             QMessageBox.information(dialog, "Research",
                                     f"Saved {changed} research item(s).")
+            dialog.accept()
+
+        buttons.accepted.connect(on_save)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def edit_items(self) -> None:
+        if self.active_mod is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            data = core.item_editor_data(self.active_mod)
+        except (ValueError, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Could Not Read Items", str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        items = data.get("items") or []
+        if not items:
+            QMessageBox.information(self, "Item Editor",
+                                    "No editable item types were found.")
+            return
+        categories = data.get("categories") or []
+        meshes = data.get("meshes") or []
+        icons = data.get("icons") or []
+        by_rel = {item["asset_rel"]: item for item in items}
+
+        dialog = QDialog(self)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dialog.setWindowTitle("Item Editor")
+        dialog.setMinimumSize(1040, 720)
+        layout = QVBoxLayout(dialog)
+
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText("Filter items...")
+        item_list = QListWidget()
+        item_list.setMinimumWidth(300)
+        item_list.setMaximumWidth(360)
+        left.addWidget(filter_edit)
+        left.addWidget(item_list, 1)
+        body.addLayout(left)
+
+        right = QVBoxLayout()
+        header = QLabel("Select an item")
+        header.setObjectName("detailTitle")
+        subheader = QLabel("")
+        subheader.setObjectName("detailHint")
+        subheader.setWordWrap(True)
+        right.addWidget(header)
+        right.addWidget(subheader)
+
+        form = QFormLayout()
+        name_edit = QLineEdit()
+        name_edit.setPlaceholderText("Name shown in the catalog and tooltips")
+        description_edit = QPlainTextEdit()
+        description_edit.setPlaceholderText(
+            "Description shown in the item tooltip")
+        description_edit.setFixedHeight(90)
+
+        icon_edit = QLineEdit()
+        icon_edit.setPlaceholderText("/Game/... texture, or choose one")
+        icon_choose = QPushButton("Choose...")
+        icon_clear = QPushButton("Clear")
+        icon_row = QHBoxLayout()
+        icon_row.addWidget(icon_edit, 1)
+        icon_row.addWidget(icon_choose)
+        icon_row.addWidget(icon_clear)
+
+        square_check = QCheckBox("Use square icon background")
+
+        category_combo = QComboBox()
+        category_combo.addItem("No category", "")
+        for category in categories:
+            category_combo.addItem(category.get("label")
+                                   or category.get("name") or "",
+                                   category.get("path") or "")
+
+        category_order = QSpinBox()
+        category_order.setRange(0, 9999)
+        category_order.setToolTip(
+            "Order inside the chosen catalog category. Lower numbers show first.")
+        variation_order = QSpinBox()
+        variation_order.setRange(0, 9999)
+        variation_order.setToolTip(
+            "Order among variants that share a base item. Ignored when the "
+            "item has no base item.")
+
+        mesh_edit = QLineEdit()
+        mesh_edit.setPlaceholderText("/Game/... static mesh, or choose one")
+        mesh_choose = QPushButton("Choose...")
+        mesh_clear = QPushButton("Clear")
+        mesh_row = QHBoxLayout()
+        mesh_row.addWidget(mesh_edit, 1)
+        mesh_row.addWidget(mesh_choose)
+        mesh_row.addWidget(mesh_clear)
+
+        catalog_hint = QLabel(
+            "This item has no catalog entry in the game, so category, order "
+            "and the 3D catalog mesh are unavailable. Name, description, icon "
+            "and square background can still be edited.")
+        catalog_hint.setObjectName("detailHint")
+        catalog_hint.setWordWrap(True)
+
+        form.addRow("Display name:", name_edit)
+        form.addRow("Description:", description_edit)
+        form.addRow("Menu icon:", icon_row)
+        form.addRow("", square_check)
+        form.addRow("Catalog category:", category_combo)
+        form.addRow("Category order:", category_order)
+        form.addRow("Variant order:", variation_order)
+        form.addRow("Catalog mesh:", mesh_row)
+        form.addRow("", catalog_hint)
+        right.addLayout(form)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        layout.addLayout(body, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
+        help_button.clicked.connect(lambda: self.show_help(dialog))
+        layout.addWidget(buttons)
+
+        drafts: dict[str, dict] = {}
+        current = {"rel": None}
+
+        def defaults(item: dict) -> dict:
+            default_name = str(item.get("name_text") or "").strip()
+            if not item.get("has_name") and not default_name:
+                # Items such as the Fault Finder have no Name property; the
+                # list shows a name derived from their description. Keep that
+                # visible without treating it as a pending change.
+                default_name = str(item.get("display_name") or "").strip()
+            return {
+                "name": default_name,
+                "description": str(item.get("description_text") or "").strip()
+                if item.get("has_description") else "",
+                "icon": str(item.get("icon_path") or "")
+                if item.get("has_icon") else "",
+                "square_icon_background": bool(item.get("square_background"))
+                if item.get("has_square") else False,
+                "category": str(item.get("category") or "")
+                if item.get("has_category") else "",
+                "category_sequence": int(item.get("category_sequence") or 0)
+                if item.get("has_category_sequence") else 0,
+                "variation_sequence": int(item.get("variation_sequence") or 0)
+                if item.get("has_variation_sequence") else 0,
+                "catalog_mesh": str(item.get("catalog_mesh") or "")
+                if item.get("has_catalog_mesh") else "",
+            }
+
+        def commit_current() -> None:
+            rel = current["rel"]
+            if rel is None:
+                return
+            drafts[rel] = {
+                "name": name_edit.text().strip(),
+                "description": description_edit.toPlainText().strip(),
+                "icon": icon_edit.text().strip(),
+                "square_icon_background": square_check.isChecked(),
+                "category": str(category_combo.currentData() or ""),
+                "category_sequence": int(category_order.value()),
+                "variation_sequence": int(variation_order.value()),
+                "catalog_mesh": mesh_edit.text().strip(),
+            }
+
+        def load_item(rel: str) -> None:
+            item = by_rel.get(rel)
+            if item is None:
+                return
+            current["rel"] = rel
+            draft = drafts.setdefault(rel, defaults(item))
+            header.setText(item.get("display_name") or item.get("internal_name")
+                           or "Item")
+            subheader.setText(item.get("item_path") or item.get("asset_rel") or "")
+            name_edit.setText(draft["name"])
+            description_edit.setPlainText(draft["description"])
+            icon_edit.setText(draft["icon"])
+            square_check.setChecked(bool(draft["square_icon_background"]))
+            category_edit = draft["category"]
+            index = category_combo.findData(category_edit)
+            if index < 0 and category_edit:
+                category_combo.addItem(
+                    item.get("category_label") or core.pretty_item_name(
+                        category_edit.rsplit("/", 1)[-1]),
+                    category_edit)
+                index = category_combo.findData(category_edit)
+            category_combo.setCurrentIndex(max(0, index))
+            category_order.setValue(int(draft["category_sequence"]))
+            variation_order.setValue(int(draft["variation_sequence"]))
+            mesh_edit.setText(draft["catalog_mesh"])
+
+            catalog = bool(item.get("has_catalog"))
+            category_combo.setEnabled(catalog)
+            category_order.setEnabled(catalog)
+            variation_order.setEnabled(catalog)
+            mesh_edit.setEnabled(catalog)
+            mesh_choose.setEnabled(catalog)
+            mesh_clear.setEnabled(catalog)
+            catalog_hint.setVisible(not catalog)
+
+        def choose_asset(title: str, entries: list, target_edit: QLineEdit) -> None:
+            if not entries:
+                QMessageBox.information(dialog, title,
+                                        "No assets of that type were found.")
+                return
+            picker = QDialog(dialog)
+            picker.setWindowTitle(title)
+            picker.setMinimumSize(620, 460)
+            picker_layout = QVBoxLayout(picker)
+            search = QLineEdit()
+            search.setPlaceholderText("Filter...")
+            picker_layout.addWidget(search)
+            listing = QListWidget()
+            picker_layout.addWidget(listing, 1)
+            current_path = target_edit.text().strip()
+            selected_row = -1
+            for entry in entries:
+                path = str(entry.get("path") or "")
+                label = str(entry.get("label") or entry.get("name") or path)
+                item = QListWidgetItem(label)
+                item.setData(Qt.UserRole, path)
+                item.setToolTip(path)
+                listing.addItem(item)
+                if path == current_path:
+                    selected_row = listing.count() - 1
+            if selected_row >= 0:
+                listing.setCurrentRow(selected_row)
+            picker_buttons = QDialogButtonBox(
+                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            picker_layout.addWidget(picker_buttons)
+            picker_buttons.accepted.connect(picker.accept)
+            picker_buttons.rejected.connect(picker.reject)
+
+            def apply_search(text: str) -> None:
+                needle = text.strip().casefold()
+                for row in range(listing.count()):
+                    entry_item = listing.item(row)
+                    haystack = (entry_item.text() + " "
+                                + str(entry_item.data(Qt.UserRole) or "")).casefold()
+                    entry_item.setHidden(bool(needle)
+                                         and needle not in haystack)
+
+            search.textChanged.connect(apply_search)
+            listing.itemDoubleClicked.connect(lambda _item: picker.accept())
+            if picker.exec() == QDialog.Accepted:
+                selected = listing.currentItem()
+                if selected is not None:
+                    target_edit.setText(str(selected.data(Qt.UserRole) or ""))
+
+        def apply_filter(text: str) -> None:
+            needle = text.strip().casefold()
+            for row in range(item_list.count()):
+                entry_item = item_list.item(row)
+                haystack = (entry_item.text() + " "
+                            + str(entry_item.data(Qt.UserRole + 1)
+                                  or "")).casefold()
+                entry_item.setHidden(bool(needle) and needle not in haystack)
+
+        filter_edit.textChanged.connect(apply_filter)
+
+        for item in items:
+            entry_item = QListWidgetItem(
+                f"{item.get('display_name') or item.get('internal_name')}"
+                f"  [{item.get('internal_name')}]")
+            entry_item.setData(Qt.UserRole, item["asset_rel"])
+            entry_item.setData(Qt.UserRole + 1, item.get("internal_name") or "")
+            entry_item.setToolTip(item.get("item_path") or "")
+            item_list.addItem(entry_item)
+
+        def on_row_changed(row: int) -> None:
+            if not (0 <= row < item_list.count()):
+                return
+            entry_item = item_list.item(row)
+            if entry_item is None:
+                return
+            rel = entry_item.data(Qt.UserRole)
+            if rel == current["rel"]:
+                return
+            # Keep edits made on the item that is being left behind.
+            commit_current()
+            load_item(rel)
+
+        item_list.currentRowChanged.connect(on_row_changed)
+        icon_choose.clicked.connect(
+            lambda: choose_asset("Choose Menu Icon", icons, icon_edit))
+        icon_clear.clicked.connect(icon_edit.clear)
+        mesh_choose.clicked.connect(
+            lambda: choose_asset("Choose Catalog Mesh", meshes, mesh_edit))
+        mesh_clear.clicked.connect(mesh_edit.clear)
+
+        if item_list.count() > 0:
+            item_list.setCurrentRow(0)
+
+        def on_save() -> None:
+            commit_current()
+            changed: list[tuple[str, dict]] = []
+            for rel, item in by_rel.items():
+                draft = drafts.get(rel)
+                if draft is None:
+                    continue
+                original = defaults(item)
+                changes = {}
+                for key in ("name", "description", "icon",
+                            "square_icon_background", "category",
+                            "category_sequence", "variation_sequence",
+                            "catalog_mesh"):
+                    if draft.get(key) != original.get(key):
+                        changes[key] = draft.get(key)
+                if not item.get("has_catalog"):
+                    for key in ("category", "category_sequence",
+                                "variation_sequence", "catalog_mesh"):
+                        changes.pop(key, None)
+                if changes:
+                    changed.append((rel, changes))
+            if not changed:
+                dialog.accept()
+                return
+            self._backup_before_save("Item Editor")
+            owned: set[str] = set()
+            errors: list[str] = []
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                for rel, changes in changed:
+                    try:
+                        core.set_item_details(self.active_mod, rel, changes)
+                        owned.add(rel)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{by_rel[rel].get('display_name')}: {exc}")
+            finally:
+                QApplication.restoreOverrideCursor()
+            if errors:
+                QMessageBox.critical(dialog, "Could Not Save Items",
+                                     "Some items could not be saved:\n\n"
+                                     + "\n".join(errors[:12]))
+                return
+            try:
+                core.mark_workspace_editor(self.active_mod, "items", owned)
+            except (ValueError, OSError):
+                pass
+            self._refresh_workspace()
+            QMessageBox.information(dialog, "Item Editor",
+                                    f"Saved {len(owned)} item(s).")
             dialog.accept()
 
         buttons.accepted.connect(on_save)
