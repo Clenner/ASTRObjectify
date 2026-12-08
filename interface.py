@@ -2643,6 +2643,40 @@ class AOYWindow(QMainWindow):
                 if path and path not in catalog:
                     catalog[path] = entry
 
+        # Custom items can be crafted too. They reuse their template's actor
+        # blueprint and carry their own recipe on the custom item asset.
+        try:
+            item_plan = core.read_item_plan(self.active_mod)
+        except (ValueError, OSError):
+            item_plan = {"items": []}
+        for plan_entry in item_plan.get("items") or []:
+            class_name = str(plan_entry.get("class_name")
+                             or plan_entry.get("id") or "")
+            if not class_name:
+                continue
+            item_path = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
+            actor_path = str(plan_entry.get("pickup_actor") or "")
+            if actor_path.endswith("_C"):
+                actor_path = actor_path[:-2]
+            if not actor_path:
+                continue
+            if actor_path in catalog:
+                continue
+            catalog[actor_path] = {
+                "item_name": class_name,
+                "blueprint_name": actor_path.rsplit("/", 1)[-1],
+                "display_name": (str(plan_entry.get("display_name") or "").strip()
+                                 or core.pretty_item_name(class_name)),
+                "blueprint_path": actor_path,
+                "item_path": item_path,
+                "recipe_file": str(plan_entry.get("asset_rel") or ""),
+                "recipe_export": str(plan_entry.get("recipe_export")
+                                     or f"Default__{class_name}_C"),
+                "ingredients": [],
+                "mod": True,
+                "custom": True,
+            }
+
         try:
             additions = {name: core.read_printer_additions(self.active_mod, name)
                          for name in printers}
@@ -2706,7 +2740,8 @@ class AOYWindow(QMainWindow):
                 entry["catalog_variation"] = 0
                 entry["catalog_base_package"] = ""
                 entry["catalog_export"] = "ItemCatalogData_0"
-                entry["display_name"] = ""
+                if not entry.get("custom"):
+                    entry["display_name"] = ""
 
         for name in printers:
             for entry in open_state[name]:
@@ -3685,7 +3720,7 @@ class AOYWindow(QMainWindow):
             if not item_target_cache["loaded"]:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    entries = core.list_item_types()
+                    entries = core.list_item_types(self.active_mod)
                 except (ValueError, OSError):
                     entries = []
                 finally:
@@ -5881,7 +5916,7 @@ class AOYWindow(QMainWindow):
             if choice_cache["items"] is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    entries = core.list_item_types()
+                    entries = core.list_item_types(self.active_mod)
                 except (ValueError, OSError):
                     entries = []
                 finally:

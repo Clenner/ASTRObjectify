@@ -3369,25 +3369,54 @@ def list_mission_planets() -> list[dict]:
             for planet_id, name in MISSION_PLANETS]
 
 
-def list_item_types(root: str | Path | None = None) -> list[dict]:
-    """List every item type asset with its in-game display name."""
+def list_item_types(workspace_path=None,
+                    root: str | Path | None = None) -> list[dict]:
+    """List every game item type, plus this mod's custom items.
+
+    The custom items are appended when a workspace is given so the recipe,
+    trade and mission pickers can offer them.
+    """
     extracted = get_extracted_game_path(root)
     base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
-    if not base.is_dir():
-        return []
     entries = []
-    for path in sorted(base.rglob("*.uasset"), key=lambda p: str(p).casefold()):
-        package = _package_for_asset(path, extracted)
-        if package:
-            entries.append({
-                "name": path.stem,
-                "package": package,
-                "path": package + "/" + path.stem,
-            })
+    if base.is_dir():
+        for path in sorted(base.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+            package = _package_for_asset(path, extracted)
+            if package:
+                entries.append({
+                    "name": path.stem,
+                    "package": package,
+                    "path": package + "/" + path.stem,
+                })
     names = item_display_names(entries, root)
     for entry in entries:
         entry["display_name"] = (names.get(entry["package"])
                                  or pretty_item_name(entry["name"]))
+        entry["custom"] = False
+
+    if workspace_path is not None:
+        try:
+            plan = read_item_plan(workspace_path, root)
+        except (ValueError, OSError, FileNotFoundError):
+            plan = {"items": []}
+        for item in plan.get("items") or []:
+            class_name = str(item.get("class_name") or item.get("id") or "")
+            if not class_name:
+                continue
+            package = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
+            entries.append({
+                "name": class_name,
+                "package": package,
+                "path": package,
+                "display_name": (str(item.get("display_name") or "").strip()
+                                 or pretty_item_name(class_name)),
+                "custom": True,
+                "pickup_actor": str(item.get("pickup_actor") or ""),
+                "recipe_export": str(item.get("recipe_export")
+                                     or f"Default__{class_name}_C"),
+                "asset_rel": str(item.get("asset_rel") or ""),
+            })
+
     entries.sort(key=lambda entry: entry["display_name"].casefold())
     return entries
 
@@ -3713,6 +3742,23 @@ def _write_item_settings(staged: str | Path, payload: dict) -> dict:
         settings_file.unlink(missing_ok=True)
 
 
+def _scan_staged_item(staged: str | Path,
+                      root: str | Path | None = None) -> dict:
+    """Run item-scan on a single staged asset and return its first entry."""
+    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump([str(staged)], fh)
+        list_file = Path(fh.name)
+    try:
+        data = _aoytrade_json("item-scan", content, list_file, timeout=300)
+    finally:
+        list_file.unlink(missing_ok=True)
+    items = data.get("items") or []
+    return items[0] if items and isinstance(items[0], dict) else {}
+
+
 CUSTOM_ITEM_ROOT = "Astro/Content/Items/ItemTypes/AOYCustom"
 ITEM_PLAN_FILE = ".aoy_items.json"
 NEW_ITEM_TEMPLATE_RECOMMENDED = (
@@ -3845,6 +3891,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     payload["standalone"] = True
     _write_item_settings(target, payload)
 
+    scan = _scan_staged_item(target, root)
     entry = {
         "id": name,
         "class_name": name,
@@ -3852,6 +3899,8 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "template_rel": template_rel,
         "display_name": str(payload.get("name") or name),
         "icon": str(changes.get("icon") or ""),
+        "pickup_actor": str(scan.get("pickup_actor") or ""),
+        "recipe_export": f"Default__{name}_C",
     }
     plan["items"].append(entry)
     sync_custom_item_integrator(workspace, plan, root)

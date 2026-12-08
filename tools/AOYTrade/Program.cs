@@ -331,6 +331,7 @@ if (command == "item-scan")
         var (nameText, descriptionText) = ResolveItemTexts(itemAsset, path, scanCache);
         bool hasName = false, hasDescription = false, hasIcon = false, hasSquare = false;
         string iconPath = "", iconName = "";
+        string pickupActorPath = "", pickupActorName = "";
         bool square = false;
         if (cdo?.Data != null)
         {
@@ -346,6 +347,11 @@ if (command == "item-scan")
                     hasIcon = true;
                     (iconPath, iconName) = ResolveObjectRef(itemAsset, wi.Value.Index);
                 }
+                else if (propName == "PickupActor" && prop is ObjectPropertyData pa)
+                {
+                    (pickupActorPath, pickupActorName) =
+                        ResolveObjectRef(itemAsset, pa.Value.Index);
+                }
                 else if (propName == "UseSquareIconBackground" && prop is BoolPropertyData sb)
                 {
                     hasSquare = true;
@@ -353,6 +359,8 @@ if (command == "item-scan")
                 }
             }
         }
+        string className = itemAsset.Exports.OfType<ClassExport>()
+            .Select(export => export.ObjectName.ToString()).FirstOrDefault() ?? "";
 
         bool hasCategory = false, hasCategorySeq = false, hasVariationSeq = false;
         bool hasMesh = false, hasBaseItem = false;
@@ -424,6 +432,9 @@ if (command == "item-scan")
             has_base_item = hasBaseItem,
             base_item = baseItemPath,
             base_item_name = baseItemName,
+            class_name = className,
+            pickup_actor = pickupActorPath,
+            pickup_actor_name = pickupActorName,
         });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { items = scanItems }));
