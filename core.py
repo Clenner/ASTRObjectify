@@ -3745,6 +3745,21 @@ def _write_item_settings(staged: str | Path, payload: dict) -> dict:
         settings_file.unlink(missing_ok=True)
 
 
+def set_actor_model(workspace_path, actor_rel: str, mesh_object_path: str,
+                    root: str | Path | None = None) -> dict:
+    """Repoint a physical item actor's StaticMesh components at a mesh."""
+    rel = str(actor_rel or "").replace("\\", "/")
+    if not rel:
+        raise ValueError("No actor asset was given.")
+    mesh = str(mesh_object_path or "").strip()
+    if not mesh:
+        raise ValueError("No model was chosen.")
+    staged = mod_game_asset(workspace_path, rel, root)
+    if not staged.is_file():
+        raise FileNotFoundError(f"Actor asset is missing: {rel}")
+    return _aoytrade_json("mesh-set", staged, mesh, timeout=300)
+
+
 def _scan_staged_item(staged: str | Path,
                       root: str | Path | None = None) -> dict:
     """Run item-scan on a single staged asset and return its first entry."""
@@ -3934,6 +3949,9 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
 
     # Re-scan so pickup_actor points at the cloned actor, not the template.
     scan = _scan_staged_item(target, root)
+    model = str(changes.get("model") or "").strip()
+    if model and actor_rel:
+        set_actor_model(workspace, actor_rel, model, root)
     entry = {
         "id": name,
         "class_name": name,
@@ -3945,6 +3963,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "actor_rel": actor_rel,
         "recipe_export": f"Default__{name}_C",
         "catalog_mesh": str(payload.get("catalog_mesh") or ""),
+        "model": model,
     }
     plan["items"].append(entry)
     sync_custom_item_integrator(workspace, plan, root)
@@ -3962,19 +3981,28 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     if entry is None:
         raise ValueError(f"No custom item named {item_id}.")
     payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
-    if not payload:
+    if not payload and "model" not in changes:
         raise ValueError("Nothing to change.")
-    staged = mod_game_asset(workspace, entry["asset_rel"], root)
-    if not staged.is_file():
-        raise FileNotFoundError(
-            f"Custom item asset is missing: {entry['asset_rel']}")
-    result = _write_item_settings(staged, payload)
+    if payload:
+        staged = mod_game_asset(workspace, entry["asset_rel"], root)
+        if not staged.is_file():
+            raise FileNotFoundError(
+                f"Custom item asset is missing: {entry['asset_rel']}")
+        _write_item_settings(staged, payload)
     if "name" in payload:
         entry["display_name"] = str(payload["name"] or entry.get("display_name"))
     if "icon" in payload:
         entry["icon"] = str(payload.get("icon") or "")
     if "catalog_mesh" in payload:
         entry["catalog_mesh"] = str(payload.get("catalog_mesh") or "")
+    if "model" in changes:
+        model = str(changes.get("model") or "").strip()
+        actor_rel = str(entry.get("actor_rel") or "")
+        if model:
+            if not actor_rel:
+                raise ValueError("This custom item has no actor to change.")
+            set_actor_model(workspace, actor_rel, model, root)
+        entry["model"] = model
     write_item_plan(workspace, plan, root)
     return entry
 

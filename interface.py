@@ -428,7 +428,12 @@ editable.</p>
       <b>Category order</b>, <b>Variant order</b> and <b>Catalog mesh</b>.
       <b>Upload Mesh...</b> cooks your own <b>.fbx</b> or <b>.obj</b> into a
       game StaticMesh with Unreal Engine 4.27 and uses it as the catalog
-      model.</li>
+      card model.</li>
+  <li>Optionally set a <b>World model</b> with <b>Choose...</b> or
+      <b>Upload Mesh...</b>. This repoints the placed item's StaticMesh
+      components so the object in the world uses your model instead of the
+      template's. Materials that come with an FBX travel with the mesh; a PNG
+      applied directly to a 3D model is not supported yet.</li>
   <li>Click <b>Create Item</b>. The item is registered in the game's item
       lists and gets its own workspace tile. Click that tile to edit or
       delete it later.</li>
@@ -5343,6 +5348,17 @@ class AOYWindow(QMainWindow):
         mesh_row.addWidget(mesh_choose)
         mesh_row.addWidget(mesh_upload)
         mesh_row.addWidget(mesh_clear)
+        model_edit = QLineEdit()
+        model_edit.setPlaceholderText(
+            "/Game/... static mesh for the placed item, or choose one")
+        model_choose = QPushButton("Choose...")
+        model_upload = QPushButton("Upload Mesh...")
+        model_clear = QPushButton("Clear")
+        model_row = QHBoxLayout()
+        model_row.addWidget(model_edit, 1)
+        model_row.addWidget(model_choose)
+        model_row.addWidget(model_upload)
+        model_row.addWidget(model_clear)
         catalog_hint = QLabel(
             "This template has no catalog entry, so category, order and the "
             "3D catalog mesh cannot be set. The item will still exist, but "
@@ -5360,6 +5376,7 @@ class AOYWindow(QMainWindow):
         form.addRow("Category order:", category_order)
         form.addRow("Variant order:", variation_order)
         form.addRow("Catalog mesh:", mesh_row)
+        form.addRow("World model:", model_row)
         form.addRow("", catalog_hint)
         layout.addLayout(form)
 
@@ -5424,6 +5441,11 @@ class AOYWindow(QMainWindow):
                 dialog, "Choose Catalog Mesh", meshes, mesh_edit.text().strip())
                 or mesh_edit.text()))
         mesh_clear.clicked.connect(mesh_edit.clear)
+        model_choose.clicked.connect(
+            lambda: model_edit.setText(self._pick_item_asset(
+                dialog, "Choose World Model", meshes, model_edit.text().strip())
+                or model_edit.text()))
+        model_clear.clicked.connect(model_edit.clear)
 
         def upload_icon() -> None:
             png, _selected = QFileDialog.getOpenFileName(
@@ -5470,7 +5492,7 @@ class AOYWindow(QMainWindow):
 
         icon_upload.clicked.connect(upload_icon)
 
-        def upload_mesh() -> None:
+        def upload_mesh(target_edit: QLineEdit) -> None:
             mesh, _selected = QFileDialog.getOpenFileName(
                 dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
             if not mesh:
@@ -5502,12 +5524,13 @@ class AOYWindow(QMainWindow):
             result = outcome.get("result")
             if result is None:
                 return
-            mesh_edit.setText(result["object_path"])
+            target_edit.setText(result["object_path"])
             QMessageBox.information(
                 dialog, "Mesh Ready",
                 f"Staged {len(result['files'])} cooked mesh file(s).")
 
-        mesh_upload.clicked.connect(upload_mesh)
+        mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
+        model_upload.clicked.connect(lambda: upload_mesh(model_edit))
 
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
@@ -5521,6 +5544,7 @@ class AOYWindow(QMainWindow):
             variation_order.setValue(
                 int(edit_item.get("variation_sequence") or 0))
             mesh_edit.setText(str(edit_item.get("catalog_mesh") or ""))
+            model_edit.setText(str(edit_entry.get("model") or ""))
             apply_template()
         else:
             suggest_from_template()
@@ -5550,6 +5574,7 @@ class AOYWindow(QMainWindow):
                     "variation_sequence": int(variation_order.value()),
                     "catalog_mesh": mesh_edit.text().strip(),
                 })
+            payload["model"] = model_edit.text().strip()
             return payload
 
         def on_save() -> None:

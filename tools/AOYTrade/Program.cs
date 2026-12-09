@@ -4362,6 +4362,54 @@ if (command == "array-remove-ref")
     return 0;
 }
 
+if (command == "mesh-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade mesh-set <file.uasset> <mesh_object_path>");
+        return 2;
+    }
+    string meshPath = args[2];
+    if (meshPath.Length == 0)
+    {
+        Console.Error.WriteLine("Mesh object path cannot be empty.");
+        return 2;
+    }
+    int meshCount = 0;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ObjectPropertyData o && prop.Name.ToString() == "StaticMesh")
+            {
+                o.Value = EnsureAssetImport(
+                    asset, meshPath, "StaticMesh", "/Script/Engine");
+                meshCount++;
+            }
+        }
+    }
+    if (meshCount == 0)
+    {
+        Console.Error.WriteLine("No StaticMesh properties found in this actor.");
+        return 4;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, mesh = meshPath, meshes = meshCount,
+    }));
+    return 0;
+}
+
 if (command == "item-link")
 {
     if (args.Length < 5)
