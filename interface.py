@@ -434,9 +434,10 @@ editable.</p>
       delete it later.</li>
 </ol>
 <p><b>Note:</b> a new item is visible in the creative catalog (when its
-template has catalog data) and can be referenced by trades, missions and
-recipes. AOY does not add a crafting recipe automatically, but you can add
-the item to a printer with <b>+ Add Item</b> and give it ingredients there.
+template has catalog data) and can be added to a printer with <b>+ Add Item</b>
+and given a recipe. Astroneer only consumes vanilla materials for crafting
+costs, so custom items cannot be used as recipe <b>ingredients</b> &mdash; the
+printer and station recipe editors only offer vanilla items as ingredients.
 Custom items are added to the game's item lists by the mod loader's
 integrator, so re-integrate the mod with AstroModLoader (or just start the
 game) before checking the catalog, and check a fresh world if the item does
@@ -3263,6 +3264,10 @@ class AOYWindow(QMainWindow):
                 })
 
             for entry in catalog.values():
+                # Modded items cannot be crafting ingredients: the game only
+                # consumes vanilla resource types for recipe costs.
+                if entry.get("custom"):
+                    continue
                 add_extra(entry.get("item_path") or "",
                           entry.get("item_name") or "",
                           entry.get("display_name") or "")
@@ -6058,7 +6063,10 @@ class AOYWindow(QMainWindow):
             if choice_cache["items"] is None:
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    entries = core.list_item_types(self.active_mod)
+                    # Station recipes are ingredients/outputs that the game
+                    # charges as vanilla resources, so modded items are not
+                    # offered here.
+                    entries = core.list_item_types()
                 except (ValueError, OSError):
                     entries = []
                 finally:
