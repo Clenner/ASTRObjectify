@@ -45,12 +45,13 @@ A cross-platform mod manager for **Astroneer**.
 - **Custom items** &mdash; Advanced &rarr; Add Item clones a game item
   template into a new mod-owned item with its own name, description, icon and
   catalog entry. Icons can be picked from the game or uploaded as a PNG, and
-  the catalog mesh can be picked from the game or uploaded as an FBX/OBJ
-  (both cooked with Unreal Engine 4.27). Each custom item gets its own
-  workspace tile and its own placed-actor blueprint, and it is added to the
-  game's item lists through the mod loader's integrator. Astroneer only spends
-  vanilla materials on crafting costs, so custom items cannot be used as
-  recipe ingredients.
+  the catalog and world meshes can be picked from the game or uploaded as an
+  FBX/OBJ (all cooked with Unreal Engine 4.27). A custom surface texture can be
+  uploaded as a PNG; it becomes a simple lit material applied to that item's
+  custom meshes. Each custom item gets its own workspace tile and its own
+  placed-actor blueprint, and it is added to the game's item lists through the
+  mod loader's integrator. Astroneer only spends vanilla materials on crafting
+  costs, so custom items cannot be used as recipe ingredients.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package
@@ -62,8 +63,9 @@ A cross-platform mod manager for **Astroneer**.
 - **Compatibility blobs** &mdash; each editor tile shows whether its edits
   belong on the host, the clients, or both.
 
-Custom mission icons use **Unreal Engine 4.27** (with its Python plugin) to
-import and cook the PNG. Everything else works without Unreal.
+Custom mission icons, item/mesh imports and surface textures use **Unreal
+Engine 4.27** (with its Python plugin) to import and cook PNG, FBX and OBJ
+assets. Everything else works without Unreal.
 
 ## Install
 

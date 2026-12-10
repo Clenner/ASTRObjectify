@@ -432,8 +432,12 @@ editable.</p>
   <li>Optionally set a <b>World model</b> with <b>Choose...</b> or
       <b>Upload Mesh...</b>. This repoints the placed item's StaticMesh
       components so the object in the world uses your model instead of the
-      template's. Materials that come with an FBX travel with the mesh; a PNG
-      applied directly to a 3D model is not supported yet.</li>
+      template's. Materials that come with an FBX travel with the mesh.</li>
+  <li>Optionally set a <b>Surface texture</b> with <b>Upload PNG...</b>. This
+      cooks the PNG into a game texture, builds a simple lit material from it
+      and applies that material to this item's custom meshes (catalog and
+      world). A surface texture replaces materials that came with an FBX on
+      those meshes. Vanilla template meshes are never modified.</li>
   <li>Click <b>Create Item</b>. The item is registered in the game's item
       lists and gets its own workspace tile. Click that tile to edit or
       delete it later.</li>
@@ -593,6 +597,28 @@ class _MeshCookWorker(QThread):
         try:
             result = core.build_static_mesh(
                 self._workspace, self._mesh_path, self._name)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
+class _SurfaceCookWorker(QThread):
+    """Builds a custom surface material from a PNG without freezing the UI."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, png_path: str, name: str, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+        self._png_path = png_path
+        self._name = name
+
+    def run(self) -> None:
+        try:
+            result = core.build_surface_material(
+                self._workspace, self._png_path, self._name)
         except Exception as exc:  # surface anything back to the dialog
             self.failed.emit(str(exc))
         else:
@@ -5366,6 +5392,22 @@ class AOYWindow(QMainWindow):
         catalog_hint.setObjectName("detailHint")
         catalog_hint.setWordWrap(True)
 
+        texture_edit = QLineEdit()
+        texture_edit.setPlaceholderText(
+            "/Game/AOYMaterials/... material for the uploaded meshes")
+        texture_upload = QPushButton("Upload PNG...")
+        texture_clear = QPushButton("Clear")
+        texture_row = QHBoxLayout()
+        texture_row.addWidget(texture_edit, 1)
+        texture_row.addWidget(texture_upload)
+        texture_row.addWidget(texture_clear)
+        texture_hint = QLabel(
+            "A surface texture is applied to this item's uploaded custom "
+            "meshes. It becomes a simple material using the PNG as its base "
+            "colour.")
+        texture_hint.setObjectName("detailHint")
+        texture_hint.setWordWrap(True)
+
         form.addRow("Template item:", template_combo)
         form.addRow("Item name (ID):", class_edit)
         form.addRow("Display name:", name_edit)
@@ -5377,6 +5419,8 @@ class AOYWindow(QMainWindow):
         form.addRow("Variant order:", variation_order)
         form.addRow("Catalog mesh:", mesh_row)
         form.addRow("World model:", model_row)
+        form.addRow("Surface texture:", texture_row)
+        form.addRow("", texture_hint)
         form.addRow("", catalog_hint)
         layout.addLayout(form)
 
@@ -5446,6 +5490,9 @@ class AOYWindow(QMainWindow):
                 dialog, "Choose World Model", meshes, model_edit.text().strip())
                 or model_edit.text()))
         model_clear.clicked.connect(model_edit.clear)
+        texture_clear.clicked.connect(texture_edit.clear)
+        texture_state = {"texture": str(edit_entry.get("texture") or "")
+                         if edit_entry else ""}
 
         def upload_icon() -> None:
             png, _selected = QFileDialog.getOpenFileName(
@@ -5532,6 +5579,48 @@ class AOYWindow(QMainWindow):
         mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
         model_upload.clicked.connect(lambda: upload_mesh(model_edit))
 
+        def upload_surface_texture() -> None:
+            png, _selected = QFileDialog.getOpenFileName(
+                dialog, "Choose Surface Texture", "", "PNG images (*.png)")
+            if not png:
+                return
+            base = sanitize(f"{class_edit.text().strip() or 'AOY'}_"
+                            f"{Path(png).stem}")
+            progress = QProgressDialog(
+                "Importing the texture and cooking a material with Unreal "
+                "Engine 4.27.\nThis can take a few minutes...",
+                "", 0, 0, dialog)
+            progress.setWindowTitle("Upload Surface Texture")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _SurfaceCookWorker(self.active_mod, png, base, dialog)
+            outcome: dict = {}
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            if outcome.get("error"):
+                QMessageBox.critical(dialog, "Could Not Build Texture",
+                                     str(outcome["error"]))
+                return
+            result = outcome.get("result")
+            if result is None:
+                return
+            texture_state["texture"] = str(result.get("texture") or "")
+            texture_edit.setText(str(result.get("material") or ""))
+            QMessageBox.information(
+                dialog, "Texture Ready",
+                "The surface material is ready and will be applied to custom "
+                "meshes belonging to this item.")
+
+        texture_upload.clicked.connect(upload_surface_texture)
+
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
             description_edit.setPlainText(
@@ -5545,6 +5634,7 @@ class AOYWindow(QMainWindow):
                 int(edit_item.get("variation_sequence") or 0))
             mesh_edit.setText(str(edit_item.get("catalog_mesh") or ""))
             model_edit.setText(str(edit_entry.get("model") or ""))
+            texture_edit.setText(str(edit_entry.get("material") or ""))
             apply_template()
         else:
             suggest_from_template()
@@ -5575,6 +5665,9 @@ class AOYWindow(QMainWindow):
                     "catalog_mesh": mesh_edit.text().strip(),
                 })
             payload["model"] = model_edit.text().strip()
+            payload["material"] = texture_edit.text().strip()
+            payload["texture"] = texture_state["texture"] \
+                if texture_edit.text().strip() else ""
             return payload
 
         def on_save() -> None:

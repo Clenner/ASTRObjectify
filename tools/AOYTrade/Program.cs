@@ -4410,6 +4410,139 @@ if (command == "mesh-set")
     return 0;
 }
 
+if (command == "mesh-materials")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade mesh-materials <mesh.uasset> <material_object_path>");
+        return 2;
+    }
+    string materialPath = args[2].Trim();
+    if (materialPath.Length == 0)
+    {
+        Console.Error.WriteLine("Material object path cannot be empty.");
+        return 2;
+    }
+    int slots = 0;
+    int filled = 0;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is not ArrayPropertyData arr
+                || prop.Name.ToString() != "StaticMaterials")
+                continue;
+            foreach (var item in arr.Value)
+            {
+                if (item is not StructPropertyData st) continue;
+                slots++;
+                var mat = st.Value
+                    .OfType<ObjectPropertyData>()
+                    .FirstOrDefault(p => p.Name.ToString() == "MaterialInterface");
+                if (mat == null || (mat.Value != null && mat.Value.Index != 0))
+                    continue;
+                mat ??= new ObjectPropertyData(new FName(asset, "MaterialInterface"));
+                mat.Value = EnsureAssetImport(
+                    asset, materialPath, "Material", "/Script/Engine");
+                if (!st.Value.Contains(mat))
+                    st.Value.Add(mat);
+                filled++;
+            }
+        }
+    }
+    if (slots == 0)
+    {
+        Console.Error.WriteLine("No StaticMaterials found in this mesh.");
+        return 4;
+    }
+    if (filled == 0)
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path, material = materialPath, slots, filled,
+        }));
+        return 0;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, material = materialPath, slots, filled,
+    }));
+    return 0;
+}
+
+if (command == "mesh-material-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade mesh-material-set <mesh.uasset> <material_object_path>");
+        return 2;
+    }
+    string materialPath = args[2].Trim();
+    if (materialPath.Length == 0)
+    {
+        Console.Error.WriteLine("Material object path cannot be empty.");
+        return 2;
+    }
+    int slots = 0;
+    foreach (var exp in asset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is not ArrayPropertyData arr
+                || prop.Name.ToString() != "StaticMaterials")
+                continue;
+            foreach (var item in arr.Value)
+            {
+                if (item is not StructPropertyData st) continue;
+                slots++;
+                var mat = st.Value
+                    .OfType<ObjectPropertyData>()
+                    .FirstOrDefault(p => p.Name.ToString() == "MaterialInterface");
+                if (mat == null)
+                {
+                    mat = new ObjectPropertyData(
+                        new FName(asset, "MaterialInterface"));
+                    st.Value.Add(mat);
+                }
+                mat.Value = EnsureAssetImport(
+                    asset, materialPath, "Material", "/Script/Engine");
+            }
+        }
+    }
+    if (slots == 0)
+    {
+        Console.Error.WriteLine("No StaticMaterials found in this mesh.");
+        return 4;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, material = materialPath, slots,
+    }));
+    return 0;
+}
+
 if (command == "item-link")
 {
     if (args.Length < 5)

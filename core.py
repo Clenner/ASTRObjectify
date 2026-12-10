@@ -1340,6 +1340,27 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                                 _issue(issues, "error",
                                        f"Negative trade value: {path}")
 
+    _progress("Checking printer ingredients...")
+    for printer in PRINTER_TARGETS:
+        rel = PRINTER_TARGETS[printer]["asset"]
+        if not (package / rel).is_file():
+            continue
+        try:
+            printer_recipes = effective_printer_recipes(
+                printer, workspace, root)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "warning",
+                   f"Could not read {printer} recipes: {exc}")
+            continue
+        for item in printer_recipes:
+            label = (item.get("display_name") or item.get("item_name")
+                     or item.get("item_path") or "recipe")
+            for ingredient in item.get("ingredients") or []:
+                if _is_custom_item_path(ingredient.get("item_path")):
+                    _issue(issues, "error",
+                           f"{printer} recipe for {label} uses a modded item "
+                           "as an ingredient.", rel)
+
     staged_stations = [station for station, rel in STATION_OUTPUT_LISTS.items()
                        if (package / rel).is_file()]
     if staged_stations:
@@ -1401,6 +1422,9 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                     _issue(issues, "warning",
                            f"{name} is a {station} output but has no ingredients.")
                 for ingredient in recipe:
+                    if _is_custom_item_path(ingredient.get("item_path")):
+                        _issue(issues, "error",
+                               f"{name} uses a modded item as an ingredient.")
                     try:
                         count = float(ingredient.get("count") or 0)
                     except (TypeError, ValueError):
@@ -1440,6 +1464,10 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
             _issue(issues, "warning",
                    f"Station recipe asset has no ingredients: {text}", text)
         for ingredient in recipe:
+            if _is_custom_item_path(ingredient.get("item_path")):
+                _issue(issues, "error",
+                       f"Station recipe asset uses a modded item as an "
+                       f"ingredient: {text}", text)
             try:
                 count = float(ingredient.get("count") or 0)
             except (TypeError, ValueError):
@@ -3952,6 +3980,11 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     model = str(changes.get("model") or "").strip()
     if model and actor_rel:
         set_actor_model(workspace, actor_rel, model, root)
+    material = str(changes.get("material") or "").strip()
+    if material:
+        for mesh_path in (str(payload.get("catalog_mesh") or ""), model):
+            if mesh_path.startswith("/Game/AOYMeshes/"):
+                set_mesh_material(workspace, mesh_path, material, root)
     entry = {
         "id": name,
         "class_name": name,
@@ -3964,6 +3997,8 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "recipe_export": f"Default__{name}_C",
         "catalog_mesh": str(payload.get("catalog_mesh") or ""),
         "model": model,
+        "texture": str(changes.get("texture") or ""),
+        "material": material,
     }
     plan["items"].append(entry)
     sync_custom_item_integrator(workspace, plan, root)
@@ -3981,7 +4016,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     if entry is None:
         raise ValueError(f"No custom item named {item_id}.")
     payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
-    if not payload and "model" not in changes:
+    if not payload and not any(key in changes
+                               for key in ("model", "texture", "material")):
         raise ValueError("Nothing to change.")
     if payload:
         staged = mod_game_asset(workspace, entry["asset_rel"], root)
@@ -4003,6 +4039,21 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
                 raise ValueError("This custom item has no actor to change.")
             set_actor_model(workspace, actor_rel, model, root)
         entry["model"] = model
+    if "texture" in changes:
+        entry["texture"] = str(changes.get("texture") or "")
+    if "material" in changes:
+        entry["material"] = str(changes.get("material") or "")
+    if any(key in changes for key in ("texture", "material", "model",
+                                      "catalog_mesh")):
+        material = str(entry.get("material") or "").strip() \
+            or DEFAULT_MESH_MATERIAL
+        for key in ("catalog_mesh", "model"):
+            mesh_path = str(entry.get(key) or "").strip()
+            if mesh_path.startswith("/Game/AOYMeshes/"):
+                try:
+                    set_mesh_material(workspace, mesh_path, material, root)
+                except (OSError, ValueError, FileNotFoundError):
+                    pass
     write_item_plan(workspace, plan, root)
     return entry
 
@@ -4697,6 +4748,8 @@ def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:
 
 def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:
     """Add an item-type import to a recipe asset and return its reference."""
+    if _is_custom_item_path(object_path):
+        raise ValueError("Modded items cannot be used as recipe ingredients.")
     asset = Path(asset_path).expanduser().resolve()
     data = _aoytrade_json("add-import", asset, object_path)
     try:
@@ -4708,6 +4761,12 @@ def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:
     return item_ref
 
 
+def _is_custom_item_path(object_path) -> bool:
+    """True when a path points at an item this editor created."""
+    text = str(object_path or "").replace("\\", "/")
+    return "/Items/ItemTypes/AOYCustom/" in text
+
+
 def set_recipe_ingredients(asset_path: str | Path, export: str,
                            desired: list[dict], timeout: int = 300) -> dict:
     """Replace a recipe's ingredient list in one AOYTrade process.
@@ -4717,6 +4776,9 @@ def set_recipe_ingredients(asset_path: str | Path, export: str,
     """
     payload = []
     for entry in desired:
+        if _is_custom_item_path(entry.get("item_path")):
+            raise ValueError(
+                "Modded items cannot be used as recipe ingredients.")
         ref = entry.get("item_ref")
         try:
             ref = int(ref) if ref is not None else 0
@@ -4965,6 +5027,8 @@ def cook_project(project_file: str | Path,
 
 
 TEXTURE_ICON_PACKAGE = "/Game/AOYIcons"
+TEXTURE_SURFACE_PACKAGE = "/Game/AOYTextures"
+MATERIAL_PACKAGE = "/Game/AOYMaterials"
 
 
 def aoy_asset_project(root: str | Path | None = None) -> Path:
@@ -4988,7 +5052,8 @@ def _safe_asset_name(name: str) -> str:
 def import_png_as_texture(png_path: str | Path, name: str,
                           project_file: str | Path | None = None,
                           ue_cmd: str | Path | None = None,
-                          timeout: int = 900) -> dict:
+                          timeout: int = 900,
+                          package: str = TEXTURE_ICON_PACKAGE) -> dict:
     """Import a PNG into the host project as a Texture2D with UE4 Python."""
     import tempfile
     project = _resolve_project(project_file or aoy_asset_project())
@@ -4997,13 +5062,14 @@ def import_png_as_texture(png_path: str | Path, name: str,
     if not source.is_file():
         raise FileNotFoundError(f"PNG not found: {source}")
     asset_name = _safe_asset_name(name)
-    package = f"{TEXTURE_ICON_PACKAGE}/{asset_name}"
+    package = str(package or TEXTURE_ICON_PACKAGE).rstrip("/")
+    package_leaf = package.rsplit("/", 1)[-1]
     python = (
         "import os\n"
         "import unreal\n"
         "task = unreal.AssetImportTask()\n"
         f"task.filename = {source.as_posix()!r}\n"
-        f"task.destination_path = {TEXTURE_ICON_PACKAGE!r}\n"
+        f"task.destination_path = {package!r}\n"
         f"task.destination_name = {asset_name!r}\n"
         "task.automated = True\n"
         "task.save = True\n"
@@ -5030,7 +5096,8 @@ def import_png_as_texture(png_path: str | Path, name: str,
         detail = (result.stdout or "").strip().splitlines()
         message = detail[-1] if detail else f"exit code {result.returncode}"
         raise OSError(f"Unreal texture import failed: {message}")
-    asset = project.parent / "Content" / "AOYIcons" / f"{asset_name}.uasset"
+    asset = (project.parent / "Content" / package_leaf
+             / f"{asset_name}.uasset")
     if not asset.is_file():
         raise OSError(f"Unreal did not create the texture asset: {asset}")
     return {
@@ -5060,16 +5127,155 @@ def cook_texture_project(project_file: str | Path | None = None,
 
 
 def cooked_texture_files(name: str, project_file: str | Path | None = None,
-                         platform: str = "WindowsNoEditor") -> list[Path]:
-    """List the cooked .uasset/.uexp/.ubulk files for one icon."""
+                         platform: str = "WindowsNoEditor",
+                         package: str = TEXTURE_ICON_PACKAGE) -> list[Path]:
+    """List the cooked .uasset/.uexp/.ubulk files for one texture."""
     project = _resolve_project(project_file or aoy_asset_project())
     asset_name = _safe_asset_name(name)
+    package_leaf = str(package or TEXTURE_ICON_PACKAGE).rstrip("/").rsplit("/", 1)[-1]
     base = (project.parent / "Saved" / "Cooked" / platform / project.stem
-            / "Content" / "AOYIcons")
+            / "Content" / package_leaf)
     return sorted(path for path in base.glob(f"{asset_name}.*") if path.is_file())
 
 
+def _dot_object_path(object_path: str) -> str:
+    """Turn /Game/Foo/Bar/Bar into /Game/Foo/Bar.Bar for Unreal Python."""
+    text = str(object_path or "").rstrip("/")
+    parts = text.split("/")
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        return "/".join(parts[:-1]) + "." + parts[-1]
+    return text
+
+
+def create_texture_material(texture_object_path: str, name: str,
+                            project_file: str | Path | None = None,
+                            ue_cmd: str | Path | None = None,
+                            timeout: int = 900) -> dict:
+    """Create a simple lit Material using a cooked texture as base colour."""
+    import tempfile
+    project = _resolve_project(project_file or aoy_asset_project())
+    editor = _resolve_editor(ue_cmd)
+    asset_name = _safe_asset_name(f"{name}_Mat")
+    package = MATERIAL_PACKAGE
+    texture_path = _dot_object_path(texture_object_path)
+    python = (
+        "import os\n"
+        "import unreal\n"
+        "try:\n"
+        f"    texture = unreal.load_asset({texture_path!r})\n"
+        "    if texture is None:\n"
+        f"        raise RuntimeError('Texture not found: {texture_path}')\n"
+        "    tools = unreal.AssetToolsHelpers.get_asset_tools()\n"
+        f"    material_path = {package!r} + '/' + {asset_name!r}\n"
+        "    if unreal.EditorAssetLibrary.does_asset_exist(material_path):\n"
+        "        unreal.EditorAssetLibrary.delete_asset(material_path)\n"
+        f"    material = tools.create_asset({asset_name!r}, {package!r}, "
+        "unreal.Material, unreal.MaterialFactoryNew())\n"
+        "    expression = unreal.MaterialEditingLibrary.create_material_expression(\n"
+        "        material, unreal.MaterialExpressionTextureSample, -400, 0)\n"
+        "    expression.set_editor_property('texture', texture)\n"
+        "    unreal.MaterialEditingLibrary.connect_material_property(\n"
+        "        expression, 'RGB', unreal.MaterialProperty.MP_BASE_COLOR)\n"
+        "    unreal.MaterialEditingLibrary.recompile_material(material)\n"
+        "    unreal.EditorAssetLibrary.save_asset(\n"
+        "        material.get_path_name(), only_if_is_dirty=False)\n"
+        "except Exception as exc:\n"
+        "    print('AOYMaterialError: %r' % (exc,))\n"
+        "    os._exit(1)\n"
+        "os._exit(0)\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                     encoding="utf-8") as handle:
+        handle.write(python)
+        script = Path(handle.name)
+    try:
+        command = [
+            str(editor), str(project),
+            f"-ExecCmds=py {script.as_posix()}",
+            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+            "-DisablePlugins=AssetGenerator,AssetDumper",
+            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+        ]
+        result = _run(command, timeout)
+    finally:
+        script.unlink(missing_ok=True)
+    if result.returncode != 0:
+        detail = (result.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {result.returncode}"
+        raise OSError(f"Unreal material creation failed: {message}")
+    asset = (project.parent / "Content" / "AOYMaterials"
+             / f"{asset_name}.uasset")
+    if not asset.is_file():
+        raise OSError(f"Unreal did not create the material asset: {asset}")
+    return {
+        "project": project,
+        "asset": asset,
+        "name": asset_name,
+        "package": package,
+        "object_path": f"{package}/{asset_name}",
+    }
+
+
+def build_surface_material(workspace_path: str | Path, png_path: str | Path,
+                           name: str,
+                           project_file: str | Path | None = None,
+                           ue_cmd: str | Path | None = None,
+                           timeout: int = 900) -> dict:
+    """Import a PNG, turn it into a material and stage both cooked assets."""
+    workspace = _resolve_workspace(workspace_path)
+    texture = import_png_as_texture(
+        png_path, f"{name}_Tex", project_file=project_file, ue_cmd=ue_cmd,
+        timeout=timeout, package=TEXTURE_SURFACE_PACKAGE)
+    material = create_texture_material(
+        texture["object_path"], name, project_file=project_file,
+        ue_cmd=ue_cmd, timeout=timeout)
+    cook_texture_project(project_file=project_file, ue_cmd=ue_cmd,
+                         timeout=timeout)
+    staged: list[str] = []
+    groups = (
+        ("AOYTextures", cooked_texture_files(
+            texture["name"], project_file=project_file,
+            package=TEXTURE_SURFACE_PACKAGE)),
+        ("AOYMaterials", cooked_texture_files(
+            material["name"], project_file=project_file,
+            package=MATERIAL_PACKAGE)),
+    )
+    for folder, files in groups:
+        if not files:
+            raise OSError(f"Unreal cooked no files for {folder}.")
+        dest_dir = mod_game_asset(
+            workspace, f"Astro/Content/{folder}/{files[0].stem}.uasset").parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for source in files:
+            target = dest_dir / source.name
+            shutil.copy2(source, target)
+            staged.append(str(target))
+    return {
+        "texture": texture["object_path"],
+        "material": material["object_path"],
+        "files": staged,
+    }
+
+
 MESH_PACKAGE = "/Game/AOYMeshes"
+DEFAULT_MESH_MATERIAL = "/Game/Materials/modules/module_base_01/module_base_01"
+
+
+def fill_mesh_materials(workspace_path, mesh_object_path: str,
+                        material_object_path: str = DEFAULT_MESH_MATERIAL,
+                        root: str | Path | None = None) -> dict:
+    """Give a cooked mesh a visible material on any empty material slot."""
+    workspace = _resolve_workspace(workspace_path, root)
+    rel = _game_rel_from_object_path(mesh_object_path)
+    if not rel:
+        raise ValueError("Mesh must be a /Game/... object path.")
+    staged = mod_game_asset(workspace, rel, root)
+    if not staged.is_file():
+        raise FileNotFoundError(f"Mesh asset is missing: {rel}")
+    material = str(material_object_path or "").strip()
+    if not material:
+        raise ValueError("No material was chosen.")
+    return _aoytrade_json("mesh-materials", staged, material, timeout=300)
 
 
 def import_mesh_as_static_mesh(mesh_path: str | Path, name: str,
@@ -5161,6 +5367,23 @@ def cooked_mesh_files(name: str, project_file: str | Path | None = None,
     return files
 
 
+def set_mesh_material(workspace_path, mesh_object_path: str,
+                      material_object_path: str,
+                      root: str | Path | None = None) -> dict:
+    """Assign a material to every slot of a cooked mesh."""
+    workspace = _resolve_workspace(workspace_path, root)
+    rel = _game_rel_from_object_path(mesh_object_path)
+    if not rel:
+        raise ValueError("Mesh must be a /Game/... object path.")
+    staged = mod_game_asset(workspace, rel, root)
+    if not staged.is_file():
+        raise FileNotFoundError(f"Mesh asset is missing: {rel}")
+    material = str(material_object_path or "").strip()
+    if not material:
+        raise ValueError("No material was chosen.")
+    return _aoytrade_json("mesh-material-set", staged, material, timeout=300)
+
+
 def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
                       name: str, project_file: str | Path | None = None,
                       ue_cmd: str | Path | None = None,
@@ -5183,6 +5406,11 @@ def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
         target = dest_dir / source.name
         shutil.copy2(source, target)
         staged.append(str(target))
+    try:
+        fill_mesh_materials(workspace, imported["object_path"])
+    except (OSError, ValueError):
+        # A mesh with its own materials is fine; this only fills empty slots.
+        pass
     return {
         "object_path": imported["object_path"],
         "name": imported["name"],
