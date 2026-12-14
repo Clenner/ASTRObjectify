@@ -5720,6 +5720,15 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    itcdo.set_editor_property('PickupActor', gen)",
         "    item_comp = cdo.get_editor_property('ItemComponent')",
         "    item_comp.set_editor_property('ItemType', itgen)",
+        "    try:",
+        "        click = cdo.get_editor_property('ClickableComponent')",
+        "        click.set_editor_property('has_use_interaction_by_default', True)",
+        "        click.set_editor_property('show_primary_indicator', True)",
+        "        click.set_editor_property('use_action_requries_hold', False)",
+        "        click.set_editor_property('default_use_context', "
+        "unreal.EUseContext.UC_USE)",
+        "    except Exception as exc:",
+        "        result.setdefault('trace', []).append('clickable=%r' % (exc,))",
         "    if icon is not None:",
         "        itcdo.set_editor_property('WidgetIcon', icon)",
         "        itcdo.set_editor_property('CrateOverlayTexture', icon)",
@@ -5815,6 +5824,10 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             message = detail[-1] if detail else f"exit code {run.returncode}"
             raise OSError(f"ModdingKit item build failed: {message}")
         result = json.loads(result_file.read_text(encoding="utf-8"))
+        problems = [entry for entry in result.get("trace") or []
+                    if not entry.endswith("=True") and not entry.endswith("=False")]
+        if problems:
+            print("kit trace:", problems)
         if not result.get("ok"):
             raise OSError(f"ModdingKit item build failed: {result.get('error')}")
     finally:
