@@ -6057,16 +6057,69 @@ def _export_fbx_for_preview(mesh_path: str | Path, root=None,
     return out_obj
 
 
+def _export_object_for_preview(object_path: str, root=None,
+                              timeout: int = 900) -> Path:
+    """Export a /Game/ StaticMesh to OBJ using the ModdingKit."""
+    import tempfile
+    project = _resolve_project(aoy_kit_project(root))
+    editor = _resolve_editor(None)
+    out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
+    out_obj = out_dir / "preview.obj"
+    result_file = out_dir / "result.json"
+    script_text = "\n".join([
+        "import json, os, unreal",
+        "result = {'ok': False, 'error': ''}",
+        "try:",
+        "    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
+        f"    mesh = unreal.load_asset({object_path!r})",
+        "    if mesh is None:",
+        "        raise RuntimeError('mesh not found: " + object_path + "')",
+        "    exp = unreal.AssetExportTask()",
+        "    exp.object = mesh",
+        f"    exp.filename = {out_obj.as_posix()!r}",
+        "    exp.automated = True",
+        "    exp.exporter = unreal.StaticMeshExporterOBJ()",
+        "    unreal.Exporter.run_asset_export_task(exp)",
+        "    result['ok'] = os.path.isfile(" + repr(out_obj.as_posix()) + ")",
+        "except Exception as exc:",
+        "    result['error'] = repr(exc)",
+        f"with open({result_file.as_posix()!r}, 'w', encoding='utf-8') as fh:",
+        "    json.dump(result, fh)",
+        "os._exit(0)",
+        "",
+    ])
+    script = out_dir / "export_preview.py"
+    script.write_text(script_text, encoding="utf-8")
+    command = [
+        str(editor), str(project),
+        f"-ExecCmds=py {script.as_posix()}",
+        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+    ]
+    run = _run(command, timeout)
+    if not result_file.is_file():
+        detail = (run.stdout or "").strip().splitlines()
+        raise OSError(f"Preview export failed: {detail[-1] if detail else run.returncode}")
+    result = json.loads(result_file.read_text(encoding="utf-8"))
+    if not result.get("ok"):
+        raise OSError(f"Preview export failed: {result.get('error')}")
+    return out_obj
+
+
 def preview_mesh_path(mesh_path: str | Path, root=None,
                       timeout: int = 900) -> Path:
-    """A previewable (.obj/.stl) path for a mesh, converting FBX via the kit."""
-    path = Path(mesh_path)
+    """A previewable (.obj/.stl) path for a mesh, converting via the kit."""
+    text = str(mesh_path or "").strip()
+    if text.startswith("/Game/"):
+        return _export_object_for_preview(text, root, timeout)
+    path = Path(text)
     suffix = path.suffix.lower()
     if suffix in (".obj", ".stl"):
         return path
     if suffix == ".fbx":
         return _export_fbx_for_preview(path, root, timeout)
-    raise ValueError("Preview needs an .obj, .stl or .fbx mesh.")
+    raise ValueError("Preview needs a /Game/ mesh, .obj, .stl or .fbx.")
 
 
 def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,

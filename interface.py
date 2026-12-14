@@ -5436,9 +5436,12 @@ class AOYWindow(QMainWindow):
             "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
         preview_panel = QWidget()
         panel_layout = QVBoxLayout(preview_panel)
-        panel_title = QLabel("Model preview")
-        panel_title.setObjectName("detailHint")
-        panel_layout.addWidget(panel_title)
+        preview_kind = QComboBox()
+        preview_kind.addItem("Catalog mesh", "catalog")
+        preview_kind.addItem("World mesh", "world")
+        preview_kind.addItem("Catalog icon", "catalog_icon")
+        preview_kind.addItem("Package icon", "package_icon")
+        panel_layout.addWidget(preview_kind)
         panel_layout.addWidget(preview_label, 1)
         panel_layout.addWidget(preview_btn)
 
@@ -5562,9 +5565,27 @@ class AOYWindow(QMainWindow):
 
 
         def preview_surface() -> None:
-            mesh = source_state["mesh"]
+            kind = preview_kind.currentData()
+            if kind in ("catalog_icon", "package_icon"):
+                icon_source = source_state.get("icon") or ""
+                if icon_source and Path(icon_source).suffix.lower() in (
+                        ".png", ".jpg", ".jpeg", ".bmp"):
+                    pixmap = QPixmap(icon_source)
+                    if not pixmap.isNull():
+                        preview_label.setPixmap(pixmap.scaled(
+                            preview_label.size(), Qt.KeepAspectRatio,
+                            Qt.SmoothTransformation))
+                        return
+                preview_label.setText(
+                    "Upload a PNG icon to preview it. /Game/ textures are not "
+                    "decoded here.")
+                return
+            mesh = source_state.get("mesh") or ""
             if not mesh:
-                preview_label.setText("Upload a model first (.obj, .stl or .fbx).")
+                mesh = (mesh_edit.text().strip()
+                        if str(mesh_edit.text()).startswith("/Game/") else "")
+            if not mesh:
+                preview_label.setText("Upload a model or type a /Game/ mesh.")
                 return
             preview_btn.setEnabled(False)
             preview_btn.setText("Rendering...")
