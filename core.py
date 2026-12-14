@@ -3964,7 +3964,6 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "mesh_source": str(changes.get("mesh_source") or "").strip(),
         "mesh_object": str(changes.get("catalog_mesh")
                            or changes.get("model") or "").strip(),
-        "mesh_scale": changes.get("mesh_scale"),
         "category": str(changes.get("category") or "").strip(),
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
@@ -4018,7 +4017,6 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "mesh_source": spec.get("mesh_source") or "",
-        "mesh_scale": spec.get("mesh_scale"),
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
@@ -4047,7 +4045,6 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
         "mesh_source": changes.get("mesh_source", entry.get("mesh_source")),
-        "mesh_scale": changes.get("mesh_scale", entry.get("mesh_scale")),
         "catalog_mesh": changes.get("catalog_mesh", entry.get("catalog_mesh")),
         "model": changes.get("model", entry.get("model")),
         "category": changes.get("category", entry.get("category")),
@@ -4070,7 +4067,6 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "mesh_source": spec.get("mesh_source") or "",
-        "mesh_scale": spec.get("mesh_scale"),
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
@@ -5625,13 +5621,6 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    if mesh is not None:",
         "        smc.set_editor_property('static_mesh', mesh)",
     ]
-    scale = spec.get("mesh_scale")
-    if scale:
-        s = float(scale)
-        lines += [
-            f"        smc.set_editor_property('relative_scale3d', "
-            f"unreal.Vector({s}, {s}, {s}))",
-        ]
     lines += [
         "    itfac = unreal.BlueprintFactory()",
         "    itfac.set_editor_property('parent_class', unreal.ItemType)",
