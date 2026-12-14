@@ -624,6 +624,35 @@ class _SurfaceCookWorker(QThread):
             self.finished_ok.emit(result)
 
 
+class _PreviewWorker(QThread):
+    """Renders or decodes a preview without freezing the editor."""
+
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, source: str, texture: bool, parent=None):
+        super().__init__(parent)
+        self._source = source
+        self._texture = texture
+
+    def run(self) -> None:
+        try:
+            import core
+            import tempfile
+            from pathlib import Path as _Path
+            if self._texture:
+                out = core.preview_texture_path(self._source)
+            else:
+                out = core.render_mesh_preview(
+                    self._source,
+                    _Path(tempfile.gettempdir()) / "aoy_item_preview.png",
+                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(str(out))
+
+
 class _KitItemWorker(QThread):
     """Builds or rebuilds a custom item in the ModdingKit without freezing."""
 
@@ -5564,68 +5593,74 @@ class AOYWindow(QMainWindow):
             lambda: (source_state.update(surface=""), surface_edit.clear()))
 
 
+        def show_preview_image(target: str) -> None:
+            pixmap = QPixmap(target)
+            if pixmap.isNull():
+                preview_label.setText("Could not decode that image.")
+                return
+            preview_label.setPixmap(pixmap.scaled(
+                preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
         def preview_surface() -> None:
             kind = preview_kind.currentData()
-            if kind in ("catalog_icon", "package_icon"):
+            texture = kind in ("catalog_icon", "package_icon")
+            source = ""
+            if texture:
                 icon_source = source_state.get("icon") or ""
-                target = ""
                 if icon_source and Path(icon_source).suffix.lower() in (
                         ".png", ".jpg", ".jpeg", ".bmp"):
-                    target = icon_source
+                    show_preview_image(icon_source)
+                    return
+                typed = icon_edit.text().strip()
+                if typed.startswith("/Game/"):
+                    source = typed
                 else:
-                    typed = icon_edit.text().strip()
-                    if typed.startswith("/Game/"):
-                        preview_label.setText("Decoding texture...")
-                        QApplication.setOverrideCursor(Qt.WaitCursor)
-                        QApplication.processEvents()
-                        try:
-                            target = str(core.preview_texture_path(typed))
-                        except Exception as exc:  # noqa: BLE001
-                            preview_label.setText(str(exc))
-                            return
-                        finally:
-                            QApplication.restoreOverrideCursor()
-                if not target:
                     preview_label.setText(
                         "Upload a PNG icon, or type a /Game/ texture path.")
                     return
-                pixmap = QPixmap(target)
-                if pixmap.isNull():
-                    preview_label.setText("Could not decode that texture.")
-                else:
-                    preview_label.setPixmap(pixmap.scaled(
-                        preview_label.size(), Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation))
+            else:
+                mesh = source_state.get("mesh") or ""
+                if not mesh and str(mesh_edit.text()).startswith("/Game/"):
+                    mesh = mesh_edit.text().strip()
+                if not mesh:
+                    preview_label.setText("Upload a model or type a /Game/ mesh.")
+                    return
+                if Path(mesh).suffix.lower() in (".obj", ".stl"):
+                    try:
+                        from pathlib import Path as _Path
+                        out = core.render_mesh_preview(
+                            mesh, _Path(tempfile.gettempdir()) / "aoy_item_preview.png",
+                            (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
+                    except Exception as exc:  # noqa: BLE001
+                        preview_label.setText(str(exc))
+                        return
+                    show_preview_image(str(out))
+                    return
+                source = mesh
+
+            progress = QProgressDialog(
+                "Preparing the preview through the Astroneer ModdingKit...\n"
+                "This can take a few seconds.", "", 0, 0, dialog)
+            progress.setWindowTitle("Preview")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _PreviewWorker(source, texture, dialog)
+            outcome: dict = {}
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            if outcome.get("error"):
+                preview_label.setText(str(outcome["error"]))
                 return
-            mesh = source_state.get("mesh") or ""
-            if not mesh:
-                mesh = (mesh_edit.text().strip()
-                        if str(mesh_edit.text()).startswith("/Game/") else "")
-            if not mesh:
-                preview_label.setText("Upload a model or type a /Game/ mesh.")
-                return
-            preview_btn.setEnabled(False)
-            preview_btn.setText("Rendering...")
-            preview_label.setText("Rendering...")
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            QApplication.processEvents()
-            try:
-                out = core.render_mesh_preview(
-                    mesh, Path(tempfile.gettempdir()) / "aoy_item_preview.png",
-                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
-                pixmap = QPixmap(str(out))
-                if pixmap.isNull():
-                    preview_label.setText("Could not render the model.")
-                else:
-                    preview_label.setPixmap(pixmap.scaled(
-                        preview_label.size(), Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation))
-            except Exception as exc:  # noqa: BLE001 - report anything to the user
-                preview_label.setText(str(exc))
-            finally:
-                QApplication.restoreOverrideCursor()
-                preview_btn.setEnabled(True)
-                preview_btn.setText("Render preview")
+            if outcome.get("result"):
+                show_preview_image(outcome["result"])
 
         preview_btn.clicked.connect(preview_surface)
 
