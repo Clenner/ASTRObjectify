@@ -7,7 +7,8 @@ try:
 
     import core
     from PySide6.QtCore import QMimeData, QSettings, Qt, QThread, QUrl, Signal
-    from PySide6.QtGui import QColor, QDesktopServices, QDrag, QPainter
+    from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QPainter,
+                            QPixmap)
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -5427,6 +5428,20 @@ class AOYWindow(QMainWindow):
         logic_btn = QPushButton("Edit Logic (set)" if logic_state["graph"]
                                 else "Edit Logic...")
 
+        preview_btn.setText("Render preview")
+        preview_label = QLabel("Upload a model to see it here")
+        preview_label.setAlignment(Qt.AlignCenter)
+        preview_label.setMinimumSize(340, 380)
+        preview_label.setStyleSheet(
+            "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
+        preview_panel = QWidget()
+        panel_layout = QVBoxLayout(preview_panel)
+        panel_title = QLabel("Model preview")
+        panel_title.setObjectName("detailHint")
+        panel_layout.addWidget(panel_title)
+        panel_layout.addWidget(preview_label, 1)
+        panel_layout.addWidget(preview_btn)
+
         form.addRow("Item logic:", logic_btn)
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
@@ -5437,7 +5452,6 @@ class AOYWindow(QMainWindow):
         form.addRow("Catalog category:", category_combo)
         form.addRow("Category order:", category_order)
         form.addRow("Variant order:", variation_order)
-        mesh_row.addWidget(preview_btn)
         form.addRow("Model (catalog + world):", mesh_row)
         form.addRow("Surface texture (optional):", surface_row)
         form_host = QWidget()
@@ -5446,7 +5460,10 @@ class AOYWindow(QMainWindow):
         form_scroll.setWidgetResizable(True)
         form_scroll.setFrameShape(QFrame.NoFrame)
         form_scroll.setWidget(form_host)
-        layout.addWidget(form_scroll, 1)
+        body_row = QHBoxLayout()
+        body_row.addWidget(form_scroll, 3)
+        body_row.addWidget(preview_panel, 2)
+        layout.addLayout(body_row, 1)
 
         def template_item() -> dict | None:
             return by_rel.get(str(template_combo.currentData() or ""))
@@ -5526,6 +5543,8 @@ class AOYWindow(QMainWindow):
                 return
             source_state["mesh"] = mesh
             target_edit.setText(Path(mesh).name)
+            if Path(mesh).suffix.lower() in (".obj", ".stl"):
+                preview_surface()
 
         mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
 
@@ -5544,27 +5563,31 @@ class AOYWindow(QMainWindow):
 
         def preview_surface() -> None:
             mesh = source_state["mesh"]
-
             if not mesh:
-                QMessageBox.information(
-                    dialog, "Preview", "Upload a model first (.obj, .stl or .fbx).")
+                preview_label.setText("Upload a model first (.obj, .stl or .fbx).")
                 return
             preview_btn.setEnabled(False)
             preview_btn.setText("Rendering...")
+            preview_label.setText("Rendering...")
             QApplication.setOverrideCursor(Qt.WaitCursor)
             QApplication.processEvents()
             try:
                 out = core.render_mesh_preview(
-                    mesh, Path(tempfile.gettempdir()) / "aoy_surface_preview.png",
-                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92))
+                    mesh, Path(tempfile.gettempdir()) / "aoy_item_preview.png",
+                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
+                pixmap = QPixmap(str(out))
+                if pixmap.isNull():
+                    preview_label.setText("Could not render the model.")
+                else:
+                    preview_label.setPixmap(pixmap.scaled(
+                        preview_label.size(), Qt.KeepAspectRatio,
+                        Qt.SmoothTransformation))
             except Exception as exc:  # noqa: BLE001 - report anything to the user
-                QMessageBox.warning(dialog, "Preview", str(exc))
-                return
+                preview_label.setText(str(exc))
             finally:
                 QApplication.restoreOverrideCursor()
                 preview_btn.setEnabled(True)
-                preview_btn.setText("Preview...")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+                preview_btn.setText("Render preview")
 
         preview_btn.clicked.connect(preview_surface)
 
