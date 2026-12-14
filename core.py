@@ -3968,6 +3968,9 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
 
     spec = _kit_spec_from_changes(changes, name)
     built = build_kit_item(workspace, name, spec, root)
+    logic = changes.get("logic")
+    if logic:
+        apply_item_logic(workspace, name, logic, root)
     entry = {
         "id": name,
         "class_name": name,
@@ -3985,6 +3988,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
         "recipe": spec.get("recipe"),
+        "logic": logic or None,
         "recipe_export": f"Default__{name}_IT_C",
     }
     plan["items"].append(entry)
@@ -4016,12 +4020,15 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": changes.get("recipe") or entry.get("recipe"),
+        "logic": changes.get("logic", entry.get("logic")),
         "creative_packaged": changes.get("creative_packaged", False),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
     class_name = str(entry.get("class_name") or item_id)
     spec = _kit_spec_from_changes(merged, class_name)
     built = build_kit_item(workspace, class_name, spec, root)
+    if merged.get("logic"):
+        apply_item_logic(workspace, class_name, merged["logic"], root)
     entry.update({
         "asset_rel": built["it_rel"],
         "actor_rel": built["bp_rel"],
@@ -4037,6 +4044,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
         "recipe": spec.get("recipe"),
+        "logic": merged.get("logic"),
     })
     write_item_plan(workspace, plan, root)
     return entry
@@ -5867,6 +5875,97 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         "bp_rel": f"{dest_rel}/{class_name}_BP.uasset",
         "files": staged,
     }
+
+
+LOGIC_FUNCTION = "AOY_OnUse"
+
+
+def compile_logic_graph(graph: dict) -> dict:
+    """Compile the node graph into the body JSON AOYTrade understands."""
+    nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
+    edges = graph.get("edges") or []
+
+    def source_of(node_id, port):
+        for edge in edges:
+            if edge["to"] == [node_id, port]:
+                return edge["from"]
+        raise ValueError(f"Node {node_id} has no input wired to '{port}'.")
+
+    def value_expr(ref):
+        node_id, _port = ref
+        node = nodes[node_id]
+        kind = node["kind"]
+        if kind == "int":
+            return {"int": int(node.get("int_value", 1))}
+        if kind == "cmp":
+            return {"cmp": node.get("op") or "gt",
+                    "a": value_expr(source_of(node_id, "a")),
+                    "b": value_expr(source_of(node_id, "b"))}
+        if kind in ("and", "or"):
+            return {kind: [value_expr(source_of(node_id, "a")),
+                           value_expr(source_of(node_id, "b"))]}
+        if kind == "not":
+            return {"not": value_expr(source_of(node_id, "a"))}
+        raise ValueError(f"'{kind}' does not produce a value.")
+
+    def next_exec(node_id):
+        for edge in edges:
+            if edge["from"] == [node_id, "exec"]:
+                return edge["to"]
+        return None
+
+    def exec_chain(ref, depth=0):
+        if depth > 32:
+            raise ValueError("Logic graph is nested too deeply or loops.")
+        if ref is None:
+            return []
+        node_id, _port = ref
+        node = nodes[node_id]
+        kind = node["kind"]
+        if kind == "if":
+            condition = value_expr(source_of(node_id, "cond"))
+            return [{"if": condition,
+                     "then": exec_chain(next_exec(node_id), depth + 1)}]
+        if kind == "call":
+            return [{"call": node.get("value")}]
+        if kind == "event":
+            return exec_chain(next_exec(node_id), depth + 1)
+        raise ValueError(f"'{kind}' cannot be in the execution chain.")
+
+    event = next((n for n in nodes.values() if n["kind"] == "event"), None)
+    if event is None:
+        raise ValueError("Add an On Use node to start the graph.")
+    return {"ops": exec_chain([event["id"], "exec"])}
+
+
+def apply_item_logic(workspace_path, class_name: str, graph: dict,
+                     root: str | Path | None = None) -> dict:
+    """Compile this item's logic graph into its Blueprint and bind On Use."""
+    import tempfile
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    module = _kit_module_name(str(metafile.get("mod_name") or ""))
+    rel = (f"Astro/Content/Mods/AOY/{module}/"
+           f"{class_name}_BP.uasset")
+    staged = mod_game_asset(workspace, rel, root)
+    if not staged.is_file():
+        raise FileNotFoundError(f"Item blueprint is missing: {rel}")
+    body = compile_logic_graph(graph)
+    if not body.get("ops"):
+        return {"applied": False, "reason": "no operations"}
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as handle:
+        json.dump(body, handle)
+        body_file = Path(handle.name)
+    try:
+        added = _aoytrade_json("bp-add-function", staged, LOGIC_FUNCTION,
+                               body_file, timeout=300)
+        _aoytrade_json("bp-bind-signal", staged, "ItemClickableComponent",
+                       "OnLocalUse", LOGIC_FUNCTION,
+                       f"Default__{class_name}_BP_C", timeout=300)
+    finally:
+        body_file.unlink(missing_ok=True)
+    return {"applied": True, "statements": added.get("statements")}
 
 
 def _load_preview_mesh(mesh_path: str | Path):

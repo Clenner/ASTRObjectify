@@ -4400,6 +4400,9 @@ if (command == "bp-add-function")
         bodyJson = File.ReadAllText(bodySpec);
     }
 
+    // Replace a previous build of the same function instead of duplicating it.
+    asset.Exports.RemoveAll(e => e is FunctionExport existing
+        && existing.ObjectName.ToString() == fnName);
     var classExport = asset.Exports.OfType<ClassExport>()
         .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
     if (classExport == null)
