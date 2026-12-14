@@ -11,7 +11,6 @@ try:
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
-        QColorDialog,
         QComboBox,
         QCompleter,
         QDialog,
@@ -5205,8 +5204,9 @@ class AOYWindow(QMainWindow):
         edited = [item for item in items
                   if item["asset_rel"] in edited_rels or item.get("custom")]
 
-        categories = ["Edited"]
-        grouped: dict[str, list[dict]] = {"Edited": edited}
+        categories = ["Custom", "Edited"]
+        custom = [item for item in edited if item.get("custom")]
+        grouped: dict[str, list[dict]] = {"Custom": custom, "Edited": edited}
         edited_ids = {id(item) for item in edited}
         for item in items:
             label = str(item.get("category_label") or "").strip()
@@ -5421,16 +5421,7 @@ class AOYWindow(QMainWindow):
         surface_row.addWidget(surface_upload)
         surface_row.addWidget(surface_clear)
 
-        surface_colors = {"low": (0.36, 0.21, 0.09), "high": (0.13, 0.46, 0.14)}
-        two_tone_check = QCheckBox("Two-tone (low / high)")
-        low_btn = QPushButton("Trunk colour")
-        high_btn = QPushButton("Leaf colour")
-        preview_btn = QPushButton("Preview...")
-        colour_row = QHBoxLayout()
-        colour_row.addWidget(two_tone_check)
-        colour_row.addWidget(low_btn)
-        colour_row.addWidget(high_btn)
-        colour_row.addWidget(preview_btn)
+        preview_btn = QPushButton("Preview model...")
 
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
@@ -5441,10 +5432,16 @@ class AOYWindow(QMainWindow):
         form.addRow("Catalog category:", category_combo)
         form.addRow("Category order:", category_order)
         form.addRow("Variant order:", variation_order)
+        mesh_row.addWidget(preview_btn)
         form.addRow("Model (catalog + world):", mesh_row)
         form.addRow("Surface texture (optional):", surface_row)
-        form.addRow("Two-tone surface:", colour_row)
-        layout.addLayout(form)
+        form_host = QWidget()
+        form_host.setLayout(form)
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setFrameShape(QFrame.NoFrame)
+        form_scroll.setWidget(form_host)
+        layout.addWidget(form_scroll, 1)
 
         def template_item() -> dict | None:
             return by_rel.get(str(template_combo.currentData() or ""))
@@ -5539,29 +5536,10 @@ class AOYWindow(QMainWindow):
         surface_clear.clicked.connect(
             lambda: (source_state.update(surface=""), surface_edit.clear()))
 
-        def swatch(button, key, label) -> None:
-            color = surface_colors[key]
-            button.setText(label)
-            button.setStyleSheet(
-                "background-color: rgb(%d, %d, %d)"
-                % (int(color[0] * 255), int(color[1] * 255), int(color[2] * 255)))
-
-        def pick_color(key, button, label) -> None:
-            color = surface_colors[key]
-            chosen = QColorDialog.getColor(
-                QColor(int(color[0] * 255), int(color[1] * 255), int(color[2] * 255)),
-                dialog, label)
-            if chosen.isValid():
-                surface_colors[key] = (chosen.redF(), chosen.greenF(), chosen.blueF())
-                swatch(button, key, label)
-
-        swatch(low_btn, "low", "Trunk colour")
-        swatch(high_btn, "high", "Leaf colour")
-        low_btn.clicked.connect(lambda: pick_color("low", low_btn, "Trunk colour"))
-        high_btn.clicked.connect(lambda: pick_color("high", high_btn, "Leaf colour"))
 
         def preview_surface() -> None:
             mesh = source_state["mesh"]
+
             if not mesh:
                 QMessageBox.information(
                     dialog, "Preview", "Upload a model first (.obj, .stl or .fbx).")
@@ -5573,7 +5551,7 @@ class AOYWindow(QMainWindow):
             try:
                 out = core.render_mesh_preview(
                     mesh, Path(tempfile.gettempdir()) / "aoy_surface_preview.png",
-                    surface_colors["low"], surface_colors["high"])
+                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92))
             except Exception as exc:  # noqa: BLE001 - report anything to the user
                 QMessageBox.warning(dialog, "Preview", str(exc))
                 return
@@ -5635,9 +5613,6 @@ class AOYWindow(QMainWindow):
             payload["icon_source"] = source_state["icon"]
             payload["mesh_source"] = source_state["mesh"]
             payload["surface_source"] = source_state["surface"]
-            if not source_state["surface"] and two_tone_check.isChecked():
-                payload["surface_low_color"] = list(surface_colors["low"])
-                payload["surface_high_color"] = list(surface_colors["high"])
             return payload
 
         def run_kit_build(action: str, data: dict) -> dict:
