@@ -5383,6 +5383,15 @@ class AOYWindow(QMainWindow):
         mesh_row.addWidget(mesh_upload)
         mesh_row.addWidget(mesh_clear)
 
+        surface_edit = QLineEdit()
+        surface_edit.setPlaceholderText("Optional PNG surface texture")
+        surface_upload = QPushButton("Upload PNG...")
+        surface_clear = QPushButton("Clear")
+        surface_row = QHBoxLayout()
+        surface_row.addWidget(surface_edit, 1)
+        surface_row.addWidget(surface_upload)
+        surface_row.addWidget(surface_clear)
+
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
         form.addRow("Display name:", name_edit)
@@ -5393,6 +5402,7 @@ class AOYWindow(QMainWindow):
         form.addRow("Category order:", category_order)
         form.addRow("Variant order:", variation_order)
         form.addRow("Model (catalog + world):", mesh_row)
+        form.addRow("Surface texture (optional):", surface_row)
         layout.addLayout(form)
 
         def template_item() -> dict | None:
@@ -5453,6 +5463,7 @@ class AOYWindow(QMainWindow):
         source_state = {
             "icon": str((edit_entry or {}).get("icon_source") or ""),
             "mesh": str((edit_entry or {}).get("mesh_source") or ""),
+            "surface": str((edit_entry or {}).get("surface_source") or ""),
         }
 
         def upload_icon() -> None:
@@ -5475,6 +5486,18 @@ class AOYWindow(QMainWindow):
 
         mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
 
+        def upload_surface() -> None:
+            png, _selected = QFileDialog.getOpenFileName(
+                dialog, "Choose PNG", "", "PNG images (*.png)")
+            if not png:
+                return
+            source_state["surface"] = png
+            surface_edit.setText(Path(png).name)
+
+        surface_upload.clicked.connect(upload_surface)
+        surface_clear.clicked.connect(
+            lambda: (source_state.update(surface=""), surface_edit.clear()))
+
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
             description_edit.setPlainText(
@@ -5488,6 +5511,8 @@ class AOYWindow(QMainWindow):
                 int(edit_item.get("variation_sequence") or 0))
             mesh_edit.setText(str(edit_entry.get("mesh_source")
                                   or edit_entry.get("catalog_mesh") or ""))
+            surface_edit.setText(Path(str(edit_entry.get("surface_source") or "")).name
+                                 if edit_entry.get("surface_source") else "")
             apply_template()
         else:
             suggest_from_template()
@@ -5522,6 +5547,7 @@ class AOYWindow(QMainWindow):
                 })
             payload["icon_source"] = source_state["icon"]
             payload["mesh_source"] = source_state["mesh"]
+            payload["surface_source"] = source_state["surface"]
             return payload
 
         def on_save() -> None:
