@@ -242,8 +242,8 @@ red. Hover a dot to see its label.</p>
       many bytes each item gives when researched.</li>
   <li><b>Registry &rarr; Research &rarr; Catalog Costs</b> &mdash; edit how
       many bytes each item costs to unlock in the catalog.</li>
-  <li><b>Advanced &rarr; Add Item...</b> &mdash; build a new item from a game
-      item template, with its own name, icon and catalog entry.</li>
+  <li><b>Advanced &rarr; Add Item...</b> &mdash; build a new item in the
+      Astroneer ModdingKit, with its own name, icon, model and catalog entry.</li>
   <li><b>Advanced &rarr; Edit Item...</b> &mdash; rename existing items and
       change their description, menu icon and catalog entry.</li>
 </ul>
@@ -413,44 +413,42 @@ so those fields are greyed out for them. Stack size and mass are not
 editable.</p>
 
 <h3>Creating a new item</h3>
+<p>AOY builds custom items the documented way: it creates a real
+<b>PhysicalItem</b> blueprint and an <b>ItemType</b> blueprint in the
+Astroneer ModdingKit, cooks them, and stages them in this mod. Nothing is
+cloned from a vanilla item (renamed copies do not load in game).</p>
 <ol>
   <li>Open <b>Advanced &rarr; Add Item...</b>.</li>
-  <li>Pick a <b>Template item</b>. The new item copies that item's behaviour
-      (for example a Beacon clone still places a Beacon), then gets its own
-      identity.</li>
+  <li>Optionally pick <b>Start from</b> to pre-fill the name, description,
+      icon and category with an existing item's values. This is only a
+      convenience &mdash; the behaviour is not copied.</li>
   <li>Give it an <b>Item name (ID)</b>. This is the internal asset name:
       letters, numbers and underscores, starting with a letter. It must be
       unique in this mod.</li>
   <li>Set the <b>Display name</b>, <b>Description</b> and <b>Menu icon</b>.
-      <b>Upload PNG...</b> cooks your own image into a game texture with
-      Unreal Engine 4.27, the same way mission symbols work.</li>
-  <li>If the template has a catalog entry, choose a <b>Catalog category</b>,
-      <b>Category order</b>, <b>Variant order</b> and <b>Catalog mesh</b>.
-      <b>Upload Mesh...</b> cooks your own <b>.fbx</b> or <b>.obj</b> into a
-      game StaticMesh with Unreal Engine 4.27 and uses it as the catalog
-      card model.</li>
-  <li>Optionally set a <b>World model</b> with <b>Choose...</b> or
-      <b>Upload Mesh...</b>. This repoints the placed item's StaticMesh
-      components so the object in the world uses your model instead of the
-      template's. Materials that come with an FBX travel with the mesh.</li>
-  <li>Optionally set a <b>Surface texture</b> with <b>Upload PNG...</b>. This
-      cooks the PNG into a game texture, builds a simple lit material from it
-      and applies that material to this item's custom meshes (catalog and
-      world). A surface texture replaces materials that came with an FBX on
-      those meshes. Vanilla template meshes are never modified.</li>
-  <li>Click <b>Create Item</b>. The item is registered in the game's item
-      lists and gets its own workspace tile. Click that tile to edit or
-      delete it later.</li>
+      <b>Upload PNG...</b> picks an image that is imported into the kit when
+      you save.</li>
+  <li>Choose a <b>Catalog category</b>, <b>Category order</b> and
+      <b>Variant order</b>.</li>
+  <li>Set the <b>Model</b> with <b>Upload Model...</b> (an <b>.fbx</b> or
+      <b>.obj</b>) or by typing a <b>/Game/</b> static mesh. The same mesh is
+      used for the catalog card and the placed item, at its authored size.</li>
+  <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
+      stage the item (the first run can take a couple of minutes). The item
+      is registered in the game's item lists and gets its own workspace tile
+      to edit or delete later.</li>
 </ol>
-<p><b>Note:</b> a new item is visible in the creative catalog (when its
-template has catalog data) and can be added to a printer with <b>+ Add Item</b>
-and given a recipe. Astroneer only consumes vanilla materials for crafting
-costs, so custom items cannot be used as recipe <b>ingredients</b> &mdash; the
-printer and station recipe editors only offer vanilla items as ingredients.
-Custom items are added to the game's item lists by the mod loader's
-integrator, so re-integrate the mod with AstroModLoader (or just start the
-game) before checking the catalog, and check a fresh world if the item does
-not show in an old save.</p>
+<p><b>Note:</b> a new item is visible in the creative catalog and can be added
+to a printer with <b>+ Add Item</b> and given a recipe. Astroneer only
+consumes vanilla materials for crafting costs, so custom items cannot be used
+as recipe <b>ingredients</b> &mdash; the printer and station recipe editors
+only offer vanilla items as ingredients. Custom items are added to the game's
+item lists by the mod loader's integrator, so re-integrate the mod with
+AstroModLoader (or just start the game) before checking the catalog, and check
+a fresh world if the item does not show in an old save.</p>
+<p><b>Requires the Astroneer ModdingKit.</b> Set <b>AOY_KIT_PROJECT</b> to the
+kit's <code>Astro.uproject</code> (or write its path to
+<code>local/kit_project.txt</code>).</p>
 
 <h3>Changed your mind?</h3>
 <ul>
@@ -5260,6 +5258,14 @@ class AOYWindow(QMainWindow):
         """Create a custom item, or edit one that already exists."""
         if self.active_mod is None:
             return
+        if not core.kit_available():
+            QMessageBox.warning(
+                self, "Astroneer ModdingKit Required",
+                "Custom items are built in the Astroneer ModdingKit, which "
+                "could not be found.\n\nSet the AOY_KIT_PROJECT environment "
+                "variable to the kit's Astro.uproject, or write its path to "
+                "local/kit_project.txt, then reopen this dialog.")
+            return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             data = core.item_editor_data(self.active_mod)
@@ -5295,14 +5301,15 @@ class AOYWindow(QMainWindow):
         dialog.setMinimumSize(760, 640)
         layout = QVBoxLayout(dialog)
         title = QLabel(str(edit_entry.get("display_name")) if edit_entry
-                       else "Build a new item from a game item template")
+                       else "Build a new custom item")
         title.setObjectName("detailTitle")
         layout.addWidget(title)
         hint = QLabel(
-            "The new item copies a game item's behaviour, then gets its own "
-            "name, description, icon and catalog entry."
+            "AOY builds a real item blueprint in the Astroneer ModdingKit and "
+            "cooks it with your model and icon. \u201cStart from\u201d only fills "
+            "in suggested defaults."
             if not edit_entry else
-            "Changes are written to this mod's custom item.")
+            "Saving rebuilds this item in the ModdingKit (about a minute).")
         hint.setObjectName("detailHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -5365,50 +5372,18 @@ class AOYWindow(QMainWindow):
         variation_order = QSpinBox()
         variation_order.setRange(0, 9999)
         mesh_edit = QLineEdit()
-        mesh_edit.setPlaceholderText("/Game/... static mesh, or choose one")
+        mesh_edit.setPlaceholderText(
+            "Upload an .fbx/.obj model, or type a /Game/... static mesh")
         mesh_choose = QPushButton("Choose...")
-        mesh_upload = QPushButton("Upload Mesh...")
+        mesh_upload = QPushButton("Upload Model...")
         mesh_clear = QPushButton("Clear")
         mesh_row = QHBoxLayout()
         mesh_row.addWidget(mesh_edit, 1)
         mesh_row.addWidget(mesh_choose)
         mesh_row.addWidget(mesh_upload)
         mesh_row.addWidget(mesh_clear)
-        model_edit = QLineEdit()
-        model_edit.setPlaceholderText(
-            "/Game/... static mesh for the placed item, or choose one")
-        model_choose = QPushButton("Choose...")
-        model_upload = QPushButton("Upload Mesh...")
-        model_clear = QPushButton("Clear")
-        model_row = QHBoxLayout()
-        model_row.addWidget(model_edit, 1)
-        model_row.addWidget(model_choose)
-        model_row.addWidget(model_upload)
-        model_row.addWidget(model_clear)
-        catalog_hint = QLabel(
-            "This template has no catalog entry, so category, order and the "
-            "3D catalog mesh cannot be set. The item will still exist, but "
-            "the creative catalog will not list it.")
-        catalog_hint.setObjectName("detailHint")
-        catalog_hint.setWordWrap(True)
 
-        texture_edit = QLineEdit()
-        texture_edit.setPlaceholderText(
-            "/Game/AOYMaterials/... material for the uploaded meshes")
-        texture_upload = QPushButton("Upload PNG...")
-        texture_clear = QPushButton("Clear")
-        texture_row = QHBoxLayout()
-        texture_row.addWidget(texture_edit, 1)
-        texture_row.addWidget(texture_upload)
-        texture_row.addWidget(texture_clear)
-        texture_hint = QLabel(
-            "A surface texture is applied to this item's uploaded custom "
-            "meshes. It becomes a simple material using the PNG as its base "
-            "colour.")
-        texture_hint.setObjectName("detailHint")
-        texture_hint.setWordWrap(True)
-
-        form.addRow("Template item:", template_combo)
+        form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
         form.addRow("Display name:", name_edit)
         form.addRow("Description:", description_edit)
@@ -5417,11 +5392,7 @@ class AOYWindow(QMainWindow):
         form.addRow("Catalog category:", category_combo)
         form.addRow("Category order:", category_order)
         form.addRow("Variant order:", variation_order)
-        form.addRow("Catalog mesh:", mesh_row)
-        form.addRow("World model:", model_row)
-        form.addRow("Surface texture:", texture_row)
-        form.addRow("", texture_hint)
-        form.addRow("", catalog_hint)
+        form.addRow("Model (catalog + world):", mesh_row)
         layout.addLayout(form)
 
         def template_item() -> dict | None:
@@ -5438,17 +5409,9 @@ class AOYWindow(QMainWindow):
         state = {"class_touched": bool(edit_entry)}
 
         def apply_template() -> None:
-            item = template_item()
-            if item is None:
-                return
-            catalog = bool(item.get("has_catalog"))
-            category_combo.setEnabled(catalog)
-            category_order.setEnabled(catalog)
-            variation_order.setEnabled(catalog)
-            mesh_edit.setEnabled(catalog)
-            mesh_choose.setEnabled(catalog)
-            mesh_clear.setEnabled(catalog)
-            catalog_hint.setVisible(not catalog)
+            # Every custom item gets its own catalog entry, so nothing is
+            # gated on the chosen template any more.
+            return
 
         def suggest_from_template() -> None:
             item = template_item()
@@ -5485,14 +5448,6 @@ class AOYWindow(QMainWindow):
                 dialog, "Choose Catalog Mesh", meshes, mesh_edit.text().strip())
                 or mesh_edit.text()))
         mesh_clear.clicked.connect(mesh_edit.clear)
-        model_choose.clicked.connect(
-            lambda: model_edit.setText(self._pick_item_asset(
-                dialog, "Choose World Model", meshes, model_edit.text().strip())
-                or model_edit.text()))
-        model_clear.clicked.connect(model_edit.clear)
-        texture_clear.clicked.connect(texture_edit.clear)
-        texture_state = {"texture": str(edit_entry.get("texture") or "")
-                         if edit_entry else ""}
         # Local source files are imported into the ModdingKit when the item is
         # built, so nothing is cooked until Save is pressed.
         source_state = {
@@ -5519,49 +5474,6 @@ class AOYWindow(QMainWindow):
             target_edit.setText(Path(mesh).name)
 
         mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
-        model_upload.clicked.connect(lambda: upload_mesh(model_edit))
-
-        def upload_surface_texture() -> None:
-            png, _selected = QFileDialog.getOpenFileName(
-                dialog, "Choose Surface Texture", "", "PNG images (*.png)")
-            if not png:
-                return
-            base = sanitize(f"{class_edit.text().strip() or 'AOY'}_"
-                            f"{Path(png).stem}")
-            progress = QProgressDialog(
-                "Importing the texture and cooking a material with Unreal "
-                "Engine 4.27.\nThis can take a few minutes...",
-                "", 0, 0, dialog)
-            progress.setWindowTitle("Upload Surface Texture")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _SurfaceCookWorker(self.active_mod, png, base, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Could Not Build Texture",
-                                     str(outcome["error"]))
-                return
-            result = outcome.get("result")
-            if result is None:
-                return
-            texture_state["texture"] = str(result.get("texture") or "")
-            texture_edit.setText(str(result.get("material") or ""))
-            QMessageBox.information(
-                dialog, "Texture Ready",
-                "The surface material is ready and will be applied to custom "
-                "meshes belonging to this item.")
-
-        texture_upload.clicked.connect(upload_surface_texture)
 
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
@@ -5574,9 +5486,8 @@ class AOYWindow(QMainWindow):
             category_order.setValue(int(edit_item.get("category_sequence") or 0))
             variation_order.setValue(
                 int(edit_item.get("variation_sequence") or 0))
-            mesh_edit.setText(str(edit_item.get("catalog_mesh") or ""))
-            model_edit.setText(str(edit_entry.get("model") or ""))
-            texture_edit.setText(str(edit_entry.get("material") or ""))
+            mesh_edit.setText(str(edit_entry.get("mesh_source")
+                                  or edit_entry.get("catalog_mesh") or ""))
             apply_template()
         else:
             suggest_from_template()
@@ -5600,16 +5511,15 @@ class AOYWindow(QMainWindow):
                 "square_icon_background": square_check.isChecked(),
             }
             if with_catalog:
+                mesh_text = mesh_edit.text().strip()
                 payload.update({
                     "category": str(category_combo.currentData() or ""),
                     "category_sequence": int(category_order.value()),
                     "variation_sequence": int(variation_order.value()),
-                    "catalog_mesh": mesh_edit.text().strip(),
+                    # An uploaded file arrives via mesh_source; only a real
+                    # /Game/ path is used as the mesh object.
+                    "catalog_mesh": mesh_text if mesh_text.startswith("/Game/") else "",
                 })
-            payload["model"] = model_edit.text().strip()
-            payload["material"] = texture_edit.text().strip()
-            payload["texture"] = texture_state["texture"] \
-                if texture_edit.text().strip() else ""
             payload["icon_source"] = source_state["icon"]
             payload["mesh_source"] = source_state["mesh"]
             return payload

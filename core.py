@@ -3799,24 +3799,6 @@ def set_actor_model(workspace_path, actor_rel: str, mesh_object_path: str,
     return _aoytrade_json("mesh-set", staged, mesh, timeout=300)
 
 
-def _scan_staged_item(staged: str | Path,
-                      root: str | Path | None = None) -> dict:
-    """Run item-scan on a single staged asset and return its first entry."""
-    content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
-    import tempfile
-    with tempfile.NamedTemporaryFile(
-            "w", suffix=".json", delete=False, encoding="utf-8") as fh:
-        json.dump([str(staged)], fh)
-        list_file = Path(fh.name)
-    try:
-        data = _aoytrade_json("item-scan", content, list_file, timeout=300)
-    finally:
-        list_file.unlink(missing_ok=True)
-    items = data.get("items") or []
-    return items[0] if items and isinstance(items[0], dict) else {}
-
-
-CUSTOM_ITEM_ROOT = "Astro/Content/Items/ItemTypes/AOYCustom"
 ITEM_PLAN_FILE = ".aoy_items.json"
 NEW_ITEM_TEMPLATE_RECOMMENDED = (
     "Astro/Content/Items/ItemTypes/Components/Beacon.uasset"
@@ -3859,10 +3841,6 @@ def _validate_new_item_class(class_name: str) -> str:
     return name
 
 
-def _custom_item_rel(class_name: str) -> str:
-    return f"{CUSTOM_ITEM_ROOT}/{class_name}.uasset"
-
-
 def _copy_asset_with_siblings(source: Path, target: Path) -> list[Path]:
     """Copy an asset and its .uexp/.ubulk siblings to a new location."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -3887,10 +3865,6 @@ def _game_rel_from_object_path(object_path: str) -> str:
     if not parts:
         return ""
     return "Astro/Content/" + "/".join(parts) + ".uasset"
-
-
-def _custom_actor_rel(class_name: str) -> str:
-    return f"{CUSTOM_ITEM_ROOT}/Actors/{class_name}Actor.uasset"
 
 
 def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
@@ -3971,21 +3945,6 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "creative_packaged": bool(changes.get("creative_packaged", False)),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
-
-
-def clear_custom_item_alt_recipe(asset_path, class_name: str) -> None:
-    """Drop the alternative construction recipe a cloned item inherits.
-
-    Clones keep their template's ``AltConstructionRecipe``, which would offer a
-    second, unintended way to craft the item. The game exposes only
-    ``ConstructionRecipe``, so the leftover is cleared instead of edited.
-    """
-    try:
-        _aoytrade_json(
-            "array-clear", Path(asset_path),
-            f"Default__{class_name}_C.AltConstructionRecipe.Ingredients")
-    except (OSError, ValueError):
-        pass
 
 
 def create_custom_item(workspace_path, template_rel: str, class_name: str,
@@ -5085,6 +5044,15 @@ def aoy_kit_project(root: str | Path | None = None) -> Path:
 
 
 KIT_MOD_ROOT = "/Game/Mods/AOY"
+
+
+def kit_available(root: str | Path | None = None) -> bool:
+    """True when the Astroneer ModdingKit project can be found."""
+    try:
+        aoy_kit_project(root)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def _safe_asset_name(name: str) -> str:

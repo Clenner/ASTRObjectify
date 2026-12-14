@@ -42,16 +42,16 @@ A cross-platform mod manager for **Astroneer**.
   catalog category, order and 3D catalog mesh. All item types are covered,
   including expansion items, Glitchwalker items, hoverboards and
   megastructures.
-- **Custom items** &mdash; Advanced &rarr; Add Item clones a game item
-  template into a new mod-owned item with its own name, description, icon and
-  catalog entry. Icons can be picked from the game or uploaded as a PNG, and
-  the catalog and world meshes can be picked from the game or uploaded as an
-  FBX/OBJ (all cooked with Unreal Engine 4.27). A custom surface texture can be
-  uploaded as a PNG; it becomes a simple lit material applied to that item's
-  custom meshes. Each custom item gets its own workspace tile and its own
-  placed-actor blueprint, and it is added to the game's item lists through the
-  mod loader's integrator. Astroneer only spends vanilla materials on crafting
-  costs, so custom items cannot be used as recipe ingredients.
+- **Custom items** &mdash; Advanced &rarr; Add Item builds a new item as a real
+  `PhysicalItem` blueprint plus an `ItemType` blueprint in the Astroneer
+  ModdingKit, cooks them and stages them in the mod. Items are never clones of
+  a vanilla item. You give it a name, description, icon (picked from the game
+  or uploaded as a PNG), catalog category/order and a model (picked from the
+  game or uploaded as an FBX/OBJ, used for both the catalog card and the placed
+  item at its authored size). Each custom item gets its own workspace tile, and
+  it is added to the game's item lists through the mod loader's integrator.
+  Astroneer only spends vanilla materials on crafting costs, so custom items
+  cannot be used as recipe ingredients.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package
@@ -63,9 +63,10 @@ A cross-platform mod manager for **Astroneer**.
 - **Compatibility blobs** &mdash; each editor tile shows whether its edits
   belong on the host, the clients, or both.
 
-Custom mission icons, item/mesh imports and surface textures use **Unreal
-Engine 4.27** (with its Python plugin) to import and cook PNG, FBX and OBJ
-assets. Everything else works without Unreal.
+Custom mission icons use **Unreal Engine 4.27** (with its Python plugin) to
+import and cook PNG assets. **Custom items** additionally need the **Astroneer
+ModdingKit** &mdash; set `AOY_KIT_PROJECT` to its `Astro.uproject`, or write the
+path to `local/kit_project.txt`. Everything else works without Unreal.
 
 ## Install
 
@@ -82,8 +83,8 @@ The installer downloads and stages everything it needs into `local/`.
 On Windows it installs Python, PySide6, the .NET 6 Desktop Runtime for CAS,
 and the .NET 8 SDK used to build the AOYTrade helper. Linux installs the
 matching runtimes/SDK locally under `~/.dotnet`.
-Unreal Engine 4.27 is optional and only needed for custom PNG mission icons,
-not trade or data mods.
+Unreal Engine 4.27 is optional; custom PNG mission icons need it, and custom
+items need the Astroneer ModdingKit. Trade and data mods need neither.
 
 ## Run
 Run `py interface.py` from the project folder.
