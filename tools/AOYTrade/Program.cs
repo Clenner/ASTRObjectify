@@ -4335,6 +4335,136 @@ if (command == "array-clear")
     return 0;
 }
 
+if (command == "bp-add-function")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-add-function <file.uasset> <FunctionName>");
+        return 2;
+    }
+    string fnName = args[2];
+    var classExport = asset.Exports.OfType<ClassExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
+    if (classExport == null)
+    {
+        Console.Error.WriteLine("No Blueprint class export found.");
+        return 4;
+    }
+    int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    var functionClass = EnsureAssetImport(asset, "/Script/CoreUObject.Function",
+        "Class", "/Script/CoreUObject");
+    var returnNode = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
+    {
+        ReturnExpression = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
+    };
+    var functionExport = new FunctionExport(classExport)
+    {
+        ObjectName = new FName(asset, fnName),
+        OuterIndex = new FPackageIndex(classIndex),
+        ClassIndex = functionClass,
+        SuperStruct = new FPackageIndex(0),
+        FunctionFlags = EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_BlueprintCallable,
+        Data = new List<PropertyData>(),
+        ScriptBytecode = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+        {
+            returnNode,
+        },
+        ScriptBytecodeSize = 2,
+    };
+    asset.Exports.Add(functionExport);
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, function = fnName, exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
+if (command == "bp-bind-signal")
+{
+    if (args.Length < 5)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade bp-bind-signal <file.uasset> "
+            + "<ComponentExport> <PropName> <FunctionName> [OwnerExport]");
+        return 2;
+    }
+    string componentName = args[2];
+    string propertyName = args[3];
+    string fnName = args[4];
+    var component = asset.Exports.OfType<NormalExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == componentName);
+    if (component == null)
+    {
+        Console.Error.WriteLine($"No normal export named {componentName}.");
+        return 4;
+    }
+    int ownerIndex;
+    if (args.Length >= 6)
+    {
+        var owner = asset.Exports.OfType<NormalExport>()
+            .FirstOrDefault(e => e.ObjectName.ToString() == args[5]);
+        if (owner == null)
+        {
+            Console.Error.WriteLine($"No normal export named {args[5]}.");
+            return 4;
+        }
+        ownerIndex = asset.Exports.IndexOf(owner) + 1;
+    }
+    else
+    {
+        var cdo = asset.Exports.OfType<NormalExport>()
+            .FirstOrDefault(e => e.ObjectName.ToString().StartsWith("Default__"));
+        if (cdo == null)
+        {
+            Console.Error.WriteLine("No class default object export found.");
+            return 4;
+        }
+        ownerIndex = asset.Exports.IndexOf(cdo) + 1;
+    }
+    var signal = new MulticastInlineDelegatePropertyData(new FName(asset, propertyName))
+    {
+        Value = new[]
+        {
+            new FDelegate
+            {
+                Object = new FPackageIndex(ownerIndex),
+                Delegate = new FName(asset, fnName),
+            },
+        },
+    };
+    component.Data ??= new List<PropertyData>();
+    component.Data.RemoveAll(p => p.Name.ToString() == propertyName);
+    component.Data.Add(signal);
+    // The serializer refuses to grow the name map, so register the property
+    // type name up front.
+    asset.AddNameReference(new FString("MulticastInlineDelegateProperty"));
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, component = componentName, prop = propertyName,
+        function = fnName, owner = ownerIndex,
+    }));
+    return 0;
+}
+
 if (command == "array-remove-ref")
 {
     if (args.Length < 5)
