@@ -5999,12 +5999,36 @@ def _load_preview_mesh(mesh_path: str | Path):
     return array[np.array(faces)]
 
 
+def _preview_cache_dir() -> Path:
+    cache = Path(__file__).resolve().parent / "local" / "preview_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _preview_cache_key(source: str) -> str:
+    import hashlib
+    text = str(source or "")
+    stamp = ""
+    path = Path(text)
+    if path.is_file():
+        try:
+            info = path.stat()
+            stamp = f":{info.st_size}:{int(info.st_mtime)}"
+        except OSError:
+            stamp = ""
+    digest = hashlib.sha1((text + stamp).encode("utf-8", "replace")).hexdigest()
+    return digest[:20]
+
+
 def _export_fbx_for_preview(mesh_path: str | Path, root=None,
                             timeout: int = 900) -> Path:
     """Import an FBX with the ModdingKit and re-export it as OBJ."""
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
+    cached = _preview_cache_dir() / (_preview_cache_key(str(mesh_path)) + ".obj")
+    if cached.is_file():
+        return cached
     out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
     out_obj = out_dir / "preview.obj"
     result_file = out_dir / "result.json"
@@ -6054,7 +6078,8 @@ def _export_fbx_for_preview(mesh_path: str | Path, root=None,
     result = json.loads(result_file.read_text(encoding="utf-8"))
     if not result.get("ok"):
         raise OSError(f"FBX preview export failed: {result.get('error')}")
-    return out_obj
+    shutil.copy2(out_obj, cached)
+    return cached
 
 
 def _export_object_for_preview(object_path: str, root=None,
@@ -6063,6 +6088,9 @@ def _export_object_for_preview(object_path: str, root=None,
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
+    cached = _preview_cache_dir() / (_preview_cache_key(str(object_path)) + ".obj")
+    if cached.is_file():
+        return cached
     out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
     out_obj = out_dir / "preview.obj"
     result_file = out_dir / "result.json"
@@ -6104,7 +6132,8 @@ def _export_object_for_preview(object_path: str, root=None,
     result = json.loads(result_file.read_text(encoding="utf-8"))
     if not result.get("ok"):
         raise OSError(f"Preview export failed: {result.get('error')}")
-    return out_obj
+    shutil.copy2(out_obj, cached)
+    return cached
 
 
 def _export_texture_bmp(object_path: str, root=None,
@@ -6163,10 +6192,12 @@ def preview_texture_path(object_path: str, root=None,
                          timeout: int = 900) -> Path:
     """Export a /Game/ Texture2D and convert it to a PNG for previewing."""
     from PIL import Image
+    cached = _preview_cache_dir() / (_preview_cache_key(str(object_path)) + ".png")
+    if cached.is_file():
+        return cached
     bmp = _export_texture_bmp(object_path, root, timeout)
-    png = bmp.with_suffix(".png")
-    Image.open(bmp).convert("RGBA").save(png)
-    return png
+    Image.open(bmp).convert("RGBA").save(cached)
+    return cached
 
 
 def preview_mesh_path(mesh_path: str | Path, root=None,
@@ -6188,6 +6219,7 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
                         low_color=(0.36, 0.21, 0.09),
                         high_color=(0.13, 0.46, 0.14),
                         split: float = 0.45, size: int = 640,
+                        yaw: float = 35.0, pitch: float = 22.0,
                         root=None, timeout: int = 900) -> Path:
     """Render a mesh with the two-tone height ramp AOY builds for surfaces.
 
@@ -6205,10 +6237,10 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     center = (lo + hi) / 2.0
     extent = max(float((hi - lo).max()), 1e-6)
     scale = 0.86 * size / extent
-    ang = np.radians(35.0)
+    ang = np.radians(float(yaw))
     rz = np.array([[np.cos(ang), -np.sin(ang), 0],
                    [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
-    tilt = np.radians(22.0)
+    tilt = np.radians(float(pitch))
     rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
                    [0, np.sin(tilt), np.cos(tilt)]])
     view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)

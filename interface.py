@@ -6,7 +6,8 @@ try:
     from pathlib import Path
 
     import core
-    from PySide6.QtCore import QMimeData, QSettings, Qt, QThread, QUrl, Signal
+    from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
+                            QUrl, Signal)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QPainter,
                             QPixmap)
     from PySide6.QtWidgets import (
@@ -622,6 +623,77 @@ class _SurfaceCookWorker(QThread):
             self.failed.emit(str(exc))
         else:
             self.finished_ok.emit(result)
+
+
+class PreviewBox(QLabel):
+    """Inline preview; drag to rotate. Renders with Qt only (no extra libs)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumSize(340, 380)
+        self.setStyleSheet(
+            "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
+        self.setCursor(Qt.OpenHandCursor)
+        self._obj = ""
+        self._texture = False
+        self._yaw = 35.0
+        self._pitch = 22.0
+        self._last = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._redraw)
+        self.setText("Upload a model to see it here")
+
+    def set_resolved(self, target: str, texture: bool) -> None:
+        """Show a prepared asset: a PNG for textures, an OBJ for meshes."""
+        self._texture = texture
+        self._obj = "" if texture else target
+        if texture:
+            self._show(target)
+        else:
+            self._redraw()
+
+    def _show(self, target: str) -> None:
+        pixmap = QPixmap(target)
+        if pixmap.isNull():
+            self.setText("Could not decode that image.")
+            return
+        self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio,
+                                     Qt.SmoothTransformation))
+
+    def _redraw(self) -> None:
+        if self._texture or not self._obj:
+            return
+        try:
+            out = core.render_mesh_preview(
+                self._obj, Path(tempfile.gettempdir()) / "aoy_rotate.png",
+                (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420,
+                yaw=self._yaw, pitch=self._pitch)
+        except Exception as exc:  # noqa: BLE001
+            self.setText(str(exc))
+            return
+        self._show(str(out))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._obj:
+            self._last = event.position().toPoint()
+            self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self._last is not None:
+            point = event.position().toPoint()
+            self._yaw += (point.x() - self._last.x()) * 0.6
+            self._pitch = max(-89.0, min(89.0,
+                self._pitch + (point.y() - self._last.y()) * 0.4))
+            self._last = point
+            if not self._timer.isActive():
+                self._timer.start()
+
+    def mouseReleaseEvent(self, event):
+        self._last = None
+        self.setCursor(Qt.OpenHandCursor)
 
 
 class _PreviewWorker(QThread):
@@ -5458,7 +5530,7 @@ class AOYWindow(QMainWindow):
                                 else "Edit Logic...")
 
         preview_btn.setText("Render preview")
-        preview_label = QLabel("Upload a model to see it here")
+        preview_label = PreviewBox()
         preview_label.setAlignment(Qt.AlignCenter)
         preview_label.setMinimumSize(340, 380)
         preview_label.setStyleSheet(
@@ -5609,7 +5681,8 @@ class AOYWindow(QMainWindow):
                 icon_source = source_state.get("icon") or ""
                 if icon_source and Path(icon_source).suffix.lower() in (
                         ".png", ".jpg", ".jpeg", ".bmp"):
-                    show_preview_image(icon_source)
+                    preview_label.set_resolved(icon_source, True)
+                    preview_label.setText("")
                     return
                 typed = icon_edit.text().strip()
                 if typed.startswith("/Game/"):
@@ -5625,22 +5698,13 @@ class AOYWindow(QMainWindow):
                 if not mesh:
                     preview_label.setText("Upload a model or type a /Game/ mesh.")
                     return
-                if Path(mesh).suffix.lower() in (".obj", ".stl"):
-                    try:
-                        from pathlib import Path as _Path
-                        out = core.render_mesh_preview(
-                            mesh, _Path(tempfile.gettempdir()) / "aoy_item_preview.png",
-                            (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
-                    except Exception as exc:  # noqa: BLE001
-                        preview_label.setText(str(exc))
-                        return
-                    show_preview_image(str(out))
-                    return
                 source = mesh
 
+            preview_label.setPixmap(QPixmap())
+            preview_label.setText("Preparing...")
             progress = QProgressDialog(
-                "Preparing the preview through the Astroneer ModdingKit...\n"
-                "This can take a few seconds.", "", 0, 0, dialog)
+                "Preparing the preview through the Astroneer ModdingKit. This "
+                "is cached, so it is only slow the first time.", "", 0, 0, dialog)
             progress.setWindowTitle("Preview")
             progress.setWindowModality(Qt.WindowModal)
             progress.setMinimumDuration(0)
@@ -5660,7 +5724,7 @@ class AOYWindow(QMainWindow):
                 preview_label.setText(str(outcome["error"]))
                 return
             if outcome.get("result"):
-                show_preview_image(outcome["result"])
+                preview_label.set_resolved(outcome["result"], texture)
 
         preview_btn.clicked.connect(preview_surface)
 
