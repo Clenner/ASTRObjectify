@@ -5202,11 +5202,11 @@ class AOYWindow(QMainWindow):
         edited_rels = {str(rel).replace("\\", "/")
                        for rel in editors.get("items", []) if rel}
         edited = [item for item in items
-                  if item["asset_rel"] in edited_rels or item.get("custom")]
+                  if item["asset_rel"] in edited_rels
+                  and not item.get("custom")]
 
-        categories = ["Custom", "Edited"]
-        custom = [item for item in edited if item.get("custom")]
-        grouped: dict[str, list[dict]] = {"Custom": custom, "Edited": edited}
+        categories = ["Edited"]
+        grouped: dict[str, list[dict]] = {"Edited": edited}
         edited_ids = {id(item) for item in edited}
         for item in items:
             label = str(item.get("category_label") or "").strip()
@@ -5423,6 +5423,7 @@ class AOYWindow(QMainWindow):
 
         preview_btn = QPushButton("Preview model...")
 
+        form.addRow("Item logic:", logic_btn)
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
         form.addRow("Display name:", name_edit)
@@ -5675,14 +5676,6 @@ class AOYWindow(QMainWindow):
                                      str(outcome["error"]))
                 return
             entry = outcome.get("result")
-            try:
-                owned_rels = [entry["asset_rel"]]
-                if entry.get("actor_rel"):
-                    owned_rels.append(entry["actor_rel"])
-                core.mark_workspace_editor(
-                    self.active_mod, "items", owned_rels)
-            except (ValueError, OSError):
-                pass
             self._refresh_workspace()
             QMessageBox.information(
                 dialog, "Item Created",
