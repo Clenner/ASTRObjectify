@@ -5615,15 +5615,21 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    height = max(2.0 * ez, 1.0)",
             f"    split_z = base_z + {split} * height",
             "    blend = max(height * 0.06, 1.0)",
-            "    pos = unreal.MaterialEditingLibrary.create_material_expression(",
-            "        material, unreal.MaterialExpressionObjectPositionWS, -1400, 0)",
+            "    wp = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionWorldPosition, -1600, 0)",
+            "    op = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionObjectPositionWS, -1600, 220)",
+            "    relative = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionSubtract, -1400, 0)",
+            "    _cx(wp, '', relative, 'A')",
+            "    _cx(op, '', relative, 'B')",
             "    mask = unreal.MaterialEditingLibrary.create_material_expression(",
             "        material, unreal.MaterialExpressionComponentMask, -1200, 0)",
             "    mask.set_editor_property('r', False)",
             "    mask.set_editor_property('g', False)",
             "    mask.set_editor_property('b', True)",
             "    mask.set_editor_property('a', False)",
-            "    _cx(pos, '', mask, '')",
+            "    _cx(relative, '', mask, '')",
             "    sub = unreal.MaterialEditingLibrary.create_material_expression(",
             "        material, unreal.MaterialExpressionSubtract, -1000, 0)",
             "    sub.set_editor_property('const_b', split_z)",
@@ -5848,6 +5854,124 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         "bp_rel": f"{dest_rel}/{class_name}_BP.uasset",
         "files": staged,
     }
+
+
+def _load_preview_mesh(mesh_path: str | Path):
+    """Load triangles (N,3,3) from an .obj or .stl file for previewing."""
+    import numpy as np
+    data = Path(mesh_path).read_bytes()
+    if str(mesh_path).lower().endswith(".stl"):
+        if data[:5].lower() == b"solid" and b"facet" in data[:400].lower():
+            verts = []
+            for line in data.decode("ascii", "replace").splitlines():
+                line = line.strip()
+                if line.startswith("vertex"):
+                    verts.append([float(v) for v in line.split()[1:4]])
+            return np.array(verts, dtype=np.float64).reshape(-1, 3, 3)
+        count = struct.unpack_from("<I", data, 80)[0]
+        rec = np.frombuffer(data, dtype=np.uint8, count=count * 50,
+                            offset=84).reshape(count, 50)
+        tri = np.frombuffer(rec[:, 12:48].tobytes(),
+                            dtype="<f4").reshape(count, 3, 3)
+        return tri.astype(np.float64)
+    verts, faces = [], []
+    for line in data.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "v":
+            verts.append([float(v) for v in parts[1:4]])
+        elif parts[0] == "f":
+            faces.append([int(t.split("/")[0]) - 1 for t in parts[1:4]])
+    array = np.array(verts, dtype=np.float64)
+    return array[np.array(faces)]
+
+
+def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
+                        low_color=(0.36, 0.21, 0.09),
+                        high_color=(0.13, 0.46, 0.14),
+                        split: float = 0.45, size: int = 640) -> Path:
+    """Render a mesh with the two-tone height ramp AOY builds for surfaces.
+
+    Mirrors the material (per-pixel object Z, brown low, green high) so a
+    surface can be checked before cooking or smoke testing. Needs .obj or .stl;
+    FBX cannot be read without Unreal.
+    """
+    import numpy as np
+    from PIL import Image
+    suffix = Path(mesh_path).suffix.lower()
+    if suffix not in (".obj", ".stl"):
+        raise ValueError("Preview needs an .obj or .stl mesh (FBX is not supported).")
+    tri = _load_preview_mesh(mesh_path)
+    if not len(tri):
+        raise ValueError("The mesh has no triangles to preview.")
+    flat = tri.reshape(-1, 3)
+    lo, hi = flat.min(0), flat.max(0)
+    center = (lo + hi) / 2.0
+    extent = max(float((hi - lo).max()), 1e-6)
+    scale = 0.86 * size / extent
+    ang = np.radians(35.0)
+    rz = np.array([[np.cos(ang), -np.sin(ang), 0],
+                   [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
+    tilt = np.radians(22.0)
+    rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
+                   [0, np.sin(tilt), np.cos(tilt)]])
+    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
+
+    zmin, zmax = float(flat[:, 2].min()), float(flat[:, 2].max())
+    height = max(zmax - zmin, 1e-6)
+    blend = 0.06 * height
+    cent_z = tri[:, :, 2].mean(axis=1)
+    t = np.clip((cent_z - (zmin + split * height)) / blend + 0.5, 0, 1)
+    low = np.array(low_color, dtype=np.float64)
+    high = np.array(high_color, dtype=np.float64)
+    colors = low[None, :] * (1 - t)[:, None] + high[None, :] * t[:, None]
+
+    light = np.array([0.35, -0.55, 0.75])
+    light /= np.linalg.norm(light)
+    normals = np.cross(view[:, 1] - view[:, 0], view[:, 2] - view[:, 0])
+    lengths = np.linalg.norm(normals, axis=1)
+    lengths[lengths == 0] = 1e-9
+    shade = 0.35 + 0.65 * np.clip((normals / lengths[:, None]) @ light, 0, 1)
+    colors = np.clip(colors * shade[:, None], 0, 1)
+
+    px_x = view[:, :, 0] * scale + size / 2.0
+    px_y = -view[:, :, 2] * scale + size / 2.0
+    depth = view[:, :, 1]
+    order = np.argsort(depth.mean(axis=1))[::-1]
+    image = np.full((size, size, 3), 0.10, dtype=np.float64)
+    image[:, :, 1] = 0.11
+    image[:, :, 2] = 0.13
+    zbuf = np.full((size, size), -1e18)
+    for index in order:
+        xs, ys, zs = px_x[index], px_y[index], depth[index]
+        x0 = int(max(0, np.floor(xs.min())))
+        x1 = int(min(size - 1, np.ceil(xs.max())))
+        y0 = int(max(0, np.floor(ys.min())))
+        y1 = int(min(size - 1, np.ceil(ys.max())))
+        if x1 < x0 or y1 < y0:
+            continue
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+        area = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (xs[2] - xs[0]) * (ys[1] - ys[0])
+        if abs(area) < 1e-9:
+            continue
+        w0 = ((xs[1] - gx) * (ys[2] - gy) - (xs[2] - gx) * (ys[1] - gy)) / area
+        w1 = ((xs[2] - gx) * (ys[0] - gy) - (xs[0] - gx) * (ys[2] - gy)) / area
+        w2 = 1 - w0 - w1
+        inside = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+        if not inside.any():
+            continue
+        zz = w0 * zs[0] + w1 * zs[1] + w2 * zs[2]
+        window = zbuf[y0:y1 + 1, x0:x1 + 1]
+        hit = inside & (zz > window)
+        if not hit.any():
+            continue
+        window[hit] = zz[hit]
+        image[y0:y1 + 1, x0:x1 + 1][hit] = colors[index]
+    destination = Path(out_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray((image * 255).astype("uint8")).save(destination)
+    return destination
 
 
 def prune_staged_icons(workspace_path: str | Path, used_object_paths,

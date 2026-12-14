@@ -11,6 +11,7 @@ try:
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
+        QColorDialog,
         QComboBox,
         QCompleter,
         QDialog,
@@ -5392,6 +5393,17 @@ class AOYWindow(QMainWindow):
         surface_row.addWidget(surface_upload)
         surface_row.addWidget(surface_clear)
 
+        surface_colors = {"low": (0.36, 0.21, 0.09), "high": (0.13, 0.46, 0.14)}
+        two_tone_check = QCheckBox("Two-tone (low / high)")
+        low_btn = QPushButton("Trunk colour")
+        high_btn = QPushButton("Leaf colour")
+        preview_btn = QPushButton("Preview...")
+        colour_row = QHBoxLayout()
+        colour_row.addWidget(two_tone_check)
+        colour_row.addWidget(low_btn)
+        colour_row.addWidget(high_btn)
+        colour_row.addWidget(preview_btn)
+
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
         form.addRow("Display name:", name_edit)
@@ -5403,6 +5415,7 @@ class AOYWindow(QMainWindow):
         form.addRow("Variant order:", variation_order)
         form.addRow("Model (catalog + world):", mesh_row)
         form.addRow("Surface texture (optional):", surface_row)
+        form.addRow("Two-tone surface:", colour_row)
         layout.addLayout(form)
 
         def template_item() -> dict | None:
@@ -5498,6 +5511,45 @@ class AOYWindow(QMainWindow):
         surface_clear.clicked.connect(
             lambda: (source_state.update(surface=""), surface_edit.clear()))
 
+        def swatch(button, key, label) -> None:
+            color = surface_colors[key]
+            button.setText(label)
+            button.setStyleSheet(
+                "background-color: rgb(%d, %d, %d)"
+                % (int(color[0] * 255), int(color[1] * 255), int(color[2] * 255)))
+
+        def pick_color(key, button, label) -> None:
+            color = surface_colors[key]
+            chosen = QColorDialog.getColor(
+                QColor(int(color[0] * 255), int(color[1] * 255), int(color[2] * 255)),
+                dialog, label)
+            if chosen.isValid():
+                surface_colors[key] = (chosen.redF(), chosen.greenF(), chosen.blueF())
+                swatch(button, key, label)
+
+        swatch(low_btn, "low", "Trunk colour")
+        swatch(high_btn, "high", "Leaf colour")
+        low_btn.clicked.connect(lambda: pick_color("low", low_btn, "Trunk colour"))
+        high_btn.clicked.connect(lambda: pick_color("high", high_btn, "Leaf colour"))
+
+        def preview_surface() -> None:
+            mesh = source_state["mesh"]
+            if not mesh:
+                QMessageBox.information(
+                    dialog, "Preview",
+                    "Upload an .obj or .stl model first (FBX cannot be previewed).")
+                return
+            try:
+                out = core.render_mesh_preview(
+                    mesh, Path(tempfile.gettempdir()) / "aoy_surface_preview.png",
+                    surface_colors["low"], surface_colors["high"])
+            except Exception as exc:  # noqa: BLE001 - report anything to the user
+                QMessageBox.warning(dialog, "Preview", str(exc))
+                return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+
+        preview_btn.clicked.connect(preview_surface)
+
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))
             description_edit.setPlainText(
@@ -5548,6 +5600,9 @@ class AOYWindow(QMainWindow):
             payload["icon_source"] = source_state["icon"]
             payload["mesh_source"] = source_state["mesh"]
             payload["surface_source"] = source_state["surface"]
+            if not source_state["surface"] and two_tone_check.isChecked():
+                payload["surface_low_color"] = list(surface_colors["low"])
+                payload["surface_high_color"] = list(surface_colors["high"])
             return payload
 
         def on_save() -> None:
