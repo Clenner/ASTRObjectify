@@ -11,6 +11,9 @@ tools/**/obj/
 /*.7z
 /*.tar.gz
 
+# Built mod packages are separate deliverables, never part of this app repo
+/*.pak
+
 # Python
 __pycache__/
 *.pyc
