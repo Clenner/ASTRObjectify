@@ -5423,6 +5423,10 @@ class AOYWindow(QMainWindow):
 
         preview_btn = QPushButton("Preview model...")
 
+        logic_state = {"graph": (edit_entry or {}).get("logic") or None}
+        logic_btn = QPushButton("Edit Logic (set)" if logic_state["graph"]
+                                else "Edit Logic...")
+
         form.addRow("Item logic:", logic_btn)
         form.addRow("Start from (optional):", template_combo)
         form.addRow("Item name (ID):", class_edit)
@@ -5563,6 +5567,14 @@ class AOYWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
 
         preview_btn.clicked.connect(preview_surface)
+
+        def edit_logic() -> None:
+            editor = NodeGraphDialog(logic_state["graph"], dialog)
+            if editor.exec() == QDialog.Accepted:
+                logic_state["graph"] = getattr(editor, "graph", None)
+                logic_btn.setText("Edit Logic (set)")
+
+        logic_btn.clicked.connect(edit_logic)
 
         if edit_entry and edit_item is not None:
             name_edit.setText(str(edit_item.get("name_text") or ""))

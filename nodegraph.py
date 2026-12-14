@@ -10,7 +10,7 @@ import json
 import core
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsItem,
     QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
