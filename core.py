@@ -541,6 +541,8 @@ def update_mod_metadata(workspace_path: str | Path,
 
 
 MASTER_ITEM_LIST = "/Game/Items/ItemTypes/MasterItemList"
+KNOWN_ITEM_LIST = "/Game/Items/ItemTypes/BaseGameInitialKnownItemList"
+BACKPACK_RAIL = "/Game/Items/BackpackRail"
 PRINTER_BACKPACK = "/Game/Items/BackpackRail"
 PRINTER_T1_SMALL = "/Game/Components_Small/Printer_Breadboards_T1"
 PRINTER_T2_MEDIUM = "/Game/Components_Medium/Printer_Breadboards_T2"
@@ -581,6 +583,9 @@ def scan_mod_assets(package_dir: str | Path) -> tuple[list[str], list[str]]:
     item_types: set[str] = set()
     blueprints: set[str] = set()
     for ref in _iter_package_refs(package_dir):
+        if ref.startswith(KIT_MOD_ROOT + "/"):
+            # Custom item blueprints are registered from the item plan.
+            continue
         if re.fullmatch(r"/Game/Mods/[A-Za-z0-9.]+/.+", ref):
             leaf = ref.rsplit("/", 1)[-1]
             if leaf.endswith("_IT"):
@@ -1114,8 +1119,11 @@ def _asset_exists_in_mod_or_game(ref: str, package: Path,
     if not text.startswith("/Game/"):
         return False
     if text.startswith("/Game/Mods/"):
-        target = package / "Game" / (text[len("/Game/"):] + ".uasset")
-        return target.is_file()
+        legacy = package / "Game" / (text[len("/Game/"):] + ".uasset")
+        if legacy.is_file():
+            return True
+        rel = _game_rel_from_object_path(text)
+        return bool(rel) and (package / rel).is_file()
     rel = item_asset_rel(text)
     if not rel:
         return False
@@ -1754,6 +1762,9 @@ def build_integrator_entries(item_types: Sequence[str],
     clean_it = sorted({ref for ref in item_types if isinstance(ref, str) and ref.startswith("/Game/")})
     if clean_it:
         entries[MASTER_ITEM_LIST] = {"ItemTypes": clean_it}
+        # Registering the item as known at game start keeps it visible in the
+        # printer drum instead of waiting for a research unlock that cannot exist.
+        entries[KNOWN_ITEM_LIST] = {"ItemTypes": clean_it}
     small: list[str] = []
     medium: list[str] = []
     large: list[str] = []
@@ -3889,12 +3900,12 @@ def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
 
 def sync_custom_item_integrator(workspace_path, plan: dict,
                                 root: str | Path | None = None) -> None:
-    """Register custom items through the mod integrator's item list entries.
+    """Register the plan's custom items through the mod integrator.
 
-    The game's own MasterItemList asset must not be shipped by the mod: the
-    mod loader rebuilds it while integrating every mod. Adding the item to the
-    metadata instead lets the loader inject it and copy it into the known-item
-    lists automatically. Stale entries for deleted items are pruned here.
+    Custom items are real blueprint pairs under ``/Game/Mods/AOY/<mod>/``. The
+    ItemType goes into the master + known item lists and the PhysicalItem
+    blueprint goes into the backpack printer, mirroring the documented manual
+    workflow. Refsthat this plan no longer owns are pruned.
     """
     workspace = _resolve_workspace(workspace_path, root)
     rebuild_integrator(workspace, root)
@@ -3902,103 +3913,117 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     data = _load_package_metadata(path)
     integrator = data.get("integrator")
     if not isinstance(integrator, dict):
-        return
+        integrator = {}
     entries = integrator.get("item_list_entries")
     if not isinstance(entries, dict):
-        return
-    props = entries.get(MASTER_ITEM_LIST)
-    if not isinstance(props, dict):
-        return
-    refs = props.get("ItemTypes")
-    if not isinstance(refs, list):
-        return
-    valid = set()
-    for entry in plan.get("items") or []:
-        class_name = str(entry.get("class_name") or entry.get("id") or "")
-        if class_name:
-            valid.add(f"/Game/Items/ItemTypes/AOYCustom/{class_name}")
-    prefix = "/Game/Items/ItemTypes/AOYCustom/"
-    props["ItemTypes"] = sorted(
-        {ref for ref in refs
-         if isinstance(ref, str)
-         and (not ref.startswith(prefix) or ref in valid)})
+        entries = {}
+
+    it_refs = sorted({str(item.get("it_ref") or "").strip()
+                      for item in plan.get("items") or []
+                      if str(item.get("it_ref") or "").strip()})
+    bp_refs = sorted({str(item.get("bp_ref") or "").strip()
+                      for item in plan.get("items") or []
+                      if str(item.get("bp_ref") or "").strip()})
+
+    def merge(target: str, prop: str, refs: list[str], prefix: str) -> None:
+        current = entries.get(target)
+        if not isinstance(current, dict):
+            current = {}
+        kept = [r for r in current.get(prop) or []
+                if isinstance(r, str) and not r.startswith(prefix)]
+        current[prop] = sorted(set(kept) | set(refs))
+        entries[target] = current
+
+    prefix = KIT_MOD_ROOT + "/"
+    merge(MASTER_ITEM_LIST, "ItemTypes", it_refs, prefix)
+    merge(KNOWN_ITEM_LIST, "ItemTypes", it_refs, prefix)
+    merge(BACKPACK_RAIL, "PrinterComponent.Blueprints", bp_refs, prefix)
+    if not entries[MASTER_ITEM_LIST].get("ItemTypes"):
+        entries.pop(MASTER_ITEM_LIST, None)
+    if not entries[KNOWN_ITEM_LIST].get("ItemTypes"):
+        entries.pop(KNOWN_ITEM_LIST, None)
+    if not entries[BACKPACK_RAIL].get("PrinterComponent.Blueprints"):
+        entries.pop(BACKPACK_RAIL, None)
+    integrator["item_list_entries"] = entries
+    data["integrator"] = integrator
     _write_json(path, data)
+
+
+def _kit_spec_from_changes(changes: dict, name: str) -> dict:
+    """Normalise UI create/edit changes into a kit build spec."""
+    recipe = changes.get("recipe")
+    if not isinstance(recipe, list) or not recipe:
+        recipe = [{"item_path": "/Game/Items/ItemTypes/Minables/Organic/Organic",
+                   "count": 1}]
+    return {
+        "display_name": str(changes.get("name") or name),
+        "description": str(changes.get("description") or ""),
+        "tooltip_subtitle": changes.get("tooltip_subtitle"),
+        "icon_source": str(changes.get("icon_source") or "").strip(),
+        "icon_object": str(changes.get("icon") or "").strip(),
+        "mesh_source": str(changes.get("mesh_source") or "").strip(),
+        "mesh_object": str(changes.get("catalog_mesh")
+                           or changes.get("model") or "").strip(),
+        "mesh_scale": changes.get("mesh_scale"),
+        "category": str(changes.get("category") or "").strip(),
+        "category_sequence": changes.get("category_sequence", 0),
+        "variation_sequence": changes.get("variation_sequence", 0),
+        "recipe": recipe,
+        "creative_packaged": bool(changes.get("creative_packaged", False)),
+        "unlock_cost": changes.get("unlock_cost", 0),
+    }
+
+
+def clear_custom_item_alt_recipe(asset_path, class_name: str) -> None:
+    """Drop the alternative construction recipe a cloned item inherits.
+
+    Clones keep their template's ``AltConstructionRecipe``, which would offer a
+    second, unintended way to craft the item. The game exposes only
+    ``ConstructionRecipe``, so the leftover is cleared instead of edited.
+    """
+    try:
+        _aoytrade_json(
+            "array-clear", Path(asset_path),
+            f"Default__{class_name}_C.AltConstructionRecipe.Ingredients")
+    except (OSError, ValueError):
+        pass
 
 
 def create_custom_item(workspace_path, template_rel: str, class_name: str,
                        changes: dict, root: str | Path | None = None) -> dict:
-    """Clone a template item into a mod-owned item and register it."""
+    """Create a custom item as real ModdingKit blueprints and register it.
+
+    ``template_rel`` is accepted for backwards compatibility but ignored: items
+    are no longer cloned. A renamed clone of a BlueprintGeneratedClass does not
+    survive loading in game, so a fresh ``PhysicalItem`` + ``ItemType`` blueprint
+    pair is built in the Astroneer ModdingKit, cooked there, and staged here.
+    """
     workspace = _resolve_workspace(workspace_path, root)
     name = _validate_new_item_class(class_name)
     plan = read_item_plan(workspace, root)
     if any(str(entry.get("id")) == name for entry in plan["items"]):
         raise ValueError(f"A custom item named {name} already exists.")
-    template_rel = str(template_rel or "").replace("\\", "/")
-    source = _game_content_file(template_rel, root)
-    if not source.is_file():
-        raise FileNotFoundError(f"Template item not found: {template_rel}")
 
-    target_rel = _custom_item_rel(name)
-    target = mod_game_asset(workspace, target_rel, root)
-    if target.is_file():
-        raise FileExistsError(f"An item asset already exists: {target_rel}")
-    _copy_asset_with_siblings(source, target)
-    _aoytrade_json("item-clone", target, name, timeout=300)
-
-    payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
-    payload.setdefault("name", name)
-    if not str(payload.get("name") or "").strip():
-        payload["name"] = name
-    # A clone of a variant (canister, augment, ...) would otherwise stay
-    # hidden inside its base item's variant list.
-    payload["standalone"] = True
-    _write_item_settings(target, payload)
-
-    scan = _scan_staged_item(target, root)
-    actor_rel = ""
-    pickup = str(scan.get("pickup_actor") or "")
-    if pickup:
-        template_actor_rel = _game_rel_from_object_path(pickup)
-        source_actor = _game_content_file(template_actor_rel, root)
-        if source_actor.is_file():
-            actor_rel = _custom_actor_rel(name)
-            actor_target = mod_game_asset(workspace, actor_rel, root)
-            if not actor_target.is_file():
-                _copy_asset_with_siblings(source_actor, actor_target)
-                _aoytrade_json("item-clone", actor_target, f"{name}Actor",
-                               timeout=300)
-            item_class_path = f"/Game/Items/ItemTypes/AOYCustom/{name}/{name}_C"
-            actor_class_path = (f"/Game/Items/ItemTypes/AOYCustom/Actors/"
-                                f"{name}Actor/{name}Actor_C")
-            _aoytrade_json("item-link", target, actor_target, item_class_path,
-                           actor_class_path, timeout=300)
-        else:
-            actor_rel = ""
-
-    # Re-scan so pickup_actor points at the cloned actor, not the template.
-    scan = _scan_staged_item(target, root)
-    model = str(changes.get("model") or "").strip()
-    if model and actor_rel:
-        set_actor_model(workspace, actor_rel, model, root)
-    material = str(changes.get("material") or "").strip()
-    if material:
-        for mesh_path in (str(payload.get("catalog_mesh") or ""), model):
-            if mesh_path.startswith("/Game/AOYMeshes/"):
-                set_mesh_material(workspace, mesh_path, material, root)
+    spec = _kit_spec_from_changes(changes, name)
+    built = build_kit_item(workspace, name, spec, root)
     entry = {
         "id": name,
         "class_name": name,
-        "asset_rel": target_rel,
-        "template_rel": template_rel,
-        "display_name": str(payload.get("name") or name),
-        "icon": str(changes.get("icon") or ""),
-        "pickup_actor": str(scan.get("pickup_actor") or ""),
-        "actor_rel": actor_rel,
-        "recipe_export": f"Default__{name}_C",
-        "catalog_mesh": str(payload.get("catalog_mesh") or ""),
-        "model": model,
-        "texture": str(changes.get("texture") or ""),
-        "material": material,
+        "asset_rel": built["it_rel"],
+        "actor_rel": built["bp_rel"],
+        "it_ref": built["it_ref"],
+        "bp_ref": built["bp_ref"],
+        "display_name": spec["display_name"],
+        "description": spec["description"],
+        "icon": spec.get("icon_source") or spec.get("icon_object") or "",
+        "icon_source": spec.get("icon_source") or "",
+        "mesh_source": spec.get("mesh_source") or "",
+        "mesh_scale": spec.get("mesh_scale"),
+        "catalog_mesh": spec.get("mesh_object") or "",
+        "model": spec.get("mesh_object") or "",
+        "category": spec.get("category") or "",
+        "recipe": spec.get("recipe"),
+        "recipe_export": f"Default__{name}_IT_C",
     }
     plan["items"].append(entry)
     sync_custom_item_integrator(workspace, plan, root)
@@ -4008,52 +4033,49 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
 
 def update_custom_item(workspace_path, item_id: str, changes: dict,
                        root: str | Path | None = None) -> dict:
-    """Update the display fields of an existing custom item."""
+    """Rebuild a custom item with new display settings."""
     workspace = _resolve_workspace(workspace_path, root)
     plan = read_item_plan(workspace, root)
     entry = next((item for item in plan["items"]
                   if str(item.get("id")) == item_id), None)
     if entry is None:
         raise ValueError(f"No custom item named {item_id}.")
-    payload = {key: changes[key] for key in ITEM_EDITOR_FIELDS if key in changes}
-    if not payload and not any(key in changes
-                               for key in ("model", "texture", "material")):
-        raise ValueError("Nothing to change.")
-    if payload:
-        staged = mod_game_asset(workspace, entry["asset_rel"], root)
-        if not staged.is_file():
-            raise FileNotFoundError(
-                f"Custom item asset is missing: {entry['asset_rel']}")
-        _write_item_settings(staged, payload)
-    if "name" in payload:
-        entry["display_name"] = str(payload["name"] or entry.get("display_name"))
-    if "icon" in payload:
-        entry["icon"] = str(payload.get("icon") or "")
-    if "catalog_mesh" in payload:
-        entry["catalog_mesh"] = str(payload.get("catalog_mesh") or "")
-    if "model" in changes:
-        model = str(changes.get("model") or "").strip()
-        actor_rel = str(entry.get("actor_rel") or "")
-        if model:
-            if not actor_rel:
-                raise ValueError("This custom item has no actor to change.")
-            set_actor_model(workspace, actor_rel, model, root)
-        entry["model"] = model
-    if "texture" in changes:
-        entry["texture"] = str(changes.get("texture") or "")
-    if "material" in changes:
-        entry["material"] = str(changes.get("material") or "")
-    if any(key in changes for key in ("texture", "material", "model",
-                                      "catalog_mesh")):
-        material = str(entry.get("material") or "").strip() \
-            or DEFAULT_MESH_MATERIAL
-        for key in ("catalog_mesh", "model"):
-            mesh_path = str(entry.get(key) or "").strip()
-            if mesh_path.startswith("/Game/AOYMeshes/"):
-                try:
-                    set_mesh_material(workspace, mesh_path, material, root)
-                except (OSError, ValueError, FileNotFoundError):
-                    pass
+    merged = {
+        "name": changes.get("name", entry.get("display_name")),
+        "description": changes.get("description", entry.get("description")),
+        "tooltip_subtitle": changes.get("tooltip_subtitle"),
+        "icon": changes.get("icon", entry.get("icon")),
+        "icon_source": changes.get("icon_source", entry.get("icon_source")),
+        "mesh_source": changes.get("mesh_source", entry.get("mesh_source")),
+        "mesh_scale": changes.get("mesh_scale", entry.get("mesh_scale")),
+        "catalog_mesh": changes.get("catalog_mesh", entry.get("catalog_mesh")),
+        "model": changes.get("model", entry.get("model")),
+        "category": changes.get("category", entry.get("category")),
+        "category_sequence": changes.get("category_sequence", 0),
+        "variation_sequence": changes.get("variation_sequence", 0),
+        "recipe": changes.get("recipe") or entry.get("recipe"),
+        "creative_packaged": changes.get("creative_packaged", False),
+        "unlock_cost": changes.get("unlock_cost", 0),
+    }
+    class_name = str(entry.get("class_name") or item_id)
+    spec = _kit_spec_from_changes(merged, class_name)
+    built = build_kit_item(workspace, class_name, spec, root)
+    entry.update({
+        "asset_rel": built["it_rel"],
+        "actor_rel": built["bp_rel"],
+        "it_ref": built["it_ref"],
+        "bp_ref": built["bp_ref"],
+        "display_name": spec["display_name"],
+        "description": spec["description"],
+        "icon": spec.get("icon_source") or spec.get("icon_object") or "",
+        "icon_source": spec.get("icon_source") or "",
+        "mesh_source": spec.get("mesh_source") or "",
+        "mesh_scale": spec.get("mesh_scale"),
+        "catalog_mesh": spec.get("mesh_object") or "",
+        "model": spec.get("mesh_object") or "",
+        "category": spec.get("category") or "",
+        "recipe": spec.get("recipe"),
+    })
     write_item_plan(workspace, plan, root)
     return entry
 
@@ -4072,21 +4094,16 @@ def delete_custom_item(workspace_path, item_id: str,
     removed: list[str] = []
     if package_name:
         package = (workspace / package_name).resolve()
-        rels_to_delete = [str(entry.get("asset_rel") or "")]
-        rels_to_delete.append(str(entry.get("actor_rel") or ""))
-        for rel in rels_to_delete:
-            rel = rel.replace("\\", "/")
-            if not rel:
-                continue
-            target = package / rel
-            if package not in target.parents or not target.parent.is_dir():
-                continue
-            for sibling in target.parent.glob(target.stem + ".*"):
+        class_name = str(entry.get("class_name") or item_id)
+        folder = package / "Astro" / "Content" / "Mods" / "AOY" / _kit_module_name(
+            str(metafile.get("mod_name") or ""))
+        if folder.is_dir() and package in folder.parents:
+            for sibling in sorted(folder.glob(class_name + "*")):
                 if sibling.is_file() and not sibling.is_symlink():
                     removed.append(sibling.relative_to(package).as_posix())
                     sibling.unlink()
             try:
-                target.parent.rmdir()
+                folder.rmdir()
             except OSError:
                 pass
     plan["items"] = [item for item in plan["items"]
@@ -5040,6 +5057,40 @@ def aoy_asset_project(root: str | Path | None = None) -> Path:
     return project.resolve()
 
 
+def aoy_kit_project(root: str | Path | None = None) -> Path:
+    """Path to the Astroneer ModdingKit project (game-aligned host project).
+
+    Custom items must be real ``PhysicalItem``/``ItemType`` blueprints, and
+    those parent classes only exist in the ModdingKit. The kit is resolved from
+    ``AOY_KIT_PROJECT``, the repo's ``local/kit_project.txt`` pointer, or a
+    ``local/ModdingKit`` checkout.
+    """
+    base = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
+    candidates: list[Path] = []
+    env = os.environ.get("AOY_KIT_PROJECT")
+    if env:
+        candidates.append(Path(env))
+    pointer = base / "local" / "kit_project.txt"
+    if pointer.is_file():
+        try:
+            text = pointer.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            candidates.append(Path(text))
+    candidates.append(base / "local" / "ModdingKit" / "Astro.uproject")
+    for candidate in candidates:
+        candidate = candidate.expanduser().resolve()
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        "Astroneer ModdingKit project was not found. Set AOY_KIT_PROJECT to "
+        "the kit's Astro.uproject, or write its path to local/kit_project.txt.")
+
+
+KIT_MOD_ROOT = "/Game/Mods/AOY"
+
+
 def _safe_asset_name(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "")).strip("_")
     if not cleaned:
@@ -5053,7 +5104,8 @@ def import_png_as_texture(png_path: str | Path, name: str,
                           project_file: str | Path | None = None,
                           ue_cmd: str | Path | None = None,
                           timeout: int = 900,
-                          package: str = TEXTURE_ICON_PACKAGE) -> dict:
+                          package: str = TEXTURE_ICON_PACKAGE,
+                          lod_group: str = "ui") -> dict:
     """Import a PNG into the host project as a Texture2D with UE4 Python."""
     import tempfile
     project = _resolve_project(project_file or aoy_asset_project())
@@ -5064,9 +5116,12 @@ def import_png_as_texture(png_path: str | Path, name: str,
     asset_name = _safe_asset_name(name)
     package = str(package or TEXTURE_ICON_PACKAGE).rstrip("/")
     package_leaf = package.rsplit("/", 1)[-1]
+    group = "TEXTUREGROUP_WORLD" if str(lod_group).lower() == "world" else "TEXTUREGROUP_UI"
+    mips = "TMGS_SIMPLE_AVERAGE" if group == "TEXTUREGROUP_WORLD" else "TMGS_NO_MIPMAPS"
     python = (
         "import os\n"
         "import unreal\n"
+        "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()\n"
         "task = unreal.AssetImportTask()\n"
         f"task.filename = {source.as_posix()!r}\n"
         f"task.destination_path = {package!r}\n"
@@ -5075,6 +5130,26 @@ def import_png_as_texture(png_path: str | Path, name: str,
         "task.save = True\n"
         "task.replace_existing = True\n"
         "unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
+        "try:\n"
+        f"    asset_path = {package!r} + '/' + {asset_name!r}\n"
+        "    texture = unreal.load_asset(asset_path)\n"
+        "    if texture is None:\n"
+        "        raise RuntimeError('Texture was not imported: ' + asset_path)\n"
+        "    texture.set_editor_property('srgb', True)\n"
+        "    texture.set_editor_property('never_stream', True)\n"
+        "    texture.set_editor_property('compression_settings',\n"
+        "        unreal.TextureCompressionSettings.TC_BC7)\n"
+        f"    texture.set_editor_property('lod_group',\n"
+        f"        getattr(unreal.TextureGroup, {group!r}))\n"
+        f"    texture.set_editor_property('mip_gen_settings',\n"
+        f"        getattr(unreal.TextureMipGenSettings, {mips!r}))\n"
+        "    saved = unreal.EditorLoadingAndSavingUtils.save_packages(\n"
+        "        [texture.get_outermost()], False)\n"
+        "    if not saved:\n"
+        "        raise RuntimeError('Texture settings could not be saved')\n"
+        "except Exception as exc:\n"
+        "    print('AOYTextureError: %r' % (exc,), flush=True)\n"
+        "    os._exit(1)\n"
         "os._exit(0)\n"
     )
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
@@ -5085,7 +5160,7 @@ def import_png_as_texture(png_path: str | Path, name: str,
         command = [
             str(editor), str(project),
             f"-ExecCmds=py {script.as_posix()}",
-            "-EnablePlugins=PythonScriptPlugin",
+            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
             "-DisablePlugins=AssetGenerator,AssetDumper",
             "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
         ]
@@ -5114,6 +5189,10 @@ def cook_texture_project(project_file: str | Path | None = None,
                          timeout: int = 900) -> subprocess.CompletedProcess[str]:
     """Cook the host project so its Texture2D assets become game-ready."""
     project = _resolve_project(project_file or aoy_asset_project())
+    cooked_root = (project.parent / "Saved" / "Cooked" / "WindowsNoEditor"
+                   / project.stem)
+    if cooked_root.exists():
+        shutil.rmtree(cooked_root, ignore_errors=True)
     result = cook_project(
         project, ue_cmd=ue_cmd, target_platform="WindowsNoEditor",
         cook_all=True,
@@ -5161,6 +5240,7 @@ def create_texture_material(texture_object_path: str, name: str,
     python = (
         "import os\n"
         "import unreal\n"
+        "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()\n"
         "try:\n"
         f"    texture = unreal.load_asset({texture_path!r})\n"
         "    if texture is None:\n"
@@ -5180,7 +5260,7 @@ def create_texture_material(texture_object_path: str, name: str,
         "    unreal.EditorAssetLibrary.save_asset(\n"
         "        material.get_path_name(), only_if_is_dirty=False)\n"
         "except Exception as exc:\n"
-        "    print('AOYMaterialError: %r' % (exc,))\n"
+        "    print('AOYMaterialError: %r' % (exc,), flush=True)\n"
         "    os._exit(1)\n"
         "os._exit(0)\n"
     )
@@ -5225,7 +5305,7 @@ def build_surface_material(workspace_path: str | Path, png_path: str | Path,
     workspace = _resolve_workspace(workspace_path)
     texture = import_png_as_texture(
         png_path, f"{name}_Tex", project_file=project_file, ue_cmd=ue_cmd,
-        timeout=timeout, package=TEXTURE_SURFACE_PACKAGE)
+        timeout=timeout, package=TEXTURE_SURFACE_PACKAGE, lod_group="world")
     material = create_texture_material(
         texture["object_path"], name, project_file=project_file,
         ue_cmd=ue_cmd, timeout=timeout)
@@ -5258,7 +5338,7 @@ def build_surface_material(workspace_path: str | Path, png_path: str | Path,
 
 
 MESH_PACKAGE = "/Game/AOYMeshes"
-DEFAULT_MESH_MATERIAL = "/Game/Materials/modules/module_base_01/module_base_01"
+DEFAULT_MESH_MATERIAL = "/Game/Materials/modules/module_base_01"
 
 
 def fill_mesh_materials(workspace_path, mesh_object_path: str,
@@ -5304,6 +5384,23 @@ def import_mesh_as_static_mesh(mesh_path: str | Path, name: str,
         "task.save = True\n"
         "task.replace_existing = True\n"
         "unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
+        # Shipping builds strip /Script/NavigationSystem, so a cooked mesh that
+        # still carries a NavCollision export fails to load in game (the item
+        # then renders with no mesh and can crash). Turn navigation data off
+        # before cooking so the cooker emits no NavCollision sub-object.
+        "try:\n"
+        "    paths = list(task.imported_object_paths or [])\n"
+        "    if not paths:\n"
+        f"        paths = unreal.EditorAssetLibrary.list_assets({MESH_PACKAGE!r})\n"
+        "    for path in paths:\n"
+        "        asset = unreal.load_asset(path)\n"
+        "        if isinstance(asset, unreal.StaticMesh):\n"
+        "            asset.set_editor_property('has_navigation_data', False)\n"
+        "            unreal.EditorLoadingAndSavingUtils.save_packages(\n"
+        "                [asset.get_outermost()], False)\n"
+        "except Exception as exc:\n"
+        "    print('AOYMeshNavError: %r' % (exc,), flush=True)\n"
+        "    os._exit(1)\n"
         "os._exit(0)\n"
     )
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
@@ -5387,7 +5484,8 @@ def set_mesh_material(workspace_path, mesh_object_path: str,
 def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
                       name: str, project_file: str | Path | None = None,
                       ue_cmd: str | Path | None = None,
-                      timeout: int = 900) -> dict:
+                      timeout: int = 900,
+                      assign_material: bool = True) -> dict:
     """Import a mesh, cook it and stage the cooked StaticMesh into a mod."""
     workspace = _resolve_workspace(workspace_path)
     imported = import_mesh_as_static_mesh(mesh_path, name,
@@ -5406,11 +5504,12 @@ def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
         target = dest_dir / source.name
         shutil.copy2(source, target)
         staged.append(str(target))
-    try:
-        fill_mesh_materials(workspace, imported["object_path"])
-    except (OSError, ValueError):
-        # A mesh with its own materials is fine; this only fills empty slots.
-        pass
+    if assign_material:
+        try:
+            fill_mesh_materials(workspace, imported["object_path"])
+        except (OSError, ValueError):
+            # A mesh with its own materials is fine; this only fills empty slots.
+            pass
     return {
         "object_path": imported["object_path"],
         "name": imported["name"],
@@ -5441,6 +5540,239 @@ def build_texture_icon(workspace_path: str | Path, png_path: str | Path, name: s
     return {
         "object_path": imported["object_path"],
         "name": imported["name"],
+        "files": staged,
+    }
+
+
+def _kit_module_name(mod_name: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_]", "", str(mod_name or "")) or "Mod"
+    return safe
+
+
+def _kit_package_path(mod_name: str) -> str:
+    return f"{KIT_MOD_ROOT}/{_kit_module_name(mod_name)}"
+
+
+def _bp_class_object_path(object_path: str) -> str:
+    """Turn an item object path into the BlueprintGeneratedClass path."""
+    text = str(object_path or "").replace("\\", "/").rstrip("/")
+    parts = text.split("/")
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        parts = parts[:-1]
+    if not parts:
+        return ""
+    return "/".join(parts) + "." + parts[-1] + "_C"
+
+
+def _kit_item_script(package: str, class_name: str, spec: dict,
+                     result_path: str) -> str:
+    """Build the UE Python that creates a PhysicalItem + ItemType in the kit."""
+    q = repr
+    lines = [
+        "import json, os",
+        "import unreal",
+        "result = {'ok': False, 'error': ''}",
+        "try:",
+        "    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
+        "    at = unreal.AssetToolsHelpers.get_asset_tools()",
+        f"    PKG = {q(package)}",
+        f"    NAME = {q(class_name)}",
+        "    def imp(src, name):",
+        "        t = unreal.AssetImportTask()",
+        "        t.filename = src; t.destination_path = PKG; t.destination_name = name",
+        "        t.automated = True; t.save = True; t.replace_existing = True",
+        "        at.import_asset_tasks([t])",
+        "        return unreal.load_asset(PKG + '/' + name)",
+        "    if unreal.EditorAssetLibrary.does_directory_exist(PKG):",
+        "        for p in list(unreal.EditorAssetLibrary.list_assets(PKG, True, False)):",
+        "            leaf = p.rsplit('/', 1)[-1].split('.')[0]",
+        "            if leaf.startswith(NAME):",
+        "                unreal.EditorAssetLibrary.delete_asset(p)",
+    ]
+    mesh_source = str(spec.get("mesh_source") or "").strip()
+    mesh_object = str(spec.get("mesh_object") or "").strip()
+    icon_source = str(spec.get("icon_source") or "").strip()
+    icon_object = str(spec.get("icon_object") or "").strip()
+    if mesh_source:
+        lines += [
+            f"    mesh = imp({q(mesh_source)}, {q(class_name + 'Mesh')})",
+            "    mesh.set_editor_property('has_navigation_data', False)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages([mesh.get_outermost()], False)",
+        ]
+    elif mesh_object:
+        lines.append(f"    mesh = unreal.load_asset({q(mesh_object)})")
+    else:
+        lines.append("    mesh = None")
+    if icon_source:
+        lines += [
+            f"    icon = imp({q(icon_source)}, {q(class_name + 'Icon')})",
+            "    icon.set_editor_property('never_stream', True)",
+            "    icon.set_editor_property('compression_settings', "
+            "unreal.TextureCompressionSettings.TC_BC7)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages([icon.get_outermost()], False)",
+        ]
+    elif icon_object:
+        lines.append(f"    icon = unreal.load_asset({q(icon_object)})")
+    else:
+        lines.append("    icon = None")
+    lines += [
+        "    fac = unreal.BlueprintFactory()",
+        "    fac.set_editor_property('parent_class', unreal.PhysicalItem)",
+        f"    bp = at.create_asset({q(class_name + '_BP')}, PKG, unreal.Blueprint, fac)",
+        f"    gen = unreal.load_object(None, PKG + '/{class_name}_BP.{class_name}_BP_C')",
+        "    cdo = unreal.get_default_object(gen)",
+        "    smc = cdo.get_editor_property('StaticMeshComponent')",
+        "    if mesh is not None:",
+        "        smc.set_editor_property('static_mesh', mesh)",
+    ]
+    scale = spec.get("mesh_scale")
+    if scale:
+        s = float(scale)
+        lines += [
+            f"        smc.set_editor_property('relative_scale3d', "
+            f"unreal.Vector({s}, {s}, {s}))",
+        ]
+    lines += [
+        "    itfac = unreal.BlueprintFactory()",
+        "    itfac.set_editor_property('parent_class', unreal.ItemType)",
+        f"    itbp = at.create_asset({q(class_name + '_IT')}, PKG, unreal.Blueprint, itfac)",
+        f"    itgen = unreal.load_object(None, PKG + '/{class_name}_IT.{class_name}_IT_C')",
+        "    itcdo = unreal.get_default_object(itgen)",
+        "    itcdo.set_editor_property('PickupActor', gen)",
+        "    item_comp = cdo.get_editor_property('ItemComponent')",
+        "    item_comp.set_editor_property('ItemType', itgen)",
+        "    if icon is not None:",
+        "        itcdo.set_editor_property('WidgetIcon', icon)",
+        "        itcdo.set_editor_property('CrateOverlayTexture', icon)",
+        f"    itcdo.set_editor_property('Name', unreal.Text({q(spec.get('display_name') or class_name)}))",
+        f"    itcdo.set_editor_property('AllCapsName', unreal.Text({q(str(spec.get('display_name') or class_name).upper())}))",
+        f"    itcdo.set_editor_property('TooltipSubtitle', unreal.Text({q(spec.get('tooltip_subtitle') or 'AOY Item')}))",
+        f"    itcdo.set_editor_property('Description', unreal.Text({q(spec.get('description') or '')}))",
+        "    itcdo.set_editor_property('bCanBeScrapped', True)",
+        "    cat = unreal.new_object(unreal.ItemCatalogData, itcdo)",
+        "    if mesh is not None:",
+        "        cat.set_editor_property('CatalogMesh', mesh)",
+        f"    cat.set_editor_property('CategorySequenceNumber', {int(spec.get('category_sequence') or 0)})",
+        f"    cat.set_editor_property('VariationSequenceNumber', {int(spec.get('variation_sequence') or 0)})",
+        f"    cat.set_editor_property('UnlockCost', {int(spec.get('unlock_cost') or 0)})",
+        f"    cat.set_editor_property('bCreativeSpawnPackaged', {bool(spec.get('creative_packaged', False))})",
+    ]
+    category = str(spec.get("category") or "").strip()
+    if category:
+        lines += [
+            f"    category = unreal.load_asset({q(category)})",
+            "    if category is not None:",
+            "        cat.set_editor_property('Category', category)",
+        ]
+    lines += [
+        "    itcdo.set_editor_property('CatalogData', cat)",
+        "    rec = unreal.Recipe()",
+        "    ings = []",
+    ]
+    for ingredient in spec.get("recipe") or []:
+        item_path = str(ingredient.get("item_path") or "").strip()
+        count = float(ingredient.get("count") or 1)
+        if not item_path:
+            continue
+        lines += [
+            f"    cls = unreal.load_object(None, {q(_bp_class_object_path(item_path))})",
+            "    ing = unreal.ItemRecipeIngredient()",
+            "    ing.set_editor_property('ItemType', cls)",
+            f"    ing.set_editor_property('Count', {count})",
+            "    ings.append(ing)",
+        ]
+    lines += [
+        "    rec.set_editor_property('Ingredients', ings)",
+        "    itcdo.set_editor_property('ConstructionRecipe', rec)",
+        "    unreal.EditorLoadingAndSavingUtils.save_packages(",
+        "        [bp.get_outermost(), itbp.get_outermost()], False)",
+        "    result['ok'] = True",
+        "except Exception as exc:",
+        "    result['error'] = repr(exc)",
+        "with open(" + q(result_path) + ", 'w', encoding='utf-8') as fh:",
+        "    json.dump(result, fh)",
+        "os._exit(0 if result['ok'] else 1)",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def build_kit_item(workspace_path, class_name: str, spec: dict,
+                   root: str | Path | None = None,
+                   timeout: int = 1800) -> dict:
+    """Create a custom item as real PhysicalItem/ItemType blueprints.
+
+    The assets are built in the Astroneer ModdingKit (which owns the game's
+    ``PhysicalItem``/``ItemType`` classes), cooked, and staged into the mod
+    package under ``Astro/Content/Mods/AOY/<mod>/``.
+    """
+    import tempfile
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    mod_name = str(metafile.get("mod_name") or "Mod")
+    package_folder = str(metafile.get("package_folder") or "")
+    if not package_folder:
+        raise FileNotFoundError("The mod has no package folder yet.")
+    package = _kit_package_path(mod_name)
+    project = _resolve_project(aoy_kit_project(root))
+    editor = _resolve_editor(None)
+
+    temp_root = Path(tempfile.mkdtemp(prefix="aoy-kit-"))
+    script = temp_root / "build_item.py"
+    result_file = temp_root / "result.json"
+    try:
+        script.write_text(_kit_item_script(package, class_name, spec,
+                                           result_file.as_posix()),
+                          encoding="utf-8")
+        command = [
+            str(editor), str(project),
+            f"-ExecCmds=py {script.as_posix()}",
+            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+            "-DisablePlugins=AssetGenerator,AssetDumper",
+            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+        ]
+        run = _run(command, timeout)
+        if not result_file.is_file():
+            detail = (run.stdout or "").strip().splitlines()
+            message = detail[-1] if detail else f"exit code {run.returncode}"
+            raise OSError(f"ModdingKit item build failed: {message}")
+        result = json.loads(result_file.read_text(encoding="utf-8"))
+        if not result.get("ok"):
+            raise OSError(f"ModdingKit item build failed: {result.get('error')}")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    rel = package[len("/Game/"):]
+    cooked_root = (project.parent / "Saved" / "Cooked" / "WindowsNoEditor"
+                   / project.stem / "Content" / rel)
+    # Remove stale cooked output so only the current item's files are staged.
+    shutil.rmtree(cooked_root, ignore_errors=True)
+    cook = cook_project(project, target_platform="WindowsNoEditor", cook_all=False,
+                        extra=[f"-CookPackages={package}"], timeout=timeout)
+    if cook.returncode != 0:
+        detail = (cook.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {cook.returncode}"
+        raise OSError(f"ModdingKit cook failed: {message}")
+
+    cooked = sorted(p for p in cooked_root.glob("*") if p.is_file()) \
+        if cooked_root.is_dir() else []
+    if not cooked:
+        raise OSError("ModdingKit cooked no files for the custom item.")
+    dest_rel = f"Astro/Content/{rel}"
+    dest_dir = mod_game_asset(workspace, dest_rel + "/" + cooked[0].name,
+                              root).parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    staged = []
+    for source in cooked:
+        target = dest_dir / source.name
+        shutil.copy2(source, target)
+        staged.append(str(target))
+    return {
+        "package": package,
+        "package_folder": dest_rel,
+        "it_ref": f"{package}/{class_name}_IT",
+        "bp_ref": f"{package}/{class_name}_BP",
+        "it_rel": f"{dest_rel}/{class_name}_IT.uasset",
+        "bp_rel": f"{dest_rel}/{class_name}_BP.uasset",
         "files": staged,
     }
 

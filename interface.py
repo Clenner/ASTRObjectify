@@ -5493,49 +5493,20 @@ class AOYWindow(QMainWindow):
         texture_clear.clicked.connect(texture_edit.clear)
         texture_state = {"texture": str(edit_entry.get("texture") or "")
                          if edit_entry else ""}
+        # Local source files are imported into the ModdingKit when the item is
+        # built, so nothing is cooked until Save is pressed.
+        source_state = {
+            "icon": str((edit_entry or {}).get("icon_source") or ""),
+            "mesh": str((edit_entry or {}).get("mesh_source") or ""),
+        }
 
         def upload_icon() -> None:
             png, _selected = QFileDialog.getOpenFileName(
                 dialog, "Choose PNG", "", "PNG images (*.png)")
             if not png:
                 return
-            icon_name = sanitize(Path(png).stem)
-            duplicate = any(
-                str(entry.get("icon") or "").rstrip("/").endswith(
-                    "/" + icon_name)
-                for entry in plan.get("items") or [])
-            if duplicate:
-                icon_name = icon_name + "_" + str(len(plan.get("items") or []) + 1)
-            progress = QProgressDialog(
-                "Importing and cooking the icon with Unreal Engine 4.27.\n"
-                "The first one can take about a minute...",
-                "", 0, 0, dialog)
-            progress.setWindowTitle("Upload PNG")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _IconCookWorker(self.active_mod, png, icon_name, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Could Not Build Icon",
-                                     str(outcome["error"]))
-                return
-            result = outcome.get("result")
-            if result is None:
-                return
-            icon_edit.setText(result["object_path"])
-            QMessageBox.information(
-                dialog, "Icon Ready",
-                f"Staged {len(result['files'])} cooked texture file(s).")
+            source_state["icon"] = png
+            icon_edit.setText(Path(png).name)
 
         icon_upload.clicked.connect(upload_icon)
 
@@ -5544,37 +5515,8 @@ class AOYWindow(QMainWindow):
                 dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
             if not mesh:
                 return
-            mesh_name = sanitize(Path(mesh).stem)
-            progress = QProgressDialog(
-                "Importing and cooking the mesh with Unreal Engine 4.27.\n"
-                "The first one can take a few minutes...",
-                "", 0, 0, dialog)
-            progress.setWindowTitle("Upload Mesh")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _MeshCookWorker(self.active_mod, mesh, mesh_name, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Could Not Build Mesh",
-                                     str(outcome["error"]))
-                return
-            result = outcome.get("result")
-            if result is None:
-                return
-            target_edit.setText(result["object_path"])
-            QMessageBox.information(
-                dialog, "Mesh Ready",
-                f"Staged {len(result['files'])} cooked mesh file(s).")
+            source_state["mesh"] = mesh
+            target_edit.setText(Path(mesh).name)
 
         mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
         model_upload.clicked.connect(lambda: upload_mesh(model_edit))
@@ -5668,12 +5610,12 @@ class AOYWindow(QMainWindow):
             payload["material"] = texture_edit.text().strip()
             payload["texture"] = texture_state["texture"] \
                 if texture_edit.text().strip() else ""
+            payload["icon_source"] = source_state["icon"]
+            payload["mesh_source"] = source_state["mesh"]
             return payload
 
         def on_save() -> None:
-            item = template_item()
-            has_catalog = bool(item.get("has_catalog")) if item else False
-            payload = collect(has_catalog)
+            payload = collect(True)
             if not payload["name"]:
                 QMessageBox.warning(dialog, "Name Required",
                                     "Give the item a display name.")
@@ -5703,10 +5645,6 @@ class AOYWindow(QMainWindow):
                                     "A custom item with that name already exists.")
                 return
             template = str(template_combo.currentData() or "")
-            if not template:
-                QMessageBox.warning(dialog, "Template Required",
-                                    "Choose a game item to copy.")
-                return
             self._backup_before_save("Add Item")
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:

@@ -4299,6 +4299,42 @@ if (command == "array-add-ref")
     return 0;
 }
 
+if (command == "array-clear")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade array-clear <file.uasset> <ExportName.Prop.Sub...>");
+        return 2;
+    }
+    var clrSteps = ParsePath(args[2]);
+    if (clrSteps == null)
+    {
+        Console.Error.WriteLine($"Bad property path: {args[2]}");
+        return 2;
+    }
+    if (Navigate(asset, clrSteps, out string? clrError) is not ArrayPropertyData clrArr)
+    {
+        Console.Error.WriteLine(clrError ?? $"No such array property: {args[2]}");
+        return 4;
+    }
+    int before = clrArr.Value.Length;
+    clrArr.Value = Array.Empty<PropertyData>();
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, path = args[2], cleared = true, removed = before,
+    }));
+    return 0;
+}
+
 if (command == "array-remove-ref")
 {
     if (args.Length < 5)
