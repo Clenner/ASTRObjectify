@@ -5887,10 +5887,81 @@ def _load_preview_mesh(mesh_path: str | Path):
     return array[np.array(faces)]
 
 
+def _export_fbx_for_preview(mesh_path: str | Path, root=None,
+                            timeout: int = 900) -> Path:
+    """Import an FBX with the ModdingKit and re-export it as OBJ."""
+    import tempfile
+    project = _resolve_project(aoy_kit_project(root))
+    editor = _resolve_editor(None)
+    out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
+    out_obj = out_dir / "preview.obj"
+    result_file = out_dir / "result.json"
+    package = "/Game/AOYPreview"
+    script_text = "\n".join([
+        "import json, os, unreal",
+        "result = {'ok': False, 'error': ''}",
+        "try:",
+        "    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
+        "    at = unreal.AssetToolsHelpers.get_asset_tools()",
+        "    task = unreal.AssetImportTask()",
+        f"    task.filename = {str(Path(mesh_path).as_posix())!r}",
+        f"    task.destination_path = {package!r}",
+        "    task.destination_name = 'PreviewMesh'",
+        "    task.automated = True; task.save = True; task.replace_existing = True",
+        "    at.import_asset_tasks([task])",
+        f"    mesh = unreal.load_asset({(package + '/PreviewMesh')!r})",
+        "    if mesh is None:",
+        "        raise RuntimeError('mesh import produced nothing')",
+        "    exp = unreal.AssetExportTask()",
+        "    exp.object = mesh",
+        f"    exp.filename = {out_obj.as_posix()!r}",
+        "    exp.automated = True",
+        "    exp.exporter = unreal.StaticMeshExporterOBJ()",
+        "    unreal.Exporter.run_asset_export_task(exp)",
+        "    result['ok'] = os.path.isfile(" + repr(out_obj.as_posix()) + ")",
+        "except Exception as exc:",
+        "    result['error'] = repr(exc)",
+        f"with open({result_file.as_posix()!r}, 'w', encoding='utf-8') as fh:",
+        "    json.dump(result, fh)",
+        "os._exit(0)",
+        "",
+    ])
+    script = out_dir / "export_preview.py"
+    script.write_text(script_text, encoding="utf-8")
+    command = [
+        str(editor), str(project),
+        f"-ExecCmds=py {script.as_posix()}",
+        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+    ]
+    run = _run(command, timeout)
+    if not result_file.is_file():
+        detail = (run.stdout or "").strip().splitlines()
+        raise OSError(f"FBX preview export failed: {detail[-1] if detail else run.returncode}")
+    result = json.loads(result_file.read_text(encoding="utf-8"))
+    if not result.get("ok"):
+        raise OSError(f"FBX preview export failed: {result.get('error')}")
+    return out_obj
+
+
+def preview_mesh_path(mesh_path: str | Path, root=None,
+                      timeout: int = 900) -> Path:
+    """A previewable (.obj/.stl) path for a mesh, converting FBX via the kit."""
+    path = Path(mesh_path)
+    suffix = path.suffix.lower()
+    if suffix in (".obj", ".stl"):
+        return path
+    if suffix == ".fbx":
+        return _export_fbx_for_preview(path, root, timeout)
+    raise ValueError("Preview needs an .obj, .stl or .fbx mesh.")
+
+
 def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
                         low_color=(0.36, 0.21, 0.09),
                         high_color=(0.13, 0.46, 0.14),
-                        split: float = 0.45, size: int = 640) -> Path:
+                        split: float = 0.45, size: int = 640,
+                        root=None, timeout: int = 900) -> Path:
     """Render a mesh with the two-tone height ramp AOY builds for surfaces.
 
     Mirrors the material (per-pixel object Z, brown low, green high) so a
@@ -5899,10 +5970,7 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     """
     import numpy as np
     from PIL import Image
-    suffix = Path(mesh_path).suffix.lower()
-    if suffix not in (".obj", ".stl"):
-        raise ValueError("Preview needs an .obj or .stl mesh (FBX is not supported).")
-    tri = _load_preview_mesh(mesh_path)
+    tri = _load_preview_mesh(preview_mesh_path(mesh_path, root, timeout))
     if not len(tri):
         raise ValueError("The mesh has no triangles to preview.")
     flat = tri.reshape(-1, 3)

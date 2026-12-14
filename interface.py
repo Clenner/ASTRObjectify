@@ -624,6 +624,34 @@ class _SurfaceCookWorker(QThread):
             self.finished_ok.emit(result)
 
 
+class _KitItemWorker(QThread):
+    """Builds or rebuilds a custom item in the ModdingKit without freezing."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, action: str, payload: dict, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+        self._action = action
+        self._payload = payload
+
+    def run(self) -> None:
+        try:
+            if self._action == "update":
+                result = core.update_custom_item(
+                    self._workspace, str(self._payload["id"]),
+                    self._payload["changes"])
+            else:
+                result = core.create_custom_item(
+                    self._workspace, str(self._payload.get("template") or ""),
+                    str(self._payload["class_name"]), self._payload["changes"])
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
 class _ValidateWorker(QThread):
     """Runs the full workspace validation without freezing the editor."""
 
@@ -5536,9 +5564,12 @@ class AOYWindow(QMainWindow):
             mesh = source_state["mesh"]
             if not mesh:
                 QMessageBox.information(
-                    dialog, "Preview",
-                    "Upload an .obj or .stl model first (FBX cannot be previewed).")
+                    dialog, "Preview", "Upload a model first (.obj, .stl or .fbx).")
                 return
+            preview_btn.setEnabled(False)
+            preview_btn.setText("Rendering...")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            QApplication.processEvents()
             try:
                 out = core.render_mesh_preview(
                     mesh, Path(tempfile.gettempdir()) / "aoy_surface_preview.png",
@@ -5546,6 +5577,10 @@ class AOYWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001 - report anything to the user
                 QMessageBox.warning(dialog, "Preview", str(exc))
                 return
+            finally:
+                QApplication.restoreOverrideCursor()
+                preview_btn.setEnabled(True)
+                preview_btn.setText("Preview...")
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
 
         preview_btn.clicked.connect(preview_surface)
@@ -5605,6 +5640,27 @@ class AOYWindow(QMainWindow):
                 payload["surface_high_color"] = list(surface_colors["high"])
             return payload
 
+        def run_kit_build(action: str, data: dict) -> dict:
+            progress = QProgressDialog(
+                "Building the item in the Astroneer ModdingKit and cooking it.\n"
+                "This can take about a minute...", "", 0, 0, dialog)
+            progress.setWindowTitle("Building Item")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _KitItemWorker(self.active_mod, action, data, dialog)
+            outcome: dict = {}
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            return outcome
+
         def on_save() -> None:
             payload = collect(True)
             if not payload["name"]:
@@ -5613,11 +5669,11 @@ class AOYWindow(QMainWindow):
                 return
             if edit_entry:
                 self._backup_before_save("Edit Item")
-                try:
-                    core.update_custom_item(self.active_mod,
-                                            str(edit_entry["id"]), payload)
-                except (ValueError, OSError, FileNotFoundError) as exc:
-                    QMessageBox.critical(dialog, "Could Not Save Item", str(exc))
+                outcome = run_kit_build("update", {
+                    "id": str(edit_entry["id"]), "changes": payload})
+                if outcome.get("error"):
+                    QMessageBox.critical(dialog, "Could Not Save Item",
+                                         str(outcome["error"]))
                     return
                 self._refresh_workspace()
                 QMessageBox.information(dialog, "Custom Item",
@@ -5637,15 +5693,13 @@ class AOYWindow(QMainWindow):
                 return
             template = str(template_combo.currentData() or "")
             self._backup_before_save("Add Item")
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                entry = core.create_custom_item(
-                    self.active_mod, template, class_name, payload)
-            except (ValueError, OSError, FileNotFoundError) as exc:
-                QApplication.restoreOverrideCursor()
-                QMessageBox.critical(dialog, "Could Not Create Item", str(exc))
+            outcome = run_kit_build("create", {
+                "template": template, "class_name": class_name, "changes": payload})
+            if outcome.get("error"):
+                QMessageBox.critical(dialog, "Could Not Create Item",
+                                     str(outcome["error"]))
                 return
-            QApplication.restoreOverrideCursor()
+            entry = outcome.get("result")
             try:
                 owned_rels = [entry["asset_rel"]]
                 if entry.get("actor_rel"):
