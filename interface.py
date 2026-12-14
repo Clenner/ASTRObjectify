@@ -5568,17 +5568,34 @@ class AOYWindow(QMainWindow):
             kind = preview_kind.currentData()
             if kind in ("catalog_icon", "package_icon"):
                 icon_source = source_state.get("icon") or ""
+                target = ""
                 if icon_source and Path(icon_source).suffix.lower() in (
                         ".png", ".jpg", ".jpeg", ".bmp"):
-                    pixmap = QPixmap(icon_source)
-                    if not pixmap.isNull():
-                        preview_label.setPixmap(pixmap.scaled(
-                            preview_label.size(), Qt.KeepAspectRatio,
-                            Qt.SmoothTransformation))
-                        return
-                preview_label.setText(
-                    "Upload a PNG icon to preview it. /Game/ textures are not "
-                    "decoded here.")
+                    target = icon_source
+                else:
+                    typed = icon_edit.text().strip()
+                    if typed.startswith("/Game/"):
+                        preview_label.setText("Decoding texture...")
+                        QApplication.setOverrideCursor(Qt.WaitCursor)
+                        QApplication.processEvents()
+                        try:
+                            target = str(core.preview_texture_path(typed))
+                        except Exception as exc:  # noqa: BLE001
+                            preview_label.setText(str(exc))
+                            return
+                        finally:
+                            QApplication.restoreOverrideCursor()
+                if not target:
+                    preview_label.setText(
+                        "Upload a PNG icon, or type a /Game/ texture path.")
+                    return
+                pixmap = QPixmap(target)
+                if pixmap.isNull():
+                    preview_label.setText("Could not decode that texture.")
+                else:
+                    preview_label.setPixmap(pixmap.scaled(
+                        preview_label.size(), Qt.KeepAspectRatio,
+                        Qt.SmoothTransformation))
                 return
             mesh = source_state.get("mesh") or ""
             if not mesh:

@@ -6107,6 +6107,68 @@ def _export_object_for_preview(object_path: str, root=None,
     return out_obj
 
 
+def _export_texture_bmp(object_path: str, root=None,
+                        timeout: int = 900) -> Path:
+    """Export a /Game/ Texture2D to BMP using the ModdingKit."""
+    import tempfile
+    project = _resolve_project(aoy_kit_project(root))
+    editor = _resolve_editor(None)
+    out_dir = Path(tempfile.mkdtemp(prefix="aoy-tex-"))
+    out_bmp = out_dir / "preview.bmp"
+    result_file = out_dir / "result.json"
+    script_text = "\n".join([
+        "import json, os, unreal",
+        "result = {'ok': False, 'error': ''}",
+        "try:",
+        "    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
+        f"    texture = unreal.load_asset({object_path!r})",
+        "    if texture is None:",
+        "        raise RuntimeError('texture not found: " + object_path + "')",
+        "    exp = unreal.AssetExportTask()",
+        "    exp.object = texture",
+        f"    exp.filename = {out_bmp.as_posix()!r}",
+        "    exp.automated = True",
+        "    exp.exporter = unreal.TextureExporterBMP()",
+        "    unreal.Exporter.run_asset_export_task(exp)",
+        "    result['ok'] = os.path.isfile(" + repr(out_bmp.as_posix()) + ")",
+        "    if not result['ok']:",
+        "        result['error'] = 'the exporter wrote nothing (texture may have no platform data)'",
+        "except Exception as exc:",
+        "    result['error'] = repr(exc)",
+        f"with open({result_file.as_posix()!r}, 'w', encoding='utf-8') as fh:",
+        "    json.dump(result, fh)",
+        "os._exit(0)",
+        "",
+    ])
+    script = out_dir / "export_texture.py"
+    script.write_text(script_text, encoding="utf-8")
+    command = [
+        str(editor), str(project),
+        f"-ExecCmds=py {script.as_posix()}",
+        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+    ]
+    run = _run(command, timeout)
+    if not result_file.is_file():
+        detail = (run.stdout or "").strip().splitlines()
+        raise OSError(f"Texture export failed: {detail[-1] if detail else run.returncode}")
+    result = json.loads(result_file.read_text(encoding="utf-8"))
+    if not result.get("ok"):
+        raise OSError(f"Texture export failed: {result.get('error')}")
+    return out_bmp
+
+
+def preview_texture_path(object_path: str, root=None,
+                         timeout: int = 900) -> Path:
+    """Export a /Game/ Texture2D and convert it to a PNG for previewing."""
+    from PIL import Image
+    bmp = _export_texture_bmp(object_path, root, timeout)
+    png = bmp.with_suffix(".png")
+    Image.open(bmp).convert("RGBA").save(png)
+    return png
+
+
 def preview_mesh_path(mesh_path: str | Path, root=None,
                       timeout: int = 900) -> Path:
     """A previewable (.obj/.stl) path for a mesh, converting via the kit."""
