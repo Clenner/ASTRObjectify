@@ -80,6 +80,14 @@ if (command == "reflect")
         Console.WriteLine("  field " + f.FieldType.Name + " " + f.Name);
     foreach (var pr in rt.GetProperties())
         Console.WriteLine("  prop " + pr.PropertyType.Name + " " + pr.Name);
+    foreach (var m in rt.GetMethods(flags))
+    {
+        if (m.DeclaringType != rt || m.IsSpecialName)
+            continue;
+        Console.WriteLine("  method " + m.ReturnType.Name + " " + m.Name + "("
+            + string.Join(", ", m.GetParameters()
+                .Select(x => x.ParameterType.Name + " " + x.Name)) + ")");
+    }
     return 0;
 }
 
@@ -4376,10 +4384,11 @@ if (command == "bp-add-function")
     if (args.Length < 3)
     {
         Console.Error.WriteLine(
-            "Usage: AOYTrade bp-add-function <file.uasset> <FunctionName>");
+            "Usage: AOYTrade bp-add-function <file.uasset> <FunctionName> [empty|gt-destroy]");
         return 2;
     }
     string fnName = args[2];
+    string bodyKind = args.Length >= 4 ? args[3] : "empty";
     var classExport = asset.Exports.OfType<ClassExport>()
         .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
     if (classExport == null)
@@ -4390,10 +4399,80 @@ if (command == "bp-add-function")
     int classIndex = asset.Exports.IndexOf(classExport) + 1;
     var functionClass = EnsureAssetImport(asset, "/Script/CoreUObject/Function",
         "Class", "/Script/CoreUObject");
+
+    int EnsureFunctionImport(string classPath, string className, string funcName)
+    {
+        var classRef = EnsureAssetImport(asset, classPath + "/" + className,
+            "Class", "/Script/CoreUObject");
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ObjectName.ToString() == funcName
+                && imp.ClassName?.ToString() == "Function"
+                && imp.OuterIndex.Index == classRef.Index)
+                return -i - 1;
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Function",
+            classRef, funcName, false, asset)).Index;
+    }
+
+    static int SizeOf(UAsset a, UAssetAPI.Kismet.Bytecode.KismetExpression e)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new AssetBinaryWriter(ms, a);
+        return e.Write(writer);
+    }
+
     var returnNode = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
     {
         ReturnExpression = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
     };
+    UAssetAPI.Kismet.Bytecode.KismetExpression[] body;
+    if (bodyKind == "gt-destroy")
+    {
+        var compare = new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+        {
+            StackNode = new FPackageIndex(
+                EnsureFunctionImport("/Script/Engine", "KismetMathLibrary",
+                    "Greater_IntInt")),
+            Parameters = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+            {
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = 2 },
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = 1 },
+            },
+        };
+        var destroy = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        {
+            StackNode = new FPackageIndex(
+                EnsureFunctionImport("/Script/Engine", "Actor", "K2_DestroyActor")),
+            Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+        };
+        var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+        {
+            BooleanExpression = compare,
+        };
+        int jumpSize = SizeOf(asset, jump);
+        int destroySize = SizeOf(asset, destroy);
+        // False condition skips the body, landing on the Return.
+        jump.CodeOffset = (uint)(jumpSize + destroySize);
+        body = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+        {
+            jump, destroy, returnNode,
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
+        };
+    }
+    else
+    {
+        body = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+        {
+            returnNode,
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
+        };
+    }
+    int totalSize = 0;
+    foreach (var node in body)
+        totalSize += SizeOf(asset, node);
+
     var functionExport = new FunctionExport(classExport)
     {
         ObjectName = new FName(asset, fnName),
@@ -4409,12 +4488,8 @@ if (command == "bp-add-function")
         },
         Children = Array.Empty<FPackageIndex>(),
         LoadedProperties = Array.Empty<UAssetAPI.FieldTypes.FProperty>(),
-        ScriptBytecode = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
-        {
-            returnNode,
-            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
-        },
-        ScriptBytecodeSize = 3,
+        ScriptBytecode = body,
+        ScriptBytecodeSize = totalSize,
     };
     asset.Exports.Add(functionExport);
     try
@@ -4428,7 +4503,8 @@ if (command == "bp-add-function")
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
-        file = path, function = fnName, exports = asset.Exports.Count,
+        file = path, function = fnName, body = bodyKind,
+        size = totalSize, exports = asset.Exports.Count,
     }));
     return 0;
 }
