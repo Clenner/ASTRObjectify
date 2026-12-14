@@ -48,6 +48,42 @@ if (args.Length < 2)
 string command = args[0];
 string path = Path.GetFullPath(args[1]);
 
+if (command == "reflect")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade reflect <any-file> <FullTypeName>");
+        return 2;
+    }
+    var rt = typeof(UAsset).Assembly.GetType(args[2]);
+    if (rt == null)
+    {
+        foreach (var candidate in typeof(UAsset).Assembly.GetTypes()
+                     .Where(x => x.FullName != null
+                         && x.FullName.Contains(args[2],
+                             StringComparison.OrdinalIgnoreCase)))
+            Console.WriteLine("match " + candidate.FullName);
+        return 4;
+    }
+    var flags = System.Reflection.BindingFlags.Public
+        | System.Reflection.BindingFlags.NonPublic
+        | System.Reflection.BindingFlags.Instance
+        | System.Reflection.BindingFlags.Static;
+    Console.WriteLine("type " + rt.FullName + " base " + rt.BaseType);
+    foreach (var c in rt.GetConstructors())
+    {
+        Console.WriteLine("  ctor(" + string.Join(", ",
+            c.GetParameters().Select(x => x.ParameterType.Name + " " + x.Name)) + ")");
+    }
+    foreach (var f in rt.GetFields(flags))
+        Console.WriteLine("  field " + f.FieldType.Name + " " + f.Name);
+    foreach (var pr in rt.GetProperties())
+        Console.WriteLine("  prop " + pr.PropertyType.Name + " " + pr.Name);
+    return 0;
+}
+
+
 // Export names are not always predictable from the item path (for example
 // NanoCarbonAlloy's CDO is Default__NanocarbonAlloy_C). "*" means "find the
 // Class Default Object", which is the Default__ export with serialized data.
@@ -4367,6 +4403,12 @@ if (command == "bp-add-function")
         FunctionFlags = EFunctionFlags.FUNC_Public
             | EFunctionFlags.FUNC_BlueprintCallable,
         Data = new List<PropertyData>(),
+        Field = new UAssetAPI.FieldTypes.UField
+        {
+            Next = new FPackageIndex(0),
+        },
+        Children = Array.Empty<FPackageIndex>(),
+        LoadedProperties = Array.Empty<UAssetAPI.FieldTypes.FProperty>(),
         ScriptBytecode = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
         {
             returnNode,
