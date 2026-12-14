@@ -4383,12 +4383,23 @@ if (command == "bp-add-function")
 {
     if (args.Length < 3)
     {
-        Console.Error.WriteLine(
-            "Usage: AOYTrade bp-add-function <file.uasset> <FunctionName> [empty|gt-destroy]");
+        Console.Error.WriteLine("Usage: AOYTrade bp-add-function <file.uasset> "
+            + "<FunctionName> [empty|gt-destroy|<body.json>]");
         return 2;
     }
     string fnName = args[2];
-    string bodyKind = args.Length >= 4 ? args[3] : "empty";
+    string bodySpec = args.Length >= 4 ? args[3] : "empty";
+    string? bodyJson = null;
+    if (bodySpec.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+    {
+        if (!File.Exists(bodySpec))
+        {
+            Console.Error.WriteLine("Body JSON not found: " + bodySpec);
+            return 4;
+        }
+        bodyJson = File.ReadAllText(bodySpec);
+    }
+
     var classExport = asset.Exports.OfType<ClassExport>()
         .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
     if (classExport == null)
@@ -4423,55 +4434,136 @@ if (command == "bp-add-function")
         return e.Write(writer);
     }
 
-    var returnNode = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
-    {
-        ReturnExpression = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
-    };
-    UAssetAPI.Kismet.Bytecode.KismetExpression[] body;
-    if (bodyKind == "gt-destroy")
-    {
-        var compare = new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+    UAssetAPI.Kismet.Bytecode.KismetExpression IntConst(int value)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = value };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression MathCall(string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
         {
-            StackNode = new FPackageIndex(
-                EnsureFunctionImport("/Script/Engine", "KismetMathLibrary",
-                    "Greater_IntInt")),
-            Parameters = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
-            {
-                new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = 2 },
-                new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = 1 },
-            },
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                "/Script/Engine", "KismetMathLibrary", func)),
+            Parameters = parameters,
         };
-        var destroy = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+
+    var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+    var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
+                         int target)>();
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression BuildCondition(
+        System.Text.Json.JsonElement cond)
+    {
+        if (cond.TryGetProperty("and", out var andList))
+        {
+            var parts = andList.EnumerateArray().Select(BuildCondition).ToArray();
+            return MathCall("BooleanAND", parts);
+        }
+        if (cond.TryGetProperty("or", out var orList))
+        {
+            var parts = orList.EnumerateArray().Select(BuildCondition).ToArray();
+            return MathCall("BooleanOR", parts);
+        }
+        if (cond.TryGetProperty("not", out var notValue))
+        {
+            return MathCall("Not_PreBool", BuildCondition(notValue));
+        }
+        if (cond.TryGetProperty("cmp", out var cmp))
+        {
+            string name = cmp.GetString() switch
+            {
+                "gt" => "Greater_IntInt",
+                "lt" => "Less_IntInt",
+                "gte" => "GreaterEqual_IntInt",
+                "lte" => "LessEqual_IntInt",
+                "eq" => "EqualEqual_IntInt",
+                "neq" => "NotEqual_IntInt",
+                _ => throw new InvalidOperationException("Unknown cmp: " + cmp),
+            };
+            int a = cond.GetProperty("a").GetInt32();
+            int b = cond.GetProperty("b").GetInt32();
+            return MathCall(name, IntConst(a), IntConst(b));
+        }
+        if (cond.TryGetProperty("bool", out var literal))
+            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst
+            {
+                Value = literal.GetBoolean() ? 1 : 0,
+            };
+        throw new InvalidOperationException("Unsupported condition");
+    }
+
+    void EmitOps(System.Text.Json.JsonElement ops)
+    {
+        foreach (var op in ops.EnumerateArray())
+        {
+            if (op.TryGetProperty("if", out var cond))
+            {
+                var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+                {
+                    BooleanExpression = BuildCondition(cond),
+                };
+                body.Add(jump);
+                if (op.TryGetProperty("then", out var thenOps))
+                    EmitOps(thenOps);
+                jumps.Add((jump, body.Count));
+            }
+            else if (op.TryGetProperty("call", out var call))
+            {
+                string path = call.GetString() ?? "";
+                var bits = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (bits.Length < 3)
+                    throw new InvalidOperationException(
+                        "call must be <package>/<class>/<function>: " + path);
+                string funcName = bits[^1];
+                string className = bits[^2];
+                string classPath = "/" + string.Join('/', bits[..^2]);
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(
+                        EnsureFunctionImport(classPath, className, funcName)),
+                    Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+                });
+            }
+            else
+            {
+                throw new InvalidOperationException("Unsupported op");
+            }
+        }
+    }
+
+    if (bodyJson != null)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(bodyJson);
+        EmitOps(doc.RootElement.GetProperty("ops"));
+    }
+    else if (bodySpec == "gt-destroy")
+    {
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+        {
+            BooleanExpression = MathCall("Greater_IntInt", IntConst(2), IntConst(1)),
+        });
+        var jump = (UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot)body[0];
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
         {
             StackNode = new FPackageIndex(
                 EnsureFunctionImport("/Script/Engine", "Actor", "K2_DestroyActor")),
             Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
-        };
-        var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
-        {
-            BooleanExpression = compare,
-        };
-        int jumpSize = SizeOf(asset, jump);
-        int destroySize = SizeOf(asset, destroy);
-        // False condition skips the body, landing on the Return.
-        jump.CodeOffset = (uint)(jumpSize + destroySize);
-        body = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
-        {
-            jump, destroy, returnNode,
-            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
-        };
+        });
+        jumps.Add((jump, body.Count));
     }
-    else
+
+    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
     {
-        body = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
-        {
-            returnNode,
-            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
-        };
-    }
-    int totalSize = 0;
-    foreach (var node in body)
-        totalSize += SizeOf(asset, node);
+        ReturnExpression = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
+    });
+    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript());
+
+    // Sizes are independent of the jump values, so measure once, then patch.
+    var offsets = new int[body.Count + 1];
+    for (int i = 0; i < body.Count; i++)
+        offsets[i + 1] = offsets[i] + SizeOf(asset, body[i]);
+    foreach (var (node, target) in jumps)
+        node.CodeOffset = (uint)offsets[Math.Min(target, body.Count)];
+    int totalSize = offsets[^1];
 
     var functionExport = new FunctionExport(classExport)
     {
@@ -4488,7 +4580,7 @@ if (command == "bp-add-function")
         },
         Children = Array.Empty<FPackageIndex>(),
         LoadedProperties = Array.Empty<UAssetAPI.FieldTypes.FProperty>(),
-        ScriptBytecode = body,
+        ScriptBytecode = body.ToArray(),
         ScriptBytecodeSize = totalSize,
     };
     asset.Exports.Add(functionExport);
@@ -4503,7 +4595,7 @@ if (command == "bp-add-function")
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
-        file = path, function = fnName, body = bodyKind,
+        file = path, function = fnName, statements = body.Count,
         size = totalSize, exports = asset.Exports.Count,
     }));
     return 0;
