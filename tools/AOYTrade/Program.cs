@@ -4388,7 +4388,7 @@ if (command == "bp-add-function")
         return 4;
     }
     int classIndex = asset.Exports.IndexOf(classExport) + 1;
-    var functionClass = EnsureAssetImport(asset, "/Script/CoreUObject.Function",
+    var functionClass = EnsureAssetImport(asset, "/Script/CoreUObject/Function",
         "Class", "/Script/CoreUObject");
     var returnNode = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
     {
@@ -4412,8 +4412,9 @@ if (command == "bp-add-function")
         ScriptBytecode = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
         {
             returnNode,
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
         },
-        ScriptBytecodeSize = 2,
+        ScriptBytecodeSize = 3,
     };
     asset.Exports.Add(functionExport);
     try
