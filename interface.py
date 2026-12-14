@@ -5328,7 +5328,7 @@ class AOYWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Edit Custom Item" if edit_entry else "Add Item")
-        dialog.setMinimumSize(760, 640)
+        dialog.setMinimumSize(980, 680)
         layout = QVBoxLayout(dialog)
         title = QLabel(str(edit_entry.get("display_name")) if edit_entry
                        else "Build a new custom item")
