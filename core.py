@@ -3935,6 +3935,9 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "tooltip_subtitle": changes.get("tooltip_subtitle"),
         "icon_source": str(changes.get("icon_source") or "").strip(),
         "surface_source": str(changes.get("surface_source") or "").strip(),
+        "surface_low_color": changes.get("surface_low_color"),
+        "surface_high_color": changes.get("surface_high_color"),
+        "surface_split": changes.get("surface_split"),
         "icon_object": str(changes.get("icon") or "").strip(),
         "mesh_source": str(changes.get("mesh_source") or "").strip(),
         "mesh_object": str(changes.get("catalog_mesh")
@@ -5584,7 +5587,77 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
     else:
         lines.append("    icon = None")
     surface_source = str(spec.get("surface_source") or "").strip()
-    if surface_source:
+    low_color = spec.get("surface_low_color")
+    high_color = spec.get("surface_high_color")
+    if not surface_source and low_color and high_color:
+        # Height gradient: brown low (trunk), green high (leaves).
+        def _rgb(value):
+            parts = list(value) if isinstance(value, (list, tuple)) else []
+            parts = (parts + [0.0, 0.0, 0.0])[:3]
+            return ", ".join(str(float(c)) for c in parts)
+        split = float(spec.get("surface_split") or 0.45)
+        lines.append("    result.setdefault('trace', [])")
+        lines.append("    def _cx(a, ao, b, bi):\n"
+                     "        ok = unreal.MaterialEditingLibrary."
+                     "connect_material_expressions(a, ao, b, bi)\n"
+                     "        result['trace'].append('%s.%s->%s.%s=%r'"
+                     " % (a.get_name(), ao, b.get_name(), bi, ok))\n"
+                     "        return ok")
+        lines += [
+            f"    mat_path = PKG + '/{class_name}SurfaceMat'",
+            "    if unreal.EditorAssetLibrary.does_asset_exist(mat_path):",
+            "        unreal.EditorAssetLibrary.delete_asset(mat_path)",
+            f"    material = at.create_asset({q(class_name + 'SurfaceMat')}, "
+            "PKG, unreal.Material, unreal.MaterialFactoryNew())",
+            "    bounds = mesh.get_bounds()",
+            "    ez = bounds.box_extent.z",
+            "    base_z = bounds.origin.z - ez",
+            "    height = max(2.0 * ez, 1.0)",
+            f"    split_z = base_z + {split} * height",
+            "    blend = max(height * 0.06, 1.0)",
+            "    pos = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionObjectPositionWS, -1400, 0)",
+            "    mask = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionComponentMask, -1200, 0)",
+            "    mask.set_editor_property('r', False)",
+            "    mask.set_editor_property('g', False)",
+            "    mask.set_editor_property('b', True)",
+            "    mask.set_editor_property('a', False)",
+            "    _cx(pos, '', mask, '')",
+            "    sub = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionSubtract, -1000, 0)",
+            "    sub.set_editor_property('const_b', split_z)",
+            "    _cx(mask, '', sub, 'A')",
+            "    div = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionDivide, -800, 0)",
+            "    div.set_editor_property('const_b', blend)",
+            "    _cx(sub, '', div, 'A')",
+            "    add = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionAdd, -600, 0)",
+            "    add.set_editor_property('const_b', 0.5)",
+            "    _cx(div, '', add, 'A')",
+            "    cl = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionClamp, -400, 0)",
+            "    _cx(add, '', cl, '')",
+            "    low = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionConstant3Vector, -400, 300)",
+            f"    low.set_editor_property('constant', unreal.LinearColor({_rgb(low_color)}, 1.0))",
+            "    high = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionConstant3Vector, -400, -300)",
+            f"    high.set_editor_property('constant', unreal.LinearColor({_rgb(high_color)}, 1.0))",
+            "    lerp = unreal.MaterialEditingLibrary.create_material_expression(",
+            "        material, unreal.MaterialExpressionLinearInterpolate, -200, 0)",
+            "    _cx(low, '', lerp, 'A')",
+            "    _cx(high, '', lerp, 'B')",
+            "    _cx(cl, '', lerp, 'Alpha')",
+            "    okp = unreal.MaterialEditingLibrary.connect_material_property(",
+            "        lerp, '', unreal.MaterialProperty.MP_BASE_COLOR)",
+            "    result['trace'].append('basecolor=%r' % (okp,))",
+            "    unreal.MaterialEditingLibrary.recompile_material(material)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages(",
+            "        [material.get_outermost()], False)",
+        ]
+    elif surface_source:
         lines += [
             f"    surface = imp({q(surface_source)}, {q(class_name + 'Surface')})",
             "    surface.set_editor_property('never_stream', True)",
