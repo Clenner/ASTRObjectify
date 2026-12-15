@@ -5782,13 +5782,22 @@ class AOYWindow(QMainWindow):
                 QMessageBox.critical(dialog, "Render All", str(outcome["error"]))
                 return
             result = outcome.get("result") or {}
+            problems = result.get("problems") or {}
+            detail = ""
+            if problems:
+                sample = list(problems.items())[:5]
+                detail = ("\n\n%s asset(s) were skipped. The ModdingKit only "
+                          "contains the content it ships for modding; assets "
+                          "outside it cannot be exported.\n\n"
+                          % len(problems))
+                detail += "\n".join("%s\n    %s" % (k, v) for k, v in sample)
             QMessageBox.information(
                 dialog, "Render All",
                 "Rendered %s of %s assets (%s meshes, %s icons) into "
-                "local/preview_lib."
+                "local/preview_lib.%s"
                 % (result.get("rendered"),
                    (result.get("meshes") or 0) + (result.get("icons") or 0),
-                   result.get("meshes"), result.get("icons")))
+                   result.get("meshes"), result.get("icons"), detail))
 
         render_all_btn.clicked.connect(render_all)
 

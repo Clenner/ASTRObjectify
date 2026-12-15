@@ -6085,6 +6085,7 @@ def _export_fbx_for_preview(mesh_path: str | Path, root=None,
 def _export_object_for_preview(object_path: str, root=None,
                               timeout: int = 900) -> Path:
     """Export a /Game/ StaticMesh to OBJ using the ModdingKit."""
+    object_path = _dot_object_path(object_path)
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
@@ -6139,6 +6140,7 @@ def _export_object_for_preview(object_path: str, root=None,
 def _export_texture_bmp(object_path: str, root=None,
                         timeout: int = 900) -> Path:
     """Export a /Game/ Texture2D to BMP using the ModdingKit."""
+    object_path = _dot_object_path(object_path)
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
@@ -6203,8 +6205,10 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
     """
     import tempfile
     from PIL import Image
-    meshes = [str(p) for p in mesh_paths if str(p).startswith("/Game/")]
-    textures = [str(p) for p in texture_paths if str(p).startswith("/Game/")]
+    meshes = [_dot_object_path(str(p)) for p in mesh_paths
+              if str(p).startswith("/Game/")]
+    textures = [_dot_object_path(str(p)) for p in texture_paths
+                if str(p).startswith("/Game/")]
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
     work = Path(tempfile.mkdtemp(prefix="aoy-lib-"))
@@ -6353,6 +6357,7 @@ def render_all_previews(workspace_path, root=None, progress=None) -> dict:
     _write_json(preview_library_dir(root) / "previews_stamp.json", stamp)
     return {"meshes": len(meshes), "icons": len(icons),
             "rendered": result["count"],
+            "skipped": len(result["problems"]),
             "problems": result["problems"], "stamp": stamp}
 
 
@@ -6370,7 +6375,9 @@ def preview_library_lookup(object_path: str, root=None) -> str:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return ""
-    return str((data.get("previews") or {}).get(str(object_path)) or "")
+    previews = data.get("previews") or {}
+    text = str(object_path or "")
+    return str(previews.get(text) or previews.get(_dot_object_path(text)) or "")
 
 
 def preview_texture_path(object_path: str, root=None,
