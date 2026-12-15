@@ -154,6 +154,8 @@ if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
     )
     echo Building AOYTrade UAssetAPI helper...
     "%DOTNET_CMD%" publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
+    echo Building AOYMesh exporter (CUE4Parse)...
+    if exist "%ROOT%tools\AOYMesh\AOYMesh.csproj" "%DOTNET_CMD%" publish "%ROOT%tools\AOYMesh\AOYMesh.csproj" -c Release -o "%ROOT%local\AOYMesh" --nologo -v q
     if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
 )
 

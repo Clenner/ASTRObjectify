@@ -200,8 +200,12 @@ if [ -f "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" ]; then
     fi
     if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks 2>/dev/null | grep -q '^8\.'; then
         echo "Building AOYTrade UAssetAPI helper..."
-        if ! dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -o "$ROOT_DIR/local/AOYTrade" --nologo -v q; then
+        dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -o "$ROOT_DIR/local/AOYTrade" --nologo -v q || \
             echo "WARNING: AOYTrade build failed; trade editing will be unavailable."
+        if [ -f "$ROOT_DIR/tools/AOYMesh/AOYMesh.csproj" ]; then
+            echo "Building AOYMesh exporter (CUE4Parse)..."
+            dotnet publish "$ROOT_DIR/tools/AOYMesh/AOYMesh.csproj" -c Release -o "$ROOT_DIR/local/AOYMesh" --nologo -v q || \
+                echo "WARNING: AOYMesh build failed; model previews may be limited."
         fi
     else
         echo "WARNING: .NET 8 SDK is unavailable; trade editing will be unavailable."

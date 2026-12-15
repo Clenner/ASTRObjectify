@@ -5968,10 +5968,85 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     return {"applied": True, "statements": added.get("statements")}
 
 
+def _find_aoymesh() -> Path | None:
+    """Locate the AOYMesh exporter built by the installer."""
+    for base in (Path(__file__).resolve().parent / "local" / "AOYMesh",
+                 Path(__file__).resolve().parent / "tools" / "AOYMesh"
+                 / "bin" / "Release" / "net8.0"):
+        exe = base / "AOYMesh.exe"
+        if exe.is_file():
+            return exe
+        dll = base / "AOYMesh.dll"
+        if dll.is_file():
+            return dll
+    return None
+
+
+def _load_pskx_triangles(path: str | Path):
+    """Read points/faces out of an ActorX .pskx export."""
+    import struct
+    import numpy as np
+    data = Path(path).read_bytes()
+    offset = 0
+    chunks: dict[str, tuple[bytes, int, int]] = {}
+    while offset + 32 <= len(data):
+        name = data[offset:offset + 20].split(b"\x00")[0].decode("latin1")
+        _type, stride, count = struct.unpack_from("<iii", data, offset + 20)
+        offset += 32
+        size = stride * count
+        if size < 0 or offset + size > len(data):
+            break
+        chunks[name] = (data[offset:offset + size], stride, count)
+        offset += size
+    if "PNTS0000" not in chunks or "FACE0000" not in chunks:
+        raise ValueError("PSKX export has no points or faces.")
+    points = chunks["PNTS0000"][0]
+    verts = np.frombuffer(points, dtype="<f4").reshape(-1, 3)
+    faces = chunks["FACE0000"][0]
+    raw = np.frombuffer(faces, dtype="<u2").reshape(-1, 6)[:, :3]
+    if "VTXW0000" in chunks:
+        # Face indices address wedges; each wedge stores a point index first.
+        wedges = np.frombuffer(chunks["VTXW0000"][0],
+                               dtype="<i4").reshape(-1, 4)[:, 0]
+        raw = wedges[raw.astype(np.int64)]
+    indices = raw.astype(np.int64)
+    if indices.max() >= len(verts):
+        raise ValueError("PSKX indices are out of range.")
+    return verts[indices]
+
+
+def export_mesh_pskx(object_path: str, root=None, timeout: int = 600) -> Path:
+    """Export a /Game/ StaticMesh to .pskx with AOYMesh (CUE4Parse)."""
+    tool = _find_aoymesh()
+    if tool is None:
+        raise FileNotFoundError("AOYMesh is not installed.")
+    cached_dir = _preview_cache_dir() / "pskx"
+    cached_dir.mkdir(parents=True, exist_ok=True)
+    key = _preview_cache_key(str(object_path))
+    for existing in cached_dir.glob(key + "*.pskx"):
+        return existing
+    content = get_extracted_game_path(root) / "Astro"
+    out_dir = cached_dir / key
+    out_dir.mkdir(parents=True, exist_ok=True)
+    command = [str(tool), "--content", str(content),
+               "--object", _dot_object_path(object_path),
+               "--out", str(out_dir)]
+    if tool.suffix.lower() == ".dll":
+        command.insert(0, "dotnet")
+    run = _run(command, timeout)
+    produced = sorted(out_dir.rglob("*.pskx"))
+    if not produced:
+        detail = (run.stderr or run.stdout or "").strip().splitlines()
+        raise OSError(detail[-1] if detail else "AOYMesh produced no mesh.")
+    return produced[0]
+
+
 def _load_preview_mesh(mesh_path: str | Path):
     """Load triangles (N,3,3) from an .obj or .stl file for previewing."""
     import numpy as np
     data = Path(mesh_path).read_bytes()
+    if str(mesh_path).lower().endswith(".pskx"):
+        return _load_pskx_triangles(mesh_path)
     if str(mesh_path).lower().endswith(".stl"):
         if data[:5].lower() == b"solid" and b"facet" in data[:400].lower():
             verts = []
@@ -6198,100 +6273,34 @@ def preview_library_dir(root=None) -> Path:
 
 def build_preview_library(mesh_paths, texture_paths=(), root=None,
                           timeout: int = 7200, progress=None) -> dict:
-    """Export many meshes/textures in ONE ModdingKit run and render thumbnails.
+    """Render every mesh and icon into the preview library.
 
-    Returns a manifest mapping each /Game/ object path to a PNG thumbnail so the
-    item dialog can show previews instantly.
+    Textures decode straight from the extracted game content and meshes go
+    through AOYMesh (CUE4Parse), so no ModdingKit run is needed.
     """
-    import tempfile
     from PIL import Image
     meshes = [_dot_object_path(str(p)) for p in mesh_paths
               if str(p).startswith("/Game/")]
     textures = [_dot_object_path(str(p)) for p in texture_paths
                 if str(p).startswith("/Game/")]
-    project = _resolve_project(aoy_kit_project(root))
-    editor = _resolve_editor(None)
-    work = Path(tempfile.mkdtemp(prefix="aoy-lib-"))
-    out_dir = work / "out"
-    out_dir.mkdir()
-    result_file = work / "result.json"
-    script_text = "\n".join([
-        "import json, os, unreal",
-        "result = {'meshes': {}, 'textures': {}}",
-        "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
-        f"OUT = {out_dir.as_posix()!r}",
-        f"MESHES = {meshes!r}",
-        "TEXTURES = []",
-        "for i, path in enumerate(MESHES):",
-        "    try:",
-        "        asset = unreal.load_asset(path)",
-        "        if asset is None:",
-        "            result['meshes'][path] = 'not found'",
-        "            continue",
-        "        target = OUT + '/mesh_%d.obj' % i",
-        "        task = unreal.AssetExportTask()",
-        "        task.object = asset",
-        "        task.filename = target",
-        "        task.automated = True",
-        "        task.exporter = unreal.StaticMeshExporterOBJ()",
-        "        unreal.Exporter.run_asset_export_task(task)",
-        "        result['meshes'][path] = target if os.path.isfile(target) else 'export failed'",
-        "    except Exception as exc:",
-        "        result['meshes'][path] = repr(exc)",
-        "for i, path in enumerate(TEXTURES):",
-        "    try:",
-        "        asset = unreal.load_asset(path)",
-        "        if asset is None:",
-        "            result['textures'][path] = 'not found'",
-        "            continue",
-        "        target = OUT + '/tex_%d.bmp' % i",
-        "        task = unreal.AssetExportTask()",
-        "        task.object = asset",
-        "        task.filename = target",
-        "        task.automated = True",
-        "        task.exporter = unreal.TextureExporterBMP()",
-        "        unreal.Exporter.run_asset_export_task(task)",
-        "        result['textures'][path] = target if os.path.isfile(target) else 'export failed'",
-        "    except Exception as exc:",
-        "        result['textures'][path] = repr(exc)",
-        f"with open({result_file.as_posix()!r}, 'w', encoding='utf-8') as fh:",
-        "    json.dump(result, fh)",
-        "os._exit(0)",
-        "",
-    ])
-    script = work / "batch_export.py"
-    script.write_text(script_text, encoding="utf-8")
-    command = [
-        str(editor), str(project),
-        f"-ExecCmds=py {script.as_posix()}",
-        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-        "-DisablePlugins=AssetGenerator,AssetDumper",
-        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-    ]
-    run = _run(command, timeout)
-    if not result_file.is_file():
-        detail = (run.stdout or "").strip().splitlines()
-        raise OSError(f"Preview library export failed: {detail[-1] if detail else run.returncode}")
-    exported = json.loads(result_file.read_text(encoding="utf-8"))
-
     library = preview_library_dir(root)
     manifest: dict = {}
     problems: dict = {}
-    for path, obj in (exported.get("meshes") or {}).items():
-        if not Path(obj).is_file():
-            problems[path] = obj
-            continue
+
+    for path in meshes:
         thumb = library / (_preview_cache_key(path) + ".png")
         if not thumb.is_file():
             try:
-                render_mesh_preview(obj, thumb, (0.62, 0.62, 0.66),
+                source = preview_mesh_path(path, root, timeout)
+                render_mesh_preview(source, thumb, (0.62, 0.62, 0.66),
                                     (0.86, 0.87, 0.92), size=256)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, FileNotFoundError) as exc:
                 problems[path] = str(exc)
                 continue
         manifest[path] = str(thumb)
         if progress:
             progress(path)
+
     for path in textures:
         thumb = library / (_preview_cache_key(path) + ".png")
         if not thumb.is_file():
@@ -6303,8 +6312,8 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         manifest[path] = str(thumb)
         if progress:
             progress(path)
+
     _write_json(library / "manifest.json", {"previews": manifest})
-    shutil.rmtree(work, ignore_errors=True)
     return {"count": len(manifest), "problems": problems, "manifest": manifest}
 
 
@@ -6511,7 +6520,10 @@ def preview_mesh_path(mesh_path: str | Path, root=None,
     """A previewable (.obj/.stl) path for a mesh, converting via the kit."""
     text = str(mesh_path or "").strip()
     if text.startswith("/Game/"):
-        return _export_object_for_preview(text, root, timeout)
+        try:
+            return export_mesh_pskx(text, root, timeout)
+        except (OSError, ValueError, FileNotFoundError):
+            return _export_object_for_preview(text, root, timeout)
     path = Path(text)
     suffix = path.suffix.lower()
     if suffix in (".obj", ".stl"):
@@ -6535,7 +6547,11 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     """
     import numpy as np
     from PIL import Image
-    tri = _load_preview_mesh(preview_mesh_path(mesh_path, root, timeout))
+    text = str(mesh_path)
+    if text.lower().endswith(".pskx"):
+        tri = _load_preview_mesh(text)
+    else:
+        tri = _load_preview_mesh(preview_mesh_path(text, root, timeout))
     if not len(tri):
         raise ValueError("The mesh has no triangles to preview.")
     flat = tri.reshape(-1, 3)
