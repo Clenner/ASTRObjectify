@@ -710,7 +710,7 @@ class _LibraryWorker(QThread):
     def run(self) -> None:
         try:
             import core
-            result = core.render_all_icons(
+            result = core.render_all_previews(
                 self._workspace, progress=lambda path: self.tick.emit(path))
         except Exception as exc:  # surface anything back to the dialog
             self.failed.emit(str(exc))
@@ -5563,7 +5563,7 @@ class AOYWindow(QMainWindow):
         preview_kind.addItem("Package icon", "package_icon")
         render_all_btn = QPushButton("Render all")
         render_all_btn.setToolTip(
-            "Render every item icon into local/preview_lib (one ModdingKit run).")
+            "Render every catalog mesh and icon into local/preview_lib (one ModdingKit run).")
         kind_row = QHBoxLayout()
         kind_row.addWidget(preview_kind, 1)
         kind_row.addWidget(render_all_btn)
@@ -5759,7 +5759,7 @@ class AOYWindow(QMainWindow):
 
         def render_all() -> None:
             progress = QProgressDialog(
-                "Rendering every item icon through the Astroneer ModdingKit.\n"
+                "Rendering every catalog mesh and icon through the Astroneer ModdingKit.\n"
                 "One export pass; this can take a while.", "", 0, 0, dialog)
             progress.setWindowTitle("Render All")
             progress.setWindowModality(Qt.WindowModal)
@@ -5784,8 +5784,11 @@ class AOYWindow(QMainWindow):
             result = outcome.get("result") or {}
             QMessageBox.information(
                 dialog, "Render All",
-                "Rendered %s of %s icons into local/preview_lib."
-                % (result.get("rendered"), result.get("icons")))
+                "Rendered %s of %s assets (%s meshes, %s icons) into "
+                "local/preview_lib."
+                % (result.get("rendered"),
+                   (result.get("meshes") or 0) + (result.get("icons") or 0),
+                   result.get("meshes"), result.get("icons")))
 
         render_all_btn.clicked.connect(render_all)
 

@@ -6307,35 +6307,58 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
     return {"count": len(manifest), "problems": problems, "manifest": manifest}
 
 
-def render_all_icons(workspace_path, root=None, progress=None) -> dict:
-    """Render every item icon in the game into the preview library.
-
-    Mirrors pak_stamp: the PNGs live in local/preview_lib and an
-    icons_stamp.json records what was rendered and when.
-    """
-    import time as _time
+def _catalog_preview_sources(workspace_path, root=None) -> tuple[list[str], list[str]]:
+    """Collect every /Game/ mesh and icon the item catalog references."""
     try:
-        data = item_editor_data(workspace_path)
+        data = item_editor_data(workspace_path, root)
     except (OSError, ValueError):
         data = {}
-    icons = sorted({
-        str(entry.get("icon_path") or "").strip()
-        for entry in data.get("items") or []
-        if str(entry.get("icon_path") or "").strip().startswith("/Game/")
-    })
-    if not icons:
-        return {"icons": 0, "rendered": 0, "problems": {},
-                "stamp": f"{preview_library_dir(root) / 'icons_stamp.json'}"}
-    result = build_preview_library((), icons, root=root, progress=progress)
+    meshes: set[str] = set()
+    icons: set[str] = set()
+    for entry in data.get("items") or []:
+        if not isinstance(entry, dict):
+            continue
+        for key, value in entry.items():
+            text = str(value or "").strip()
+            if not text.startswith("/Game/"):
+                continue
+            lowered = str(key).lower()
+            if "mesh" in lowered or lowered in ("model", "world_model"):
+                meshes.add(text)
+            elif "icon" in lowered or "overlay" in lowered:
+                icons.add(text)
+    return sorted(meshes), sorted(icons)
+
+
+def render_all_previews(workspace_path, root=None, progress=None) -> dict:
+    """Render every catalog mesh and icon into the preview library.
+
+    Mirrors pak_stamp: the PNGs live in local/preview_lib and a stamp file
+    records what was rendered and when.
+    """
+    import time as _time
+    meshes, icons = _catalog_preview_sources(workspace_path, root)
+    if not meshes and not icons:
+        return {"meshes": 0, "icons": 0, "rendered": 0, "problems": {},
+                "stamp": str(preview_library_dir(root) / "previews_stamp.json")}
+    result = build_preview_library(meshes, icons, root=root, progress=progress)
     stamp = {
         "count": result["count"],
-        "requested": len(icons),
+        "requested": len(meshes) + len(icons),
+        "meshes": len(meshes),
+        "icons": len(icons),
         "rendered_at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
         "folder": str(preview_library_dir(root)),
     }
-    _write_json(preview_library_dir(root) / "icons_stamp.json", stamp)
-    return {"icons": len(icons), "rendered": result["count"],
+    _write_json(preview_library_dir(root) / "previews_stamp.json", stamp)
+    return {"meshes": len(meshes), "icons": len(icons),
+            "rendered": result["count"],
             "problems": result["problems"], "stamp": stamp}
+
+
+def render_all_icons(workspace_path, root=None, progress=None) -> dict:
+    """Back-compat alias: icons only."""
+    return render_all_previews(workspace_path, root, progress)
 
 
 def preview_library_lookup(object_path: str, root=None) -> str:
