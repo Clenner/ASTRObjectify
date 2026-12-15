@@ -6082,7 +6082,7 @@ def _preview_cache_dir() -> Path:
 
 def _preview_cache_key(source: str) -> str:
     import hashlib
-    text = str(source or "")
+    text = "v2|" + str(source or "")
     stamp = ""
     path = Path(text)
     if path.is_file():
@@ -6486,14 +6486,12 @@ def decode_cooked_texture(object_path: str, out_path: str | Path,
             raise OSError("Cooked texture payload is truncated.")
         image = _decode_blocks(payload[start:start + block], width, height, fmt)
 
-    alpha = image[:, :, 3]
-    if alpha.min() == 255:
-        rgb = image[:, :, [2, 1, 0]]
-    else:
-        rgb = image[:, :, [2, 1, 0]]
+    # Keep alpha: many item icons are a white glyph on transparency, so
+    # dropping it would leave a plain white square.
+    rgba = image[:, :, [2, 1, 0, 3]]
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(rgb).save(destination)
+    Image.fromarray(rgba, mode="RGBA").save(destination)
     return destination
 
 

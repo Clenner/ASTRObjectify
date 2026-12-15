@@ -634,6 +634,7 @@ class PreviewBox(QLabel):
         self.setMinimumSize(340, 380)
         self.setStyleSheet(
             "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
+        self.setScaledContents(False)
         self.setCursor(Qt.OpenHandCursor)
         self._obj = ""
         self._tri = None
@@ -641,6 +642,7 @@ class PreviewBox(QLabel):
         self._yaw = 35.0
         self._pitch = 22.0
         self._last = None
+        self._dark = True
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(16)
@@ -662,6 +664,13 @@ class PreviewBox(QLabel):
             self.setText(str(exc))
             return
         self._redraw()
+
+    def toggle_background(self) -> None:
+        """Swap the preview backdrop between black and white."""
+        self._dark = not self._dark
+        shade = "#000000" if self._dark else "#ffffff"
+        self.setStyleSheet(
+            "background:%s; border:1px solid #2b2d36; color:#8b909c;" % shade)
 
     def _show(self, target: str) -> None:
         pixmap = QPixmap(target)
@@ -5622,7 +5631,13 @@ class AOYWindow(QMainWindow):
         kind_row.addWidget(render_all_btn)
         panel_layout.addLayout(kind_row)
         panel_layout.addWidget(preview_label, 1)
-        panel_layout.addWidget(preview_btn)
+        bg_btn = QPushButton("BG")
+        bg_btn.setFixedWidth(44)
+        bg_btn.setToolTip("Switch the preview background between black and white.")
+        button_row = QHBoxLayout()
+        button_row.addWidget(preview_btn, 1)
+        button_row.addWidget(bg_btn)
+        panel_layout.addLayout(button_row)
         preview_hint = QLabel("Drag the image to rotate. "
                               "Double-click to reset the view.")
         preview_hint.setObjectName("detailHint")
@@ -5814,6 +5829,7 @@ class AOYWindow(QMainWindow):
                 preview_label.set_resolved(outcome["result"], texture)
 
         preview_btn.clicked.connect(preview_surface)
+        bg_btn.clicked.connect(preview_label.toggle_background)
 
         def render_all() -> None:
             progress = QProgressDialog(
@@ -5844,10 +5860,10 @@ class AOYWindow(QMainWindow):
             detail = ""
             if problems:
                 sample = list(problems.items())[:5]
-                detail = ("\n\n%s asset(s) were skipped. The ModdingKit only "
-                          "contains the content it ships for modding; assets "
-                          "outside it cannot be exported.\n\n"
-                          % len(problems))
+                detail = ("\n\n%s asset(s) were skipped because they are not "
+                          "in the extracted game content "
+                          "(local/Astro-WindowsNoEditor). Re-extract the game "
+                          "files to include them.\n\n" % len(problems))
                 detail += "\n".join("%s\n    %s" % (k, v) for k, v in sample)
             QMessageBox.information(
                 dialog, "Render All",
