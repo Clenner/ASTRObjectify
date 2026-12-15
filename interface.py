@@ -696,6 +696,28 @@ class PreviewBox(QLabel):
         self.setCursor(Qt.OpenHandCursor)
 
 
+class _LibraryWorker(QThread):
+    """Renders every item icon into the preview library."""
+
+    tick = Signal(str)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+
+    def run(self) -> None:
+        try:
+            import core
+            result = core.render_all_icons(
+                self._workspace, progress=lambda path: self.tick.emit(path))
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
 class _PreviewWorker(QThread):
     """Renders or decodes a preview without freezing the editor."""
 
@@ -5539,7 +5561,13 @@ class AOYWindow(QMainWindow):
         preview_kind.addItem("World mesh", "world")
         preview_kind.addItem("Catalog icon", "catalog_icon")
         preview_kind.addItem("Package icon", "package_icon")
-        panel_layout.addWidget(preview_kind)
+        render_all_btn = QPushButton("Render all")
+        render_all_btn.setToolTip(
+            "Render every item icon into local/preview_lib (one ModdingKit run).")
+        kind_row = QHBoxLayout()
+        kind_row.addWidget(preview_kind, 1)
+        kind_row.addWidget(render_all_btn)
+        panel_layout.addLayout(kind_row)
         panel_layout.addWidget(preview_label, 1)
         panel_layout.addWidget(preview_btn)
 
@@ -5728,6 +5756,38 @@ class AOYWindow(QMainWindow):
                 preview_label.set_resolved(outcome["result"], texture)
 
         preview_btn.clicked.connect(preview_surface)
+
+        def render_all() -> None:
+            progress = QProgressDialog(
+                "Rendering every item icon through the Astroneer ModdingKit.\n"
+                "One export pass; this can take a while.", "", 0, 0, dialog)
+            progress.setWindowTitle("Render All")
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setCancelButton(None)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            worker = _LibraryWorker(self.active_mod, dialog)
+            outcome: dict = {}
+            worker.tick.connect(
+                lambda path: progress.setLabelText("Rendered:\n" + str(path)))
+            worker.finished_ok.connect(
+                lambda result: (outcome.update(result=result), progress.close()))
+            worker.failed.connect(
+                lambda message: (outcome.update(error=message), progress.close()))
+            worker.start()
+            progress.exec()
+            worker.wait(5000)
+            if outcome.get("error"):
+                QMessageBox.critical(dialog, "Render All", str(outcome["error"]))
+                return
+            result = outcome.get("result") or {}
+            QMessageBox.information(
+                dialog, "Render All",
+                "Rendered %s of %s icons into local/preview_lib."
+                % (result.get("rendered"), result.get("icons")))
+
+        render_all_btn.clicked.connect(render_all)
 
         def edit_logic() -> None:
             editor = NodeGraphDialog(logic_state["graph"], dialog)

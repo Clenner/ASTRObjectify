@@ -6307,6 +6307,37 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
     return {"count": len(manifest), "problems": problems, "manifest": manifest}
 
 
+def render_all_icons(workspace_path, root=None, progress=None) -> dict:
+    """Render every item icon in the game into the preview library.
+
+    Mirrors pak_stamp: the PNGs live in local/preview_lib and an
+    icons_stamp.json records what was rendered and when.
+    """
+    import time as _time
+    try:
+        data = item_editor_data(workspace_path)
+    except (OSError, ValueError):
+        data = {}
+    icons = sorted({
+        str(entry.get("icon_path") or "").strip()
+        for entry in data.get("items") or []
+        if str(entry.get("icon_path") or "").strip().startswith("/Game/")
+    })
+    if not icons:
+        return {"icons": 0, "rendered": 0, "problems": {},
+                "stamp": f"{preview_library_dir(root) / 'icons_stamp.json'}"}
+    result = build_preview_library((), icons, root=root, progress=progress)
+    stamp = {
+        "count": result["count"],
+        "requested": len(icons),
+        "rendered_at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "folder": str(preview_library_dir(root)),
+    }
+    _write_json(preview_library_dir(root) / "icons_stamp.json", stamp)
+    return {"icons": len(icons), "rendered": result["count"],
+            "problems": result["problems"], "stamp": stamp}
+
+
 def preview_library_lookup(object_path: str, root=None) -> str:
     """Return a cached library thumbnail for an object path, if there is one."""
     path = preview_library_dir(root) / "manifest.json"
