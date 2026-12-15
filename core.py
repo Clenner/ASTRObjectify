@@ -6265,6 +6265,9 @@ def _export_texture_bmp(object_path: str, root=None,
     return out_bmp
 
 
+PREVIEW_LIB_VERSION = 2
+
+
 def preview_library_dir(root=None) -> Path:
     base = Path(__file__).resolve().parent / "local" / "preview_lib"
     base.mkdir(parents=True, exist_ok=True)
@@ -6313,7 +6316,8 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         if progress:
             progress(path)
 
-    _write_json(library / "manifest.json", {"previews": manifest})
+    _write_json(library / "manifest.json",
+               {"version": PREVIEW_LIB_VERSION, "previews": manifest})
     return {"count": len(manifest), "problems": problems, "manifest": manifest}
 
 
@@ -6381,6 +6385,8 @@ def preview_library_lookup(object_path: str, root=None) -> str:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return ""
+    if int(data.get("version") or 0) != PREVIEW_LIB_VERSION:
+        return ""          # built by an older decoder; rebuild via Render all
     previews = data.get("previews") or {}
     text = str(object_path or "")
     return str(previews.get(text) or previews.get(_dot_object_path(text)) or "")
