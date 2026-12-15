@@ -76,6 +76,8 @@ exit /b 0
 "%PYTHON_CMD%" -m ensurepip --upgrade >nul 2>&1
 "%PYTHON_CMD%" -m pip install --upgrade pip --quiet
 "%PYTHON_CMD%" -m pip install PySide6
+rem Preview helpers: decode cooked textures, render model previews.
+"%PYTHON_CMD%" -m pip install pillow numpy texture2ddecoder
 if errorlevel 1 (
     echo ERROR: PySide6 installation failed.
     pause
@@ -250,6 +252,13 @@ if errorlevel 1 (
     set "CHECK_FAIL=1"
 ) else (
     echo [OK] Python and PySide6 are available.
+    "%PYTHON_CMD%" -c "import texture2ddecoder, PIL, numpy" >nul 2>&1
+    if errorlevel 1 (
+        echo [MISSING] Preview helpers ^(pillow, numpy, texture2ddecoder^).
+        echo           Item/model previews may be limited. Run: pip install pillow numpy texture2ddecoder
+    ) else (
+        echo [OK] Texture and model preview helpers are available.
+    )
 )
 if exist "%ROOT%local\CAS" (
     echo [OK] CAS release files are staged in local\CAS.

@@ -91,6 +91,11 @@ fi
 "$PYTHON_BIN" -m pip install --upgrade pip --quiet 2>/dev/null || \
     "$PYTHON_BIN" -m pip install --upgrade pip --user --quiet 2>/dev/null || true
 
+echo "Installing preview helpers (pillow, numpy, texture2ddecoder)..."
+"$PYTHON_BIN" -m pip install pillow numpy texture2ddecoder --quiet 2>/dev/null || \
+    "$PYTHON_BIN" -m pip install --user pillow numpy texture2ddecoder --quiet 2>/dev/null || \
+    "$PYTHON_BIN" -m pip install pillow numpy texture2ddecoder --break-system-packages --quiet || true
+
 if ! "$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1; then
     echo "Installing PySide6..."
     if ! "$PYTHON_BIN" -m pip install PySide6 --quiet 2>/dev/null; then
@@ -393,6 +398,12 @@ fi
 
 if "$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1; then
     echo "[OK] Python and PySide6 are available."
+    if "$PYTHON_BIN" -c "import texture2ddecoder, PIL, numpy" >/dev/null 2>&1; then
+        echo "[OK] Texture and model preview helpers are available."
+    else
+        echo "[MISSING] Preview helpers (pillow, numpy, texture2ddecoder)."
+        echo "          Run: pip install pillow numpy texture2ddecoder"
+    fi
 else
     echo "[MISSING] PySide6 is not available."
     CHECK_FAIL=1

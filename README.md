@@ -86,6 +86,10 @@ matching runtimes/SDK locally under `~/.dotnet`.
 Unreal Engine 4.27 is optional; custom PNG mission icons need it, and custom
 items need the Astroneer ModdingKit. Trade and data mods need neither.
 
+The installers also pull the preview helpers (pillow, numpy, texture2ddecoder)
+so item icons decode straight from the game files. Model previews for meshes
+the ModdingKit does not ship still need an export tool such as FModel.
+
 ## Run
 Run `py interface.py` from the project folder.
 
