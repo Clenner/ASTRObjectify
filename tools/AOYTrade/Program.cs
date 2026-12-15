@@ -1876,6 +1876,32 @@ if (command == "bytecode")
     return 0;
 }
 
+if (command == "tex-extras")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade tex-extras <file.uasset> <out.bin>");
+        return 2;
+    }
+    var exports = asset.Exports;
+    var target = exports.OfType<NormalExport>()
+        .OrderByDescending(e => e.Extras?.Length ?? 0).FirstOrDefault();
+    if (target == null)
+    {
+        Console.Error.WriteLine("No normal export found.");
+        return 4;
+    }
+    var extras = target.Extras ?? Array.Empty<byte>();
+    File.WriteAllBytes(args[2], extras);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, export = target.ObjectName.ToString(),
+        extras = extras.Length,
+        head = BitConverter.ToString(extras.Take(32).ToArray()),
+    }));
+    return 0;
+}
+
 if (command == "verify")
 {
     bool ok;

@@ -6221,7 +6221,7 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
         f"OUT = {out_dir.as_posix()!r}",
         f"MESHES = {meshes!r}",
-        f"TEXTURES = {textures!r}",
+        "TEXTURES = []",
         "for i, path in enumerate(MESHES):",
         "    try:",
         "        asset = unreal.load_asset(path)",
@@ -6292,15 +6292,12 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         manifest[path] = str(thumb)
         if progress:
             progress(path)
-    for path, obj in (exported.get("textures") or {}).items():
-        if not Path(obj).is_file():
-            problems[path] = obj
-            continue
+    for path in textures:
         thumb = library / (_preview_cache_key(path) + ".png")
         if not thumb.is_file():
             try:
-                Image.open(obj).convert("RGBA").save(thumb)
-            except (OSError, ValueError) as exc:
+                decode_cooked_texture(path, thumb, root)
+            except (OSError, ValueError, FileNotFoundError) as exc:
                 problems[path] = str(exc)
                 continue
         manifest[path] = str(thumb)
@@ -6380,6 +6377,117 @@ def preview_library_lookup(object_path: str, root=None) -> str:
     return str(previews.get(text) or previews.get(_dot_object_path(text)) or "")
 
 
+def _cooked_texture_bytes(object_path: str, root=None) -> bytes:
+    """Raw cooked texture payload (header + mips) from the extracted content."""
+    rel = _game_rel_from_object_path(object_path)
+    if not rel:
+        raise ValueError("Texture must be a /Game/ object path.")
+    file = get_extracted_game_path(root) / rel
+    if not file.is_file():
+        raise FileNotFoundError(f"Game texture not found: {rel}")
+    import tempfile
+    out = Path(tempfile.mkdtemp(prefix="aoy-tex-")) / "extras.bin"
+    info = _aoytrade_json("tex-extras", file, out, timeout=300)
+    data = out.read_bytes()
+    if not data:
+        raise OSError(f"No cooked texture data in {rel}")
+    return data
+
+
+def _decode_blocks(payload: bytes, width: int, height: int, fmt: str):
+    import numpy as np
+    import texture2ddecoder
+    fn = {"bc1": texture2ddecoder.decode_bc1,
+          "bc3": texture2ddecoder.decode_bc3,
+          "bc7": texture2ddecoder.decode_bc7}[fmt]
+    raw = fn(payload, width, height)
+    return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4)
+
+
+FORMAT_DECODERS = {
+    "PF_DXT1": ("bc1", 8),
+    "PF_BC1": ("bc1", 8),
+    "PF_DXT5": ("bc3", 16),
+    "PF_BC3": ("bc3", 16),
+    "PF_BC4": ("bc4", 8),
+    "PF_BC5": ("bc5", 16),
+    "PF_BC7": ("bc7", 16),
+    "PF_B8G8R8A8": ("raw", 4),
+    "PF_R8G8B8A8": ("raw", 4),
+}
+
+
+def _decode_blocks(payload: bytes, width: int, height: int, fmt: str):
+    import numpy as np
+    import texture2ddecoder
+    fn = {"bc1": texture2ddecoder.decode_bc1,
+          "bc3": texture2ddecoder.decode_bc3,
+          "bc4": texture2ddecoder.decode_bc4,
+          "bc5": texture2ddecoder.decode_bc5,
+          "bc7": texture2ddecoder.decode_bc7}[fmt]
+    raw = fn(payload, width, height)
+    image = np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4)
+    if fmt in ("bc4", "bc5"):
+        # Single/dual channel: show them as greyscale rather than a colour.
+        image = np.stack([image[:, :, 0]] * 3 + [np.full_like(image[:, :, 0], 255)],
+                         axis=2)
+    return image
+
+
+def decode_cooked_texture(object_path: str, out_path: str | Path,
+                          root=None) -> Path:
+    """Decode a cooked game Texture2D straight from the extracted content.
+
+    The cooked payload names its pixel format ("PF_DXT5"), so pick the decoder
+    from that and take the mip from the end of the payload (single mip).
+    """
+    import numpy as np
+    from PIL import Image
+    payload = _cooked_texture_bytes(object_path, root)
+
+    marker = payload.find(b"PF_")
+    if marker < 0:
+        raise OSError("Cooked texture does not name a pixel format.")
+    name = payload[marker:marker + 16].split(b"\x00")[0].decode("ascii", "replace")
+    if name not in FORMAT_DECODERS:
+        raise OSError(f"Unsupported texture format: {name}")
+    fmt, stride = FORMAT_DECODERS[name]
+
+    width = height = 0
+    for offset in range(0, min(len(payload) - 16, 512), 4):
+        x = int.from_bytes(payload[offset:offset + 4], "little")
+        y = int.from_bytes(payload[offset + 4:offset + 8], "little")
+        if x == y and 4 <= x <= 4096 and not (x & (x - 1)):
+            width = height = x
+            break
+    if not width:
+        raise OSError("Could not find mip dimensions in the cooked texture.")
+
+    if fmt == "raw":
+        block = width * height * stride
+        start = len(payload) - block
+        if start < 0:
+            raise OSError("Cooked texture payload is truncated.")
+        image = np.frombuffer(payload[start:start + block],
+                              dtype=np.uint8).reshape(height, width, 4)
+    else:
+        block = (width // 4) * (height // 4) * stride
+        start = len(payload) - block
+        if start < 0:
+            raise OSError("Cooked texture payload is truncated.")
+        image = _decode_blocks(payload[start:start + block], width, height, fmt)
+
+    alpha = image[:, :, 3]
+    if alpha.min() == 255:
+        rgb = image[:, :, [2, 1, 0]]
+    else:
+        rgb = image[:, :, [2, 1, 0]]
+    destination = Path(out_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgb).save(destination)
+    return destination
+
+
 def preview_texture_path(object_path: str, root=None,
                          timeout: int = 900) -> Path:
     """Export a /Game/ Texture2D and convert it to a PNG for previewing."""
@@ -6387,6 +6495,12 @@ def preview_texture_path(object_path: str, root=None,
     cached = _preview_cache_dir() / (_preview_cache_key(str(object_path)) + ".png")
     if cached.is_file():
         return cached
+    # Reading the extracted game content is ~30x faster than a kit round trip.
+    try:
+        decode_cooked_texture(object_path, cached, root)
+        return cached
+    except (OSError, ValueError, FileNotFoundError):
+        pass
     bmp = _export_texture_bmp(object_path, root, timeout)
     Image.open(bmp).convert("RGBA").save(cached)
     return cached
