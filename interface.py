@@ -636,6 +636,7 @@ class PreviewBox(QLabel):
             "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
         self.setCursor(Qt.OpenHandCursor)
         self._obj = ""
+        self._tri = None
         self._texture = False
         self._yaw = 35.0
         self._pitch = 22.0
@@ -643,17 +644,24 @@ class PreviewBox(QLabel):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(16)
-        self._timer.timeout.connect(self._redraw)
+        self._timer.timeout.connect(lambda: self._redraw(200))
         self.setText("Upload a model to see it here")
 
     def set_resolved(self, target: str, texture: bool) -> None:
-        """Show a prepared asset: a PNG for textures, an OBJ for meshes."""
+        """Show a prepared asset: a PNG for textures, a mesh for geometry."""
         self._texture = texture
         self._obj = "" if texture else target
+        self._tri = None
         if texture:
             self._show(target)
-        else:
-            self._redraw()
+            return
+        try:
+            # Parse once; dragging then only re-rasterises the cached triangles.
+            self._tri = core.load_mesh_triangles(target)
+        except Exception as exc:  # noqa: BLE001
+            self.setText(str(exc))
+            return
+        self._redraw()
 
     def _show(self, target: str) -> None:
         pixmap = QPixmap(target)
@@ -663,14 +671,14 @@ class PreviewBox(QLabel):
         self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio,
                                      Qt.SmoothTransformation))
 
-    def _redraw(self) -> None:
-        if self._texture or not self._obj:
+    def _redraw(self, size: int = 420) -> None:
+        if self._texture or self._tri is None:
             return
         try:
             out = core.render_mesh_preview(
                 self._obj, Path(tempfile.gettempdir()) / "aoy_rotate.png",
-                (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420,
-                yaw=self._yaw, pitch=self._pitch)
+                (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=size,
+                yaw=self._yaw, pitch=self._pitch, triangles=self._tri)
         except Exception as exc:  # noqa: BLE001
             self.setText(str(exc))
             return
@@ -684,9 +692,10 @@ class PreviewBox(QLabel):
     def mouseMoveEvent(self, event):
         if self._last is not None:
             point = event.position().toPoint()
-            self._yaw += (point.x() - self._last.x()) * 0.6
+            # Drag right/up turns the model the same way the cursor moves.
+            self._yaw -= (point.x() - self._last.x()) * 0.6
             self._pitch = max(-89.0, min(89.0,
-                self._pitch + (point.y() - self._last.y()) * 0.4))
+                self._pitch - (point.y() - self._last.y()) * 0.4))
             self._last = point
             if not self._timer.isActive():
                 self._timer.start()
@@ -694,6 +703,11 @@ class PreviewBox(QLabel):
     def mouseReleaseEvent(self, event):
         self._last = None
         self.setCursor(Qt.OpenHandCursor)
+        self._redraw(420)          # settle on the full-quality frame
+
+    def mouseDoubleClickEvent(self, event):
+        self._yaw, self._pitch = 35.0, 22.0
+        self._redraw(420)
 
 
 class _LibraryWorker(QThread):
@@ -5570,6 +5584,11 @@ class AOYWindow(QMainWindow):
         panel_layout.addLayout(kind_row)
         panel_layout.addWidget(preview_label, 1)
         panel_layout.addWidget(preview_btn)
+        preview_hint = QLabel("Drag the image to rotate. "
+                              "Double-click to reset the view.")
+        preview_hint.setObjectName("detailHint")
+        preview_hint.setWordWrap(True)
+        panel_layout.addWidget(preview_hint)
 
         form.addRow("Item logic:", logic_btn)
         form.addRow("Start from (optional):", template_combo)

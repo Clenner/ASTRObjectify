@@ -6533,12 +6533,21 @@ def preview_mesh_path(mesh_path: str | Path, root=None,
     raise ValueError("Preview needs a /Game/ mesh, .obj, .stl or .fbx.")
 
 
+def load_mesh_triangles(mesh_path: str | Path, root=None, timeout: int = 900):
+    """Triangles for a mesh, resolving /Game/ paths and PSKX/OBJ/STL files."""
+    text = str(mesh_path)
+    if text.lower().endswith(".pskx"):
+        return _load_preview_mesh(text)
+    return _load_preview_mesh(preview_mesh_path(text, root, timeout))
+
+
 def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
                         low_color=(0.36, 0.21, 0.09),
                         high_color=(0.13, 0.46, 0.14),
                         split: float = 0.45, size: int = 640,
                         yaw: float = 35.0, pitch: float = 22.0,
-                        root=None, timeout: int = 900) -> Path:
+                        root=None, timeout: int = 900,
+                        triangles=None) -> Path:
     """Render a mesh with the two-tone height ramp AOY builds for surfaces.
 
     Mirrors the material (per-pixel object Z, brown low, green high) so a
@@ -6547,11 +6556,8 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     """
     import numpy as np
     from PIL import Image
-    text = str(mesh_path)
-    if text.lower().endswith(".pskx"):
-        tri = _load_preview_mesh(text)
-    else:
-        tri = _load_preview_mesh(preview_mesh_path(text, root, timeout))
+    tri = triangles if triangles is not None else load_mesh_triangles(
+        mesh_path, root, timeout)
     if not len(tri):
         raise ValueError("The mesh has no triangles to preview.")
     flat = tri.reshape(-1, 3)
