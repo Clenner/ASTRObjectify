@@ -6188,6 +6188,137 @@ def _export_texture_bmp(object_path: str, root=None,
     return out_bmp
 
 
+def preview_library_dir(root=None) -> Path:
+    base = Path(__file__).resolve().parent / "local" / "preview_lib"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def build_preview_library(mesh_paths, texture_paths=(), root=None,
+                          timeout: int = 7200, progress=None) -> dict:
+    """Export many meshes/textures in ONE ModdingKit run and render thumbnails.
+
+    Returns a manifest mapping each /Game/ object path to a PNG thumbnail so the
+    item dialog can show previews instantly.
+    """
+    import tempfile
+    from PIL import Image
+    meshes = [str(p) for p in mesh_paths if str(p).startswith("/Game/")]
+    textures = [str(p) for p in texture_paths if str(p).startswith("/Game/")]
+    project = _resolve_project(aoy_kit_project(root))
+    editor = _resolve_editor(None)
+    work = Path(tempfile.mkdtemp(prefix="aoy-lib-"))
+    out_dir = work / "out"
+    out_dir.mkdir()
+    result_file = work / "result.json"
+    script_text = "\n".join([
+        "import json, os, unreal",
+        "result = {'meshes': {}, 'textures': {}}",
+        "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
+        f"OUT = {out_dir.as_posix()!r}",
+        f"MESHES = {meshes!r}",
+        f"TEXTURES = {textures!r}",
+        "for i, path in enumerate(MESHES):",
+        "    try:",
+        "        asset = unreal.load_asset(path)",
+        "        if asset is None:",
+        "            result['meshes'][path] = 'not found'",
+        "            continue",
+        "        target = OUT + '/mesh_%d.obj' % i",
+        "        task = unreal.AssetExportTask()",
+        "        task.object = asset",
+        "        task.filename = target",
+        "        task.automated = True",
+        "        task.exporter = unreal.StaticMeshExporterOBJ()",
+        "        unreal.Exporter.run_asset_export_task(task)",
+        "        result['meshes'][path] = target if os.path.isfile(target) else 'export failed'",
+        "    except Exception as exc:",
+        "        result['meshes'][path] = repr(exc)",
+        "for i, path in enumerate(TEXTURES):",
+        "    try:",
+        "        asset = unreal.load_asset(path)",
+        "        if asset is None:",
+        "            result['textures'][path] = 'not found'",
+        "            continue",
+        "        target = OUT + '/tex_%d.bmp' % i",
+        "        task = unreal.AssetExportTask()",
+        "        task.object = asset",
+        "        task.filename = target",
+        "        task.automated = True",
+        "        task.exporter = unreal.TextureExporterBMP()",
+        "        unreal.Exporter.run_asset_export_task(task)",
+        "        result['textures'][path] = target if os.path.isfile(target) else 'export failed'",
+        "    except Exception as exc:",
+        "        result['textures'][path] = repr(exc)",
+        f"with open({result_file.as_posix()!r}, 'w', encoding='utf-8') as fh:",
+        "    json.dump(result, fh)",
+        "os._exit(0)",
+        "",
+    ])
+    script = work / "batch_export.py"
+    script.write_text(script_text, encoding="utf-8")
+    command = [
+        str(editor), str(project),
+        f"-ExecCmds=py {script.as_posix()}",
+        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+    ]
+    run = _run(command, timeout)
+    if not result_file.is_file():
+        detail = (run.stdout or "").strip().splitlines()
+        raise OSError(f"Preview library export failed: {detail[-1] if detail else run.returncode}")
+    exported = json.loads(result_file.read_text(encoding="utf-8"))
+
+    library = preview_library_dir(root)
+    manifest: dict = {}
+    problems: dict = {}
+    for path, obj in (exported.get("meshes") or {}).items():
+        if not Path(obj).is_file():
+            problems[path] = obj
+            continue
+        thumb = library / (_preview_cache_key(path) + ".png")
+        if not thumb.is_file():
+            try:
+                render_mesh_preview(obj, thumb, (0.62, 0.62, 0.66),
+                                    (0.86, 0.87, 0.92), size=256)
+            except (OSError, ValueError) as exc:
+                problems[path] = str(exc)
+                continue
+        manifest[path] = str(thumb)
+        if progress:
+            progress(path)
+    for path, obj in (exported.get("textures") or {}).items():
+        if not Path(obj).is_file():
+            problems[path] = obj
+            continue
+        thumb = library / (_preview_cache_key(path) + ".png")
+        if not thumb.is_file():
+            try:
+                Image.open(obj).convert("RGBA").save(thumb)
+            except (OSError, ValueError) as exc:
+                problems[path] = str(exc)
+                continue
+        manifest[path] = str(thumb)
+        if progress:
+            progress(path)
+    _write_json(library / "manifest.json", {"previews": manifest})
+    shutil.rmtree(work, ignore_errors=True)
+    return {"count": len(manifest), "problems": problems, "manifest": manifest}
+
+
+def preview_library_lookup(object_path: str, root=None) -> str:
+    """Return a cached library thumbnail for an object path, if there is one."""
+    path = preview_library_dir(root) / "manifest.json"
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    return str((data.get("previews") or {}).get(str(object_path)) or "")
+
+
 def preview_texture_path(object_path: str, root=None,
                          timeout: int = 900) -> Path:
     """Export a /Game/ Texture2D and convert it to a PNG for previewing."""

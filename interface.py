@@ -715,10 +715,7 @@ class _PreviewWorker(QThread):
             if self._texture:
                 out = core.preview_texture_path(self._source)
             else:
-                out = core.render_mesh_preview(
-                    self._source,
-                    _Path(tempfile.gettempdir()) / "aoy_item_preview.png",
-                    (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=420)
+                out = core.preview_mesh_path(self._source)
         except Exception as exc:  # surface anything back to the dialog
             self.failed.emit(str(exc))
         else:
@@ -5682,7 +5679,6 @@ class AOYWindow(QMainWindow):
                 if icon_source and Path(icon_source).suffix.lower() in (
                         ".png", ".jpg", ".jpeg", ".bmp"):
                     preview_label.set_resolved(icon_source, True)
-                    preview_label.setText("")
                     return
                 typed = icon_edit.text().strip()
                 if typed.startswith("/Game/"):
@@ -5700,6 +5696,11 @@ class AOYWindow(QMainWindow):
                     return
                 source = mesh
 
+            if str(source).startswith("/Game/"):
+                cached = core.preview_library_lookup(str(source))
+                if cached:
+                    preview_label.set_resolved(cached, texture)
+                    return
             preview_label.setPixmap(QPixmap())
             preview_label.setText("Preparing...")
             progress = QProgressDialog(
