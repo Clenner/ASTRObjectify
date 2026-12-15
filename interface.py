@@ -710,6 +710,26 @@ class PreviewBox(QLabel):
         self._redraw(420)
 
 
+class _ItemDataWorker(QThread):
+    """Loads the item catalogue off the UI thread (it scans the game tree)."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+
+    def run(self) -> None:
+        try:
+            import core
+            data = core.item_editor_data(self._workspace)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(data)
+
+
 class _LibraryWorker(QThread):
     """Renders every item icon into the preview library."""
 
@@ -5430,15 +5450,34 @@ class AOYWindow(QMainWindow):
                 "variable to the kit's Astro.uproject, or write its path to "
                 "local/kit_project.txt, then reopen this dialog.")
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        progress = QProgressDialog(
+            "Loading the item catalogue. This only happens once per session.",
+            "", 0, 0, self)
+        progress.setWindowTitle("Loading Items")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        loader = _ItemDataWorker(self.active_mod, self)
+        outcome: dict = {}
+        loader.finished_ok.connect(
+            lambda result: (outcome.update(result=result), progress.close()))
+        loader.failed.connect(
+            lambda message: (outcome.update(error=message), progress.close()))
+        loader.start()
+        progress.exec()
+        loader.wait(5000)
+        if outcome.get("error"):
+            QMessageBox.critical(self, "Could Not Read Items",
+                                 str(outcome["error"]))
+            return
+        data = outcome.get("result") or {}
         try:
-            data = core.item_editor_data(self.active_mod)
             plan = core.read_item_plan(self.active_mod)
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Items", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         items = data.get("items") or []
         if not items:
             QMessageBox.information(self, "Add Item",
@@ -5975,17 +6014,38 @@ class AOYWindow(QMainWindow):
             delete_button.clicked.connect(on_delete)
         dialog.exec()
 
+    def _load_item_data(self):
+        """Load the item catalogue on a worker; None if it failed."""
+        progress = QProgressDialog(
+            "Loading the item catalogue. This only happens once per session.",
+            "", 0, 0, self)
+        progress.setWindowTitle("Loading Items")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        loader = _ItemDataWorker(self.active_mod, self)
+        outcome: dict = {}
+        loader.finished_ok.connect(
+            lambda result: (outcome.update(result=result), progress.close()))
+        loader.failed.connect(
+            lambda message: (outcome.update(error=message), progress.close()))
+        loader.start()
+        progress.exec()
+        loader.wait(5000)
+        if outcome.get("error"):
+            QMessageBox.critical(self, "Could Not Read Items",
+                                 str(outcome["error"]))
+            return None
+        return outcome.get("result") or {}
+
     def edit_items(self, focus_rel: str | None = None) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            data = core.item_editor_data(self.active_mod)
-        except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Could Not Read Items", str(exc))
+        data = self._load_item_data()
+        if data is None:
             return
-        QApplication.restoreOverrideCursor()
         items = data.get("items") or []
         if not items:
             QMessageBox.information(self, "Item Editor",
