@@ -3697,12 +3697,26 @@ class AOYWindow(QMainWindow):
             entry = dict(choice)
             entry["mod"] = True
             entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
-            # Adding while a blank category is selected puts the item in it.
+            # Adding while a category is selected drops the recipe at the end
+            # of that row; a blank category receives it as its first entry.
             groups = grouped_recipes(printer)
             gp, _col = selected_position(groups)
             blank_key = None
-            if groups and groups[gp].get("blank"):
-                blank_key = groups[gp]["key"]
+            row_key = ""
+            if groups and 0 <= gp < len(groups):
+                if groups[gp].get("blank"):
+                    blank_key = groups[gp]["key"]
+                else:
+                    row_key = str(groups[gp].get("key") or "")
+            if row_key and not blank_key:
+                entry["catalog_row"] = row_key
+                entry["catalog_category"] = groups[gp].get("category") or ""
+                entry["catalog_label"] = groups[gp].get("label") or ""
+                last = max([int(other.get("catalog_sequence") or 0)
+                            for other in open_state[printer]
+                            if str(other.get("catalog_row") or "") == row_key]
+                           or [0])
+                entry["catalog_sequence"] = last + 1
             if blank_key:
                 entry["catalog_row"] = blank_key
                 entry["catalog_label"] = "New Category"
