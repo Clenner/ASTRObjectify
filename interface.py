@@ -2988,6 +2988,12 @@ class AOYWindow(QMainWindow):
         open_state = prep["open_state"]
         initial_refs = prep["initial_refs"]
         ingredient_names = prep["ingredient_names"]
+        catalog_rows = prep.get("catalog_rows") or {}
+        current_categories = {
+            item_path: info.get("category")
+            for item_path, info in catalog_rows.items()
+            if isinstance(info, dict) and info.get("category")
+        }
         recipe_edits: dict[tuple[str, str], list] = {}
         try:
             extracted = core.get_extracted_game_path()
@@ -3864,7 +3870,8 @@ class AOYWindow(QMainWindow):
                         if printer in state["order_changed"]:
                             try:
                                 owned.update(core.apply_printer_catalog_order(
-                                    self.active_mod, printer, groups))
+                                    self.active_mod, printer, groups,
+                                    current_categories=current_categories))
                             except (ValueError, OSError) as exc:
                                 errors.append(f"{printer} order: {exc}")
                         compatible.append(printer)
@@ -3890,7 +3897,8 @@ class AOYWindow(QMainWindow):
                     if printer in state["order_changed"]:
                         try:
                             written = core.apply_printer_catalog_order(
-                                self.active_mod, printer, groups)
+                                self.active_mod, printer, groups,
+                                current_categories=current_categories)
                             owned.update(written)
                             _printer_log("    wrote catalog order: %s" % written)
                         except (ValueError, OSError) as exc:

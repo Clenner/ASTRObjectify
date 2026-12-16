@@ -2833,7 +2833,7 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
     open_state = {name: build_items(name) for name in printers}
 
     try:
-        catalog_rows = printer_catalog_rows(open_state)
+        catalog_rows = printer_catalog_rows(open_state, workspace_path=workspace_path)
     except (ValueError, OSError):
         catalog_rows = {}
 
@@ -2910,6 +2910,7 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
         "open_state": open_state,
         "initial_refs": initial_refs,
         "ingredient_names": ingredient_names,
+        "catalog_rows": catalog_rows,
     }
 
 
@@ -2917,18 +2918,30 @@ def _printer_catalog_cache_file(root: str | Path | None = None) -> Path:
     return get_extracted_game_path(root).parent / "printer_catalog_cache.json"
 
 
-def _catalog_file_for_package(package: str, extracted: Path) -> Path | None:
+def _catalog_file_for_package(package: str, extracted: Path,
+                              workspace_path: str | Path | None = None) -> Path | None:
     if not package.startswith("/Game/"):
         return None
-    path = (extracted / "Astro" / "Content"
-            / (package[len("/Game/"):] + ".uasset")).resolve()
+    rel = "Astro/Content/" + package[len("/Game/"):] + ".uasset"
+    # A staged (mod) copy overrides the vanilla asset, so item edits made in the
+    # editor (for example moving an item into another category row) show up.
+    if workspace_path is not None:
+        try:
+            staged = mod_game_asset(workspace_path, rel)
+        except (FileNotFoundError, OSError, ValueError):
+            staged = None
+        if staged is not None and staged.is_file() and not staged.is_symlink():
+            return staged.resolve()
+    path = (extracted / rel).resolve()
     return path if path.is_file() else None
 
 
-def _catalog_file_for_item(item_path: str, extracted: Path) -> Path | None:
+def _catalog_file_for_item(item_path: str, extracted: Path,
+                           workspace_path: str | Path | None = None) -> Path | None:
     if not item_path.startswith("/Game/"):
         return None
-    return _catalog_file_for_package(item_path.rsplit("/", 1)[0], extracted)
+    return _catalog_file_for_package(item_path.rsplit("/", 1)[0], extracted,
+                                     workspace_path)
 
 
 def _load_printer_catalog_cache(path: Path) -> dict[str, dict]:
@@ -3005,7 +3018,8 @@ def _catalog_scan(files: Sequence[Path], cache: dict[str, dict]) -> None:
         }
 
 
-def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, dict]:
+def printer_catalog_rows(entries, root: str | Path | None = None,
+                         workspace_path: str | Path | None = None) -> dict[str, dict]:
     """Map printer items to the catalog row/column the game groups them in.
 
     The printer groups items exactly like the research catalog: each base item
@@ -3027,7 +3041,7 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
         item_path = str(item.get("item_path") or "")
         if not item_path or item_path in item_files:
             continue
-        path = _catalog_file_for_item(item_path, extracted)
+        path = _catalog_file_for_item(item_path, extracted, workspace_path)
         if path is not None:
             item_files[item_path] = path
     _catalog_scan(list(item_files.values()), cache)
@@ -3043,7 +3057,7 @@ def printer_catalog_rows(entries, root: str | Path | None = None) -> dict[str, d
             base = entry.get("base_item") or ""
             if not base:
                 continue
-            path = _catalog_file_for_package(base, extracted)
+            path = _catalog_file_for_package(base, extracted, workspace_path)
             if path is not None and str(path) not in cache:
                 missing.append(path)
         if not missing:
@@ -3311,7 +3325,8 @@ def trade_display_names(uasset_path: str | Path,
 
 
 def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
-                                groups, root: str | Path | None = None) -> list[str]:
+                                groups, root: str | Path | None = None,
+                                current_categories=None) -> list[str]:
     """Write catalog row/column numbers so the game shows the editor's order.
 
     The printer panel sorts rows by ``CategorySequenceNumber`` and items by
@@ -3327,6 +3342,7 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
     staged_rel: set[str] = set()
     touched: list[str] = []
     ops: list[dict] = []
+    moves: list[dict] = []
 
     def write(package: str, export: str, prop: str, value: int) -> None:
         rel = _game_rel_for_package(package)
@@ -3382,13 +3398,49 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
             if not item_path:
                 continue
             new_variation = variations[column] if column < len(variations) else column
-            if new_variation == entry.get("catalog_variation"):
-                continue
             package = item_path.rsplit("/", 1)[0]
-            write(package, entry.get("catalog_export") or "*",
-                  "VariationSequenceNumber", new_variation)
+            if new_variation != entry.get("catalog_variation"):
+                write(package, entry.get("catalog_export") or "*",
+                      "VariationSequenceNumber", new_variation)
+            # An item the user placed in this row may belong to another catalog
+            # category (e.g. a vanilla item added to a different row). Rewrite its
+            # Category so the game and the editor actually group it here.
+            if current_categories is not None and category:
+                current = current_categories.get(item_path)
+                rel = _game_rel_for_package(package)
+                # A newly added item has no catalog row yet (None), so it always
+                # needs its category written; existing items only when moved.
+                if (current is None or current != category) and rel is not None:
+                    if rel not in staged_rel:
+                        stage_game_asset(workspace_path, rel, root)
+                        staged_rel.add(rel)
+                    moves.append({
+                        "rel": rel,
+                        "settings": {
+                            # EnsureAssetImport (AOYTrade) splits the last
+                            # segment off as the object name, so pass the
+                            # canonical Package/Name/Name form to keep the
+                            # package equal to the category path.
+                            "category": category + "/" + category.rsplit("/", 1)[-1],
+                            "category_sequence": int(sequence),
+                            "variation_sequence": int(new_variation),
+                        },
+                    })
     if ops:
         apply_catalog_int_ops(ops)
+    for move in moves:
+        staged = mod_game_asset(workspace_path, move["rel"], root)
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as fh:
+            json.dump(move["settings"], fh)
+            settings_file = Path(fh.name)
+        try:
+            _aoytrade_json("item-set", staged, settings_file)
+        finally:
+            settings_file.unlink(missing_ok=True)
+        if move["rel"] not in touched:
+            touched.append(move["rel"])
     return touched
 
 
