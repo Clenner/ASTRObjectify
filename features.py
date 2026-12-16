@@ -68,6 +68,12 @@ class ModelCanvas(QLabel):
     def connectors(self):
         return list(self._connectors)
 
+    def set_connectors(self, connectors) -> None:
+        self._connectors = [np.asarray(c, dtype=np.float64)
+                            for c in (connectors or [])]
+        if self.has_mesh():
+            self._render()
+
     # ---- rendering --------------------------------------------------
     def _render(self) -> None:
         if not self.has_mesh():
@@ -203,7 +209,7 @@ class ModelCanvas(QLabel):
 class FeaturesDialog(QDialog):
     """Tabs: Model (viewport + paint + power input) and Logic (node graph)."""
 
-    def __init__(self, mesh_source="", graph=None, parent=None):
+    def __init__(self, mesh_source="", graph=None, parent=None, connectors=None):
         super().__init__(parent)
         self.setWindowTitle("Edit Features")
         self.resize(980, 700)
@@ -251,6 +257,7 @@ class FeaturesDialog(QDialog):
 
         if mesh_source:
             self.canvas.set_mesh(mesh_source)
+        self.canvas.set_connectors(connectors or [])
 
     def _tool_changed(self, _index):
         self.canvas.set_tool(self.tool_combo.currentData())

@@ -5777,6 +5777,7 @@ class AOYWindow(QMainWindow):
         preview_btn = QPushButton("Preview model...")
 
         logic_state = {"graph": (edit_entry or {}).get("logic") or None}
+        feature_state = {"connectors": (edit_entry or {}).get("connectors") or []}
         logic_btn = QPushButton("Edit Features (set)" if logic_state["graph"]
                                 else "Edit Features...")
 
@@ -6116,9 +6117,14 @@ class AOYWindow(QMainWindow):
             mesh_source = source_state.get("mesh") or ""
             if not mesh_source and str(mesh_edit.text()).startswith("/Game/"):
                 mesh_source = mesh_edit.text().strip()
-            editor = features.FeaturesDialog(mesh_source, logic_state["graph"], dialog)
+            editor = features.FeaturesDialog(
+                mesh_source, logic_state["graph"], dialog,
+                connectors=feature_state["connectors"])
             if editor.exec() == QDialog.Accepted:
                 logic_state["graph"] = getattr(editor, "graph", None)
+                feature_state["connectors"] = [
+                    [round(float(v), 4) for v in point]
+                    for point in editor.canvas.connectors()]
                 logic_btn.setText("Edit Features (set)")
 
         logic_btn.clicked.connect(edit_logic)
@@ -6173,6 +6179,8 @@ class AOYWindow(QMainWindow):
             payload["icon_source"] = source_state["icon"]
             payload["mesh_source"] = source_state["mesh"]
             payload["surface_source"] = source_state["surface"]
+            payload["logic"] = logic_state["graph"]
+            payload["connectors"] = feature_state["connectors"]
             return payload
 
         def run_kit_build(action: str, data: dict) -> dict:
