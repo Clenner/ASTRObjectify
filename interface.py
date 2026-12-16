@@ -3709,14 +3709,18 @@ class AOYWindow(QMainWindow):
                 else:
                     row_key = str(groups[gp].get("key") or "")
             if row_key and not blank_key:
-                entry["catalog_row"] = row_key
-                entry["catalog_category"] = groups[gp].get("category") or ""
-                entry["catalog_label"] = groups[gp].get("label") or ""
-                last = max([int(other.get("catalog_sequence") or 0)
-                            for other in open_state[printer]
-                            if str(other.get("catalog_row") or "") == row_key]
-                           or [0])
-                entry["catalog_sequence"] = last + 1
+                # Copy the row's real values from an existing entry: the
+                # exporter keys rows off those, not off the UI group key.
+                row_entries = [other for _flat, other in groups[gp]["entries"]]
+                sample = row_entries[0] if row_entries else {}
+                entry["catalog_row"] = sample.get("catalog_row") or ""
+                entry["catalog_category"] = sample.get("catalog_category") or ""
+                entry["catalog_label"] = sample.get("catalog_label") or ""
+                entry["catalog_base_package"] = (
+                    sample.get("catalog_base_package") or "")
+                entry["catalog_sequence"] = max(
+                    [int(other.get("catalog_sequence") or 0)
+                     for other in row_entries] or [0]) + 1
             if blank_key:
                 entry["catalog_row"] = blank_key
                 entry["catalog_label"] = "New Category"
