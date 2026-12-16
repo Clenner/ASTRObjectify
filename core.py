@@ -3860,6 +3860,9 @@ def _game_rel_from_object_path(object_path: str) -> str:
     if not text.startswith("/Game/"):
         return ""
     parts = text[len("/Game/"):].split("/")
+    # Object paths arrive as either Package/Object/Object or Package.Object.
+    if parts and "." in parts[-1]:
+        parts[-1] = parts[-1].split(".", 1)[0]
     if len(parts) >= 2 and parts[-1] == parts[-2]:
         parts = parts[:-1]
     if not parts:
