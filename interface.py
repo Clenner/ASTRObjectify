@@ -3889,6 +3889,15 @@ class AOYWindow(QMainWindow):
                                     self.active_mod, printer, desired_additions)
                             except (ValueError, OSError) as exc:
                                 errors.append(f"{printer} additions: {exc}")
+                        # Compatibility Mode skips the printer asset, but
+                        # ordering still has to be written or a recipe moved
+                        # into a row simply disappears on reopen.
+                        if printer in state["order_changed"]:
+                            try:
+                                owned.update(core.apply_printer_catalog_order(
+                                    self.active_mod, printer, groups))
+                            except (ValueError, OSError) as exc:
+                                errors.append(f"{printer} order: {exc}")
                         compatible.append(printer)
                         continue
                     _printer_log(
