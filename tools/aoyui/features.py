@@ -62,7 +62,6 @@ class ModelCanvas(QLabel):
         self._selected = -1
         self._drag = None
         self._drag_io = -1
-        self._pending_press = None
         self.io_edit_requested = None
         self._pixmap = None
         self.setText("Load a model to edit it here")
@@ -75,7 +74,6 @@ class ModelCanvas(QLabel):
         self._selected = -1
         self._drag = None
         self._drag_io = -1
-        self._pending_press = None
         self._pixmap = None
         if not self._source:
             self._tri = None
@@ -177,7 +175,7 @@ class ModelCanvas(QLabel):
         m_flat = marker.reshape(-1, 3)
         model_extent = max(float((flat.max(0) - flat.min(0)).max()), 1e-6)
         marker_extent = max(float((m_flat.max(0) - m_flat.min(0)).max()), 1e-6)
-        factor = 0.15 * model_extent / marker_extent
+        factor = 1.0  # Native game size: both meshes are in the same units.
         center = (flat.min(0) + flat.max(0)) / 2.0
         points = []
         for io in self._ios:
@@ -185,7 +183,7 @@ class ModelCanvas(QLabel):
             distance = float(np.linalg.norm(direction))
             if distance > 1e-9:
                 # Nudge the plug out of the surface so it is not half-buried.
-                direction = direction / distance * (marker_extent * factor * 0.32)
+                direction = direction / distance * (marker_extent * 0.25)
             else:
                 direction = np.zeros(3)
             points.append(io.point + direction)
@@ -258,16 +256,26 @@ class ModelCanvas(QLabel):
         layout = self._marker_layout()
         use_mesh = layout is not None
         points = layout[2] if use_mesh else []
+        radius = 12.0
+        if use_mesh:
+            marker, factor, _points = layout
+            m_flat = marker.reshape(-1, 3)
+            marker_size = max(
+                float((m_flat.max(0) - m_flat.min(0)).max()) * factor, 1e-6)
+            flat = self._tri.reshape(-1, 3)
+            model_extent = max(
+                float((flat.max(0) - flat.min(0)).max()), 1e-6)
+            radius = max(8.0, marker_size * (0.86 * RENDER_SIZE
+                                             / model_extent) * 0.7)
         for index, io in enumerate(self._ios):
             x, y = self._project(points[index] if use_mesh else io.point)
             if use_mesh:
                 if index == self._selected:
                     painter.save()
                     painter.translate(x, y)
-                    painter.rotate(-float(io.rotation[1]))
                     painter.setBrush(Qt.NoBrush)
                     painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
-                    painter.drawEllipse(QPointF(0, 0), 26, 26)
+                    painter.drawEllipse(QPointF(0, 0), radius, radius)
                     painter.restore()
             else:
                 self._paint_cable(painter, x, y, io, index == self._selected)
@@ -401,8 +409,6 @@ class ModelCanvas(QLabel):
 
     # ---- events -----------------------------------------------------
     def _idle_cursor(self) -> Qt.CursorShape:
-        if self._tool == "rotate":
-            return Qt.OpenHandCursor
         if self._tool == "io":
             if self._io_mode == "edit":
                 return Qt.PointingHandCursor
@@ -411,30 +417,24 @@ class ModelCanvas(QLabel):
         return Qt.CrossCursor
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            pos = event.position().toPoint()
-            if self._tool == "rotate":
-                self._drag = pos
-                self.setCursor(Qt.ClosedHandCursor)
-            elif self._tool == "io" and self._io_mode in ("rotate", "move"):
+        pos = event.position().toPoint()
+        if event.button() == Qt.RightButton:
+            # Right mouse button is the only way to orbit the model.
+            self._drag = pos
+            self.setCursor(Qt.ClosedHandCursor)
+        elif event.button() == Qt.LeftButton:
+            if self._tool == "io" and self._io_mode in ("rotate", "move"):
                 index = self._io_at(self._to_render(pos))
                 if index >= 0:
                     self._selected = index
                     self._drag_io = index
                     self._drag = pos
                     self.setCursor(Qt.ClosedHandCursor)
-                    self._render()
                 else:
-                    # Dragging empty space orbits; a plain click deselects.
-                    self._pending_press = pos
+                    self._selected = -1
+                self._render()
             else:
-                # Defer paint/spawn until release so a drag can orbit instead.
-                self._pending_press = pos
-        elif event.button() in (Qt.RightButton, Qt.MiddleButton):
-            # Orbit with the right or middle button whatever tool is active, so
-            # the model can always be dragged around while painting or using IO.
-            self._drag = event.position().toPoint()
-            self.setCursor(Qt.ClosedHandCursor)
+                self._click(pos)
 
     def mouseMoveEvent(self, event):
         point = event.position().toPoint()
@@ -455,15 +455,6 @@ class ModelCanvas(QLabel):
                     self._drag = point
                     self._render()
             return
-        if self._pending_press is not None:
-            dx = point.x() - self._pending_press.x()
-            dy = point.y() - self._pending_press.y()
-            if abs(dx) + abs(dy) < 4:
-                return
-            # The user is dragging, not clicking: switch to an orbit.
-            self._drag = self._pending_press
-            self._pending_press = None
-            self.setCursor(Qt.ClosedHandCursor)
         if self._drag is not None:
             self._yaw -= (point.x() - self._drag.x()) * 0.5
             self._pitch = max(-89.0, min(89.0,
@@ -472,12 +463,6 @@ class ModelCanvas(QLabel):
             self._render()
 
     def mouseReleaseEvent(self, event):
-        if self._pending_press is not None:
-            pos = self._pending_press
-            self._pending_press = None
-            self._click(pos)
-            self.setCursor(self._idle_cursor())
-            return
         self._drag_io = -1
         if self._drag is not None:
             self._drag = None
@@ -611,8 +596,8 @@ class FeaturesDialog(QDialog):
             "Paint: click a face to colour it (Paint Color / Clear All Paint). "
             "IO: Spawn IO drops a power-cable connector where you click, Edit "
             "IO opens its settings, and Rotate / Move adjust the selected one "
-            "(click it first). Drag a non-IO area, or right/middle-drag "
-            "anywhere, to orbit; scroll or -/= zooms.")
+            "(click it first). Hold the right mouse button and drag to orbit; "
+            "scroll or -/= zooms.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
