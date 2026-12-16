@@ -108,24 +108,70 @@ def get_extracted_game_path(root: str | Path | None = None) -> Path:
     return (base / "local" / "Astro-WindowsNoEditor").resolve()
 
 
+def _pak_fingerprint(game_pak: Path) -> dict:
+    """Identity of the installed game: the pak's size/mtime plus the build version."""
+    try:
+        stat = game_pak.stat()
+    except OSError:
+        return {}
+    return {
+        "mtime": stat.st_mtime,
+        "size": stat.st_size,
+        "version": get_game_version() or "",
+    }
+
+
+def _read_pak_stamp(stamp_file: Path) -> dict | None:
+    try:
+        data = json.loads(stamp_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pak_stamp_matches(stamp: dict | None, fingerprint: dict) -> bool:
+    """True when the extracted files still match the installed build.
+
+    The build version is compared alongside the pak's size/mtime so an update
+    is caught even if the launcher preserves the timestamp. The version check
+    is skipped when either side is unknown, so a stamp written before versions
+    were recorded does not force a needless re-extract.
+    """
+    if not stamp or not fingerprint:
+        return False
+    if (stamp.get("mtime") != fingerprint.get("mtime")
+            or stamp.get("size") != fingerprint.get("size")):
+        return False
+    stamped = str(stamp.get("version") or "")
+    current = str(fingerprint.get("version") or "")
+    if stamped and current and stamped != current:
+        return False
+    return True
+
+
+def _write_pak_stamp(stamp_file: Path, fingerprint: dict) -> None:
+    stamp_file.write_text(json.dumps(fingerprint, indent=2) + "\n",
+                          encoding="utf-8")
+
+
 def game_extraction_pending() -> bool:
-    """True when startup should extract or refresh the game files."""
+    """True when startup should extract or refresh the game files.
+
+    Compares the stored stamp (pak size/mtime and build version) against the
+    installed game every boot, so a game update triggers a fresh extraction.
+    """
     target_dir = get_extracted_game_path()
     game_pak = find_game_pak()
     if not target_dir.is_dir() or not any(target_dir.iterdir()):
         return True
     if not game_pak:
         return False
-    stamp_file = target_dir / ".pak_stamp.json"
-    if not stamp_file.is_file():
-        return False
-    try:
-        stamp = json.loads(stamp_file.read_text(encoding="utf-8"))
-        pak_stat = game_pak.stat()
-        return (stamp.get("mtime") != pak_stat.st_mtime
-                or stamp.get("size") != pak_stat.st_size)
-    except (OSError, json.JSONDecodeError):
+    stamp = _read_pak_stamp(target_dir / ".pak_stamp.json")
+    if stamp is None:
+        # Extracted content with no stamp cannot be trusted against the
+        # installed build, so refresh it and record a fresh stamp.
         return True
+    return not _pak_stamp_matches(stamp, _pak_fingerprint(game_pak))
 
 
 def ensure_game_extracted() -> Path | None:
@@ -134,25 +180,18 @@ def ensure_game_extracted() -> Path | None:
     stamp_file = target_dir / ".pak_stamp.json"
 
     if game_pak and target_dir.is_dir() and any(target_dir.iterdir()):
-        if stamp_file.is_file():
-            try:
-                stamp = json.loads(stamp_file.read_text(encoding="utf-8"))
-                pak_stat = game_pak.stat()
-                if stamp.get("mtime") == pak_stat.st_mtime and stamp.get("size") == pak_stat.st_size:
-                    return target_dir
-                print("Astroneer game update detected! Re-extracting game files...")
-            except (OSError, json.JSONDecodeError):
-                pass
-        else:
-            try:
-                pak_stat = game_pak.stat()
-                stamp_file.write_text(
-                    json.dumps({"mtime": pak_stat.st_mtime, "size": pak_stat.st_size}, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-            except OSError:
-                pass
+        stamp = _read_pak_stamp(stamp_file)
+        fingerprint = _pak_fingerprint(game_pak)
+        if _pak_stamp_matches(stamp, fingerprint):
+            # Refresh an older stamp that predates version tracking so the next
+            # boot can catch an update by build version as well as pak size.
+            if (stamp or {}).get("version") != fingerprint.get("version"):
+                try:
+                    _write_pak_stamp(stamp_file, fingerprint)
+                except OSError:
+                    pass
             return target_dir
+        print("Astroneer game update detected! Re-extracting game files...")
 
     elif not game_pak and target_dir.is_dir() and any(target_dir.iterdir()):
         return target_dir
@@ -178,11 +217,7 @@ def ensure_game_extracted() -> Path | None:
     if target_dir.is_dir() and any(target_dir.iterdir()):
         print("Game files extraction complete.")
         try:
-            pak_stat = game_pak.stat()
-            stamp_file.write_text(
-                json.dumps({"mtime": pak_stat.st_mtime, "size": pak_stat.st_size}, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            _write_pak_stamp(stamp_file, _pak_fingerprint(game_pak))
         except OSError:
             pass
         return target_dir

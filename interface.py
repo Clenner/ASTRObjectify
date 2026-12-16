@@ -1067,23 +1067,27 @@ class AOYWindow(QMainWindow):
             pending = core.game_extraction_pending()
         except Exception:
             pending = False
-        if not pending:
-            return
-        progress = QProgressDialog(
-            "Preparing Astroneer game files...\n\nThis can take a minute.",
-            "", 0, 0, self)
-        progress.setWindowTitle("ASTRObjectify")
-        progress.setWindowModality(Qt.ApplicationModal)
-        progress.setCancelButton(None)
-        progress.setMinimumDuration(0)
-        progress.show()
-        QApplication.processEvents()
+        progress = None
+        if pending:
+            progress = QProgressDialog(
+                "Preparing Astroneer game files...\n\nThis can take a minute.",
+                "", 0, 0, self)
+            progress.setWindowTitle("ASTRObjectify")
+            progress.setWindowModality(Qt.ApplicationModal)
+            progress.setCancelButton(None)
+            progress.setMinimumDuration(0)
+            progress.show()
+            QApplication.processEvents()
         try:
+            # Always run the check: it returns immediately when the files are
+            # current, and refreshes the stamp otherwise (including recording
+            # the game version so the next update is detected on boot).
             core.ensure_game_extracted()
         except Exception:
             pass
         finally:
-            progress.close()
+            if progress is not None:
+                progress.close()
 
     def _get_recent_mod_path(self) -> Path | None:
         try:
