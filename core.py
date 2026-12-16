@@ -682,7 +682,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
+    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -692,7 +692,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -727,7 +727,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items"):
+    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)

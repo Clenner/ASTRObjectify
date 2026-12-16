@@ -7,6 +7,7 @@ try:
     from pathlib import Path
 
     import core
+    import gamerules
     from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
                             QUrl, Signal)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QKeySequence,
@@ -968,6 +969,9 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_BrowserReload)
 
         self.registry_menu = self.menuBar().addMenu("Registry")
+        add_action(self.registry_menu, "Gamerule Editor", self.edit_gamerules,
+                   QStyle.SP_FileDialogDetailedView)
+        self.registry_menu.addSeparator()
         recipes_menu = self.registry_menu.addMenu("Recipes")
         add_action(recipes_menu, "Trade Platform", self.edit_trade_platform,
                    QStyle.SP_ArrowRight)
@@ -2919,6 +2923,102 @@ class AOYWindow(QMainWindow):
         cancel.setDefault(True)
         layout.addWidget(buttons)
         return dialog.exec() == QDialog.Accepted
+
+    def edit_gamerules(self) -> None:
+        if self.active_mod is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Gamerule Editor")
+        dialog.setMinimumSize(540, 340)
+        layout = QVBoxLayout(dialog)
+        title = QLabel("Gamerule Editor")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        hint = QLabel("Pick a gamerule to edit. Values are written into the mod.")
+        hint.setObjectName("detailHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        layout.addLayout(grid)
+        layout.addStretch(1)
+
+        def refresh_tiles() -> None:
+            while grid.count():
+                item = grid.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            columns = 3
+            for index, entry in enumerate(gamerules.GAMERULES):
+                value = gamerules.read_gamerule(self.active_mod, entry["id"])
+                shown = "—" if value is None else str(value)
+                button = QPushButton(f'{entry["label"]}\n{shown}')
+                button.setObjectName("module")
+                button.setMinimumSize(150, 90)
+                button.clicked.connect(
+                    lambda _checked=False, e=entry: edit_rule(e))
+                grid.addWidget(button, index // columns, index % columns)
+
+        def edit_rule(entry: dict) -> None:
+            form = QDialog(dialog)
+            form.setWindowTitle(entry["label"])
+            form.setMinimumWidth(380)
+            form_layout = QVBoxLayout(form)
+            info = QLabel(entry.get("help") or "")
+            info.setObjectName("detailHint")
+            info.setWordWrap(True)
+            form_layout.addWidget(info)
+            row = QHBoxLayout()
+            row.addWidget(QLabel("Value:"))
+            current = gamerules.read_gamerule(self.active_mod, entry["id"])
+            if entry["kind"] == "bool":
+                control = QCheckBox()
+                control.setChecked(bool(current))
+            elif entry["kind"] == "float":
+                control = QDoubleSpinBox()
+                control.setRange(float(entry.get("min", -1e9)),
+                                 float(entry.get("max", 1e9)))
+                control.setDecimals(3)
+                control.setValue(float(current if current is not None
+                                       else entry.get("min", 0.0)))
+            else:
+                control = QSpinBox()
+                control.setRange(int(entry.get("min", -(2 ** 31))),
+                                 int(entry.get("max", 2 ** 31 - 1)))
+                control.setValue(int(current if current is not None
+                                     else entry.get("min", 0)))
+            row.addWidget(control, 1)
+            form_layout.addLayout(row)
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            form_layout.addWidget(buttons)
+            buttons.accepted.connect(form.accept)
+            buttons.rejected.connect(form.reject)
+            if form.exec() != QDialog.Accepted:
+                return
+            if entry["kind"] == "bool":
+                value = control.isChecked()
+            elif entry["kind"] == "float":
+                value = control.value()
+            else:
+                value = control.value()
+            try:
+                touched = gamerules.set_gamerule(
+                    self.active_mod, entry["id"], value)
+                core.mark_workspace_editor(self.active_mod, "gamerules", touched)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(form, "Could not save gamerule", str(exc))
+                return
+            refresh_tiles()
+            self._refresh_workspace()
+
+        refresh_tiles()
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+        close_row.addWidget(close_button)
+        layout.addLayout(close_row)
+        dialog.exec()
 
     def edit_printer_recipes(self) -> None:
         if self.active_mod is None:
