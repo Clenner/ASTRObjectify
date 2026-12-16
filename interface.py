@@ -7,6 +7,11 @@ try:
     from pathlib import Path
 
     import core
+    # The secondary UI modules live under tools/aoyui so the project root only
+    # keeps core.py and interface.py.
+    _ui_path = str(Path(__file__).resolve().parent / "tools" / "aoyui")
+    if _ui_path not in sys.path:
+        sys.path.insert(0, _ui_path)
     import gamerules
     import features
     from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
