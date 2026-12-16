@@ -1859,8 +1859,10 @@ if (command == "exports")
             name = exp.ObjectName.ToString(),
             class_ref = exp.ClassIndex?.ToString() ?? "",
             super_ref = exp.SuperIndex?.ToString() ?? "",
+            super_struct = (exp as ClassExport)?.SuperStruct?.ToString() ?? "",
             outer = exp.OuterIndex?.Index ?? 0,
             serial_size = exp.SerialSize,
+            flags = exp.ObjectFlags.ToString(),
             props,
         });
     }
@@ -4435,6 +4437,263 @@ if (command == "array-clear")
     return 0;
 }
 
+if (command == "bp-add-child-slots")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-add-child-slots <file.uasset> <slots.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read slots: {ex.Message}");
+        return 2;
+    }
+    var settings = doc.RootElement;
+    if (settings.ValueKind != System.Text.Json.JsonValueKind.Object
+        || !settings.TryGetProperty("slots", out var slotsEl)
+        || slotsEl.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Slots JSON must be an object with a 'slots' array.");
+        return 2;
+    }
+
+    ClassExport? classExport = null;
+    if (settings.TryGetProperty("class_export", out var classEl)
+        && classEl.ValueKind == System.Text.Json.JsonValueKind.String)
+    {
+        classExport = asset.Exports.OfType<ClassExport>()
+            .FirstOrDefault(e => e.ObjectName.ToString() == classEl.GetString());
+    }
+    classExport ??= asset.Exports.OfType<ClassExport>().FirstOrDefault();
+    if (classExport == null)
+    {
+        Console.Error.WriteLine("No class export found; this is not a blueprinted asset.");
+        return 4;
+    }
+    int classIndex = asset.Exports.IndexOf(classExport) + 1;
+
+    var scs = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+            e.ObjectName.ToString().StartsWith("SimpleConstructionScript", StringComparison.Ordinal)
+            && e.OuterIndex.Index == classIndex)
+        ?? asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+            e.ObjectName.ToString().StartsWith("SimpleConstructionScript", StringComparison.Ordinal));
+    if (scs == null)
+    {
+        Console.Error.WriteLine("No SimpleConstructionScript export found.");
+        return 4;
+    }
+    int scsIndex = asset.Exports.IndexOf(scs) + 1;
+    scs.Data ??= new List<PropertyData>();
+
+    string parentName = "Root";
+    if (settings.TryGetProperty("parent", out var parentEl)
+        && parentEl.ValueKind == System.Text.Json.JsonValueKind.String
+        && (parentEl.GetString() ?? "").Length > 0)
+        parentName = parentEl.GetString()!;
+
+    string slotPackage = "/Game/Slots/PowerSlotGeneric";
+    if (settings.TryGetProperty("slot_class", out var slotClassEl)
+        && slotClassEl.ValueKind == System.Text.Json.JsonValueKind.String
+        && (slotClassEl.GetString() ?? "").Length > 0)
+        slotPackage = slotClassEl.GetString()!;
+
+    var childSlotClass = EnsureAssetImport(asset, "/Script/Astro/ChildSlotComponent",
+        "Class", "/Script/CoreUObject");
+    var scsNodeClass = EnsureAssetImport(asset, "/Script/Engine/SCS_Node",
+        "Class", "/Script/CoreUObject");
+    FPackageIndex slotClassRef;
+    try
+    {
+        slotClassRef = EnsureBlueprintClassImport(asset, slotPackage);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not import slot class: {ex.Message}");
+        return 2;
+    }
+
+    var usedVariables = new HashSet<string>(StringComparer.Ordinal);
+    var usedExports = new HashSet<string>(
+        asset.Exports.Select(e => e.ObjectName.ToString()), StringComparer.Ordinal);
+    var usedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var e in asset.Exports.OfType<NormalExport>())
+    {
+        if (e.Data == null) continue;
+        bool isNode = e.OuterIndex.Index == scsIndex
+            || e.ObjectName.ToString().StartsWith("SCS_Node_", StringComparison.Ordinal);
+        if (!isNode) continue;
+        foreach (var p in e.Data)
+        {
+            if (p is NamePropertyData np && p.Name.ToString() == "InternalVariableName")
+                usedVariables.Add(np.Value.ToString());
+            else if (p is StructPropertyData sp && p.Name.ToString() == "VariableGuid")
+            {
+                var g = sp.Value.OfType<GuidPropertyData>().FirstOrDefault();
+                if (g != null) usedGuids.Add(g.Value.ToString());
+            }
+        }
+    }
+
+    string NextNodeExportName()
+    {
+        int n = 0;
+        while (usedExports.Contains($"SCS_Node_{n}") || usedExports.Contains($"SCS_Node{n}"))
+            n++;
+        string chosen = $"SCS_Node_{n}";
+        usedExports.Add(chosen);
+        return chosen;
+    }
+
+    string NextVariableName(string desired)
+    {
+        string cleaned = System.Text.RegularExpressions.Regex.Replace(
+            desired ?? "", "[^A-Za-z0-9_]", "_").Trim('_');
+        if (cleaned.Length == 0) cleaned = "PowerInput";
+        if (char.IsDigit(cleaned[0])) cleaned = "Slot_" + cleaned;
+        string candidate = cleaned;
+        int n = 2;
+        while (usedVariables.Contains(candidate))
+        {
+            candidate = cleaned + n.ToString();
+            n++;
+        }
+        usedVariables.Add(candidate);
+        return candidate;
+    }
+
+    var rootNodes = GetOrAddObjectArray(asset, scs, "RootNodes");
+    var allNodes = GetOrAddObjectArray(asset, scs, "AllNodes");
+
+    foreach (var nm in new[]
+             {
+                 "ObjectProperty", "BoolProperty", "NameProperty", "StructProperty",
+                 "ArrayProperty", "GuidProperty", "VectorProperty", "RotatorProperty",
+                 "Vector", "Rotator", "Guid",
+                 "ChildSlotClass", "RelativeLocation", "RelativeRotation",
+                 "ComponentClass", "ComponentTemplate", "ParentComponentOrVariableName",
+                 "bIsParentComponentNative", "VariableGuid", "InternalVariableName",
+                 "RootNodes", "AllNodes", parentName, "Root", "SceneComponent",
+             })
+    {
+        asset.AddNameReference(new FString(nm));
+    }
+
+    int added = 0;
+    var slotNames = new List<string>();
+    foreach (var slotEl in slotsEl.EnumerateArray())
+    {
+        if (slotEl.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+        string desired = slotEl.TryGetProperty("name", out var nameEl)
+            && nameEl.ValueKind == System.Text.Json.JsonValueKind.String
+            ? nameEl.GetString() ?? "" : $"PowerInput{added + 1}";
+        string varName = NextVariableName(desired);
+        double[] loc = ReadTriple(slotEl, "location", new[] { 0.0, 0.0, 0.0 });
+        double[] rot = ReadTriple(slotEl, "rotation", new[] { 0.0, 0.0, 0.0 });
+
+        var template = new NormalExport(asset, Array.Empty<byte>())
+        {
+            ObjectName = new FName(asset, varName + "_GEN_VARIABLE"),
+            OuterIndex = new FPackageIndex(classIndex),
+            ClassIndex = childSlotClass,
+            SuperIndex = new FPackageIndex(0),
+            ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional
+                | EObjectFlags.RF_ArchetypeObject,
+            Data = new List<PropertyData>
+            {
+                new ObjectPropertyData(new FName(asset, "ChildSlotClass")) { Value = slotClassRef },
+                MakeVectorStruct(asset, "RelativeLocation", loc[0], loc[1], loc[2]),
+                MakeRotatorStruct(asset, "RelativeRotation", rot[0], rot[1], rot[2]),
+            },
+        };
+        asset.Exports.Add(template);
+        asset.AddNameReference(new FString(template.ObjectName.ToString()));
+        int templateIndex = asset.Exports.Count;
+
+        Guid guid;
+        do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
+        usedGuids.Add(guid.ToString());
+
+        var node = new NormalExport(asset, Array.Empty<byte>())
+        {
+            ObjectName = new FName(asset, NextNodeExportName()),
+            OuterIndex = new FPackageIndex(scsIndex),
+            ClassIndex = scsNodeClass,
+            SuperIndex = new FPackageIndex(0),
+            ObjectFlags = EObjectFlags.RF_Transactional,
+            Data = new List<PropertyData>
+            {
+                new ObjectPropertyData(new FName(asset, "ComponentClass")) { Value = childSlotClass },
+                new ObjectPropertyData(new FName(asset, "ComponentTemplate"))
+                {
+                    Value = new FPackageIndex(templateIndex),
+                },
+                new NamePropertyData(new FName(asset, "ParentComponentOrVariableName"))
+                {
+                    Value = new FName(asset, parentName),
+                },
+                new BoolPropertyData(new FName(asset, "bIsParentComponentNative"))
+                {
+                    Value = true,
+                },
+                MakeGuidStruct(asset, "VariableGuid", guid),
+                new NamePropertyData(new FName(asset, "InternalVariableName"))
+                {
+                    Value = new FName(asset, varName),
+                },
+            },
+        };
+        asset.Exports.Add(node);
+        asset.AddNameReference(new FString(node.ObjectName.ToString()));
+        asset.AddNameReference(new FString(varName));
+        int nodeIndex = asset.Exports.Count;
+
+        rootNodes.Value = rootNodes.Value
+            .Append(new ObjectPropertyData(new FName(asset, "None"))
+            {
+                Value = new FPackageIndex(nodeIndex),
+            })
+            .ToArray();
+        allNodes.Value = allNodes.Value
+            .Append(new ObjectPropertyData(new FName(asset, "None"))
+            {
+                Value = new FPackageIndex(nodeIndex),
+            })
+            .ToArray();
+        slotNames.Add(varName);
+        added++;
+    }
+
+    if (added == 0)
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path, added = 0, slots = slotNames,
+        }));
+        return 0;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, added, slots = slotNames, exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
 if (command == "bp-add-function")
 {
     if (args.Length < 3)
@@ -5485,6 +5744,102 @@ FPackageIndex EnsureAssetImport(UAsset target, string objectPath,
         packageRef, objectName, false, target));
 }
 
+FPackageIndex EnsureBlueprintClassImport(UAsset target, string packageOrObject)
+{
+    string text = (packageOrObject ?? "").Trim().Replace('\\', '/');
+    string objectName;
+    string packagePath;
+    int dot = text.LastIndexOf('.');
+    if (dot > 0)
+    {
+        objectName = text[(dot + 1)..];
+        packagePath = text[..dot];
+    }
+    else
+    {
+        var bits = text.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException(
+                "Class path must include a package and an asset name.");
+        objectName = bits[^1];
+        packagePath = bits[^1] == bits[^2]
+            ? "/" + string.Join('/', bits[..^1])
+            : "/" + string.Join('/', bits);
+    }
+    if (!objectName.EndsWith("_C", StringComparison.Ordinal))
+        objectName += "_C";
+    return EnsureAssetImport(target, packagePath + "/" + objectName,
+        "BlueprintGeneratedClass", "/Script/Engine");
+}
+
+StructPropertyData MakeVectorStruct(UAsset target, string name,
+                                    double x, double y, double z)
+{
+    var prop = new StructPropertyData(new FName(target, name),
+        new FName(target, "Vector"));
+    prop.Value.Add(new VectorPropertyData(new FName(target, name))
+    {
+        Value = new FVector((float)x, (float)y, (float)z),
+    });
+    return prop;
+}
+
+StructPropertyData MakeRotatorStruct(UAsset target, string name,
+                                     double pitch, double yaw, double roll)
+{
+    var prop = new StructPropertyData(new FName(target, name),
+        new FName(target, "Rotator"));
+    prop.Value.Add(new RotatorPropertyData(new FName(target, name))
+    {
+        Value = new FRotator((float)pitch, (float)yaw, (float)roll),
+    });
+    return prop;
+}
+
+StructPropertyData MakeGuidStruct(UAsset target, string name, Guid value)
+{
+    var prop = new StructPropertyData(new FName(target, name),
+        new FName(target, "Guid"));
+    prop.Value.Add(new GuidPropertyData(new FName(target, name))
+    {
+        Value = value,
+    });
+    return prop;
+}
+
+ArrayPropertyData GetOrAddObjectArray(UAsset target, NormalExport owner,
+                                      string name)
+{
+    var existing = owner.Data?.OfType<ArrayPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == name);
+    if (existing != null) return existing;
+    var array = new ArrayPropertyData(new FName(target, name))
+    {
+        ArrayType = new FName(target, "ObjectProperty"),
+        Value = Array.Empty<PropertyData>(),
+    };
+    owner.Data ??= new List<PropertyData>();
+    owner.Data.Add(array);
+    return array;
+}
+
+double[] ReadTriple(System.Text.Json.JsonElement obj, string key,
+                    double[] fallback)
+{
+    if (!obj.TryGetProperty(key, out var el)
+        || el.ValueKind != System.Text.Json.JsonValueKind.Array)
+        return fallback;
+    var values = new List<double>();
+    foreach (var item in el.EnumerateArray())
+    {
+        if (item.ValueKind == System.Text.Json.JsonValueKind.Number
+            && item.TryGetDouble(out double d))
+            values.Add(d);
+    }
+    while (values.Count < 3) values.Add(0.0);
+    return new[] { values[0], values[1], values[2] };
+}
+
 string FlatProp(PropertyData prop) => prop switch
 {
     FloatPropertyData f => f.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -5536,12 +5891,14 @@ object DumpProp(PropertyData prop, int depth)
         {
             name,
             type = typeName,
+            struct_type = s.StructType?.ToString() ?? "",
             fields = s.Value.Select(p => DumpProp(p, depth + 1)).ToList(),
         },
         ArrayPropertyData a => new
         {
             name,
             type = typeName,
+            array_type = a.ArrayType?.ToString() ?? "",
             items = ((System.Collections.IEnumerable)a.Value).Cast<PropertyData>().Select(p => DumpProp(p, depth + 1)).ToList(),
         },
         _ => new { name, type = typeName, value = FlatProp(prop) },

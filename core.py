@@ -4206,9 +4206,32 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": recipe,
+        "connectors": list(changes.get("connectors") or []),
         "creative_packaged": bool(changes.get("creative_packaged", False)),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
+
+
+def _connector_slot_positions(mesh_hint: str,
+                              connectors) -> list[tuple[float, float, float]]:
+    """Connector points converted into the imported mesh's local space.
+
+    The preview reads an .obj file verbatim, but Unreal's OBJ importer rotates
+    it into the mesh (x, z, -y). FBX previews are already the kit's re-export of
+    the imported mesh, and /Game/ meshes come straight from the cooked asset, so
+    both already match the mesh's local space.
+    """
+    is_obj = str(mesh_hint or "").strip().lower().endswith(".obj")
+    points: list[tuple[float, float, float]] = []
+    for point in connectors or []:
+        try:
+            x, y, z = float(point[0]), float(point[1]), float(point[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if is_obj:
+            x, y, z = x, z, -y
+        points.append((x, y, z))
+    return points
 
 
 def create_custom_item(workspace_path, template_rel: str, class_name: str,
@@ -6160,6 +6183,40 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         if cooked_root.is_dir() else []
     if not cooked:
         raise OSError("ModdingKit cooked no files for the custom item.")
+
+    # Placed connector points become real line slots on the item blueprint so a
+    # power cable can physically attach. The cooked blueprint is patched after
+    # the cook because the cooker refuses to load a byte-edited source package.
+    connectors = list(spec.get("connectors") or [])
+    points = _connector_slot_positions(
+        spec.get("mesh_source") or spec.get("mesh_object") or "", connectors)
+    if points:
+        bp_asset = next((path for path in cooked
+                         if path.name == f"{class_name}_BP.uasset"), None)
+        if bp_asset is None:
+            raise OSError(
+                "ModdingKit cooked no item blueprint to add the connectors to.")
+        slots = {
+            "parent": "Root",
+            "slot_class": "/Game/Slots/PowerSlotGeneric",
+            "slots": [{"name": f"PowerInput{index + 1}",
+                       "location": list(point),
+                       "rotation": [0.0, 0.0, 0.0]}
+                      for index, point in enumerate(points)],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(slots, handle)
+            slots_file = Path(handle.name)
+        try:
+            _aoytrade_json("bp-add-child-slots", bp_asset, slots_file,
+                           timeout=300)
+        except OSError as exc:
+            raise OSError(
+                f"Could not add the power connectors to the item: {exc}") from exc
+        finally:
+            slots_file.unlink(missing_ok=True)
+
     dest_rel = f"Astro/Content/{rel}"
     dest_dir = mod_game_asset(workspace, dest_rel + "/" + cooked[0].name,
                               root).parent
