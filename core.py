@@ -4215,8 +4215,10 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
 def _io_slot_name(name: str, index: int) -> str:
     """Turn an IO ID into a valid blueprint component variable name."""
     clean = re.sub(r"[^A-Za-z0-9_]", "_", str(name or "")).strip("_")
+    if clean.isdigit():
+        return f"IO{clean}"
     if not clean or not clean[0].isalpha():
-        return f"PowerInput{index + 1}"
+        return f"IO{index + 1}"
     return clean
 
 

@@ -6101,8 +6101,8 @@ class AOYWindow(QMainWindow):
             if editor.exec() == QDialog.Accepted:
                 logic_state["graph"] = getattr(editor, "graph", None)
                 feature_state["connectors"] = [
-                    [round(float(v), 4) if isinstance(v, (int, float))
-                     else str(v) for v in point]
+                    [round(float(v), 4) if index < 6 else str(v)
+                     for index, v in enumerate(point)]
                     for point in editor.canvas.connectors()]
                 feature_state["paint"] = editor.canvas.paint_changes()
                 logic_btn.setText("Edit Features (set)")

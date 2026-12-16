@@ -15,8 +15,8 @@ import core
 from nodegraph import NodeGraphDialog, compile_graph
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
-                           QPixmap, QPolygonF)
+from PySide6.QtGui import (QColor, QFont, QIntValidator, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (
     QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -86,14 +86,16 @@ def _segment_distance(point, start, end) -> float:
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "matrix", "id", "mode")
+    __slots__ = ("point", "matrix", "id", "mode", "io_type")
 
     def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None,
-                 io_id="", mode="take"):
+                 io_id="", mode="take", io_type="cable_plug"):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
         self.mode = "output" if str(mode or "").lower() == "output" else "take"
+        self.io_type = ("power_io" if str(io_type or "").lower() == "power_io"
+                        else "cable_plug")
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -165,34 +167,39 @@ class ModelCanvas(QLabel):
         return self._tri is not None and len(self._tri) > 0
 
     def connectors(self):
-        """Saved form: [x, y, z, pitch, yaw, roll, id, mode] per IO."""
+        """Saved form: [x, y, z, pitch, yaw, roll, id, mode, type]."""
         return [[float(io.point[0]), float(io.point[1]), float(io.point[2]),
                  float(io.rotation[0]), float(io.rotation[1]),
-                 float(io.rotation[2]), io.id, io.mode]
+                 float(io.rotation[2]), io.id, io.mode, io.io_type]
                 for io in self._ios]
 
     def set_connectors(self, connectors) -> None:
         self._ios = []
         for index, item in enumerate(connectors or []):
-            io_id = ""
+            io_id = str(index + 1)
             mode = "take"
+            io_type = "cable_plug"
             if isinstance(item, dict):
                 point = item.get("point") or item.get("location") or (0, 0, 0)
                 rotation = item.get("rotation") or (0, 0, 0)
-                io_id = str(item.get("id") or "")
+                io_id = str(item.get("id") or io_id)
                 mode = str(item.get("mode") or "take")
+                io_type = str(item.get("type") or item.get("io_type")
+                              or "cable_plug")
             else:
                 values = list(item or [])
                 point = values[:3]
                 rotation = values[3:6] if len(values) >= 6 else (0, 0, 0)
-                if len(values) > 6 and isinstance(values[6], str):
-                    io_id = values[6]
+                if len(values) > 6 and str(values[6]).strip():
+                    io_id = str(values[6])
                 if len(values) > 7 and isinstance(values[7], str):
                     mode = values[7]
+                if len(values) > 8 and isinstance(values[8], str):
+                    io_type = values[8]
             try:
                 self._ios.append(IOPoint(
-                    point, rotation, io_id=io_id or f"IO{index + 1}",
-                    mode=mode))
+                    point, rotation, io_id=io_id, mode=mode,
+                    io_type=io_type))
             except (TypeError, ValueError, IndexError):
                 continue
         self._selected = -1
@@ -902,12 +909,18 @@ class FeaturesDialog(QDialog):
         layout = QVBoxLayout(dialog)
         form = QFormLayout()
         id_edit = QLineEdit(io.id)
-        id_edit.setPlaceholderText(f"IO{index + 1}")
+        id_edit.setValidator(QIntValidator(1, 999999, id_edit))
+        id_edit.setPlaceholderText(str(index + 1))
+        type_combo = QComboBox()
+        type_combo.addItem("Cable Plug", "cable_plug")
+        type_combo.addItem("Power IO", "power_io")
+        type_combo.setCurrentIndex(1 if io.io_type == "power_io" else 0)
         mode_combo = QComboBox()
         mode_combo.addItem("Take Power", "take")
         mode_combo.addItem("Output Power", "output")
         mode_combo.setCurrentIndex(1 if io.mode == "output" else 0)
         form.addRow("IO ID", id_edit)
+        form.addRow("IO type", type_combo)
         form.addRow("Power mode", mode_combo)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
@@ -915,17 +928,19 @@ class FeaturesDialog(QDialog):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        return dialog, id_edit, mode_combo
+        return dialog, id_edit, mode_combo, type_combo
 
     def _open_edit_io(self, index):
         if not (0 <= index < len(self._ios)):
             return
         io = self._ios[index]
-        dialog, id_edit, mode_combo = self._build_edit_io_dialog(index)
+        dialog, id_edit, mode_combo, type_combo = (
+            self._build_edit_io_dialog(index))
         if dialog.exec() != QDialog.Accepted:
             return
-        io.id = id_edit.text().strip() or f"IO{index + 1}"
+        io.id = id_edit.text().strip() or str(index + 1)
         io.mode = str(mode_combo.currentData() or "take")
+        io.io_type = str(type_combo.currentData() or "cable_plug")
         self._render()
 
     def _sync_color_swatch(self):
