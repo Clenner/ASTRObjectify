@@ -15,10 +15,12 @@ import core
 from nodegraph import NodeGraphDialog, compile_graph
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
+                           QPixmap, QPolygonF)
 from PySide6.QtWidgets import (
-    QButtonGroup, QColorDialog, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 RENDER_SIZE = 560
@@ -84,11 +86,14 @@ def _segment_distance(point, start, end) -> float:
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "matrix")
+    __slots__ = ("point", "matrix", "id", "mode")
 
-    def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None):
+    def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None,
+                 io_id="", mode="take"):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
+        self.id = str(io_id or "")
+        self.mode = "output" if str(mode or "").lower() == "output" else "take"
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -160,24 +165,34 @@ class ModelCanvas(QLabel):
         return self._tri is not None and len(self._tri) > 0
 
     def connectors(self):
-        """Saved form: [x, y, z, pitch, yaw, roll] per IO."""
+        """Saved form: [x, y, z, pitch, yaw, roll, id, mode] per IO."""
         return [[float(io.point[0]), float(io.point[1]), float(io.point[2]),
                  float(io.rotation[0]), float(io.rotation[1]),
-                 float(io.rotation[2])]
+                 float(io.rotation[2]), io.id, io.mode]
                 for io in self._ios]
 
     def set_connectors(self, connectors) -> None:
         self._ios = []
-        for item in connectors or []:
+        for index, item in enumerate(connectors or []):
+            io_id = ""
+            mode = "take"
             if isinstance(item, dict):
                 point = item.get("point") or item.get("location") or (0, 0, 0)
                 rotation = item.get("rotation") or (0, 0, 0)
+                io_id = str(item.get("id") or "")
+                mode = str(item.get("mode") or "take")
             else:
                 values = list(item or [])
                 point = values[:3]
                 rotation = values[3:6] if len(values) >= 6 else (0, 0, 0)
+                if len(values) > 6 and isinstance(values[6], str):
+                    io_id = values[6]
+                if len(values) > 7 and isinstance(values[7], str):
+                    mode = values[7]
             try:
-                self._ios.append(IOPoint(point, rotation))
+                self._ios.append(IOPoint(
+                    point, rotation, io_id=io_id or f"IO{index + 1}",
+                    mode=mode))
             except (TypeError, ValueError, IndexError):
                 continue
         self._selected = -1
@@ -338,6 +353,7 @@ class ModelCanvas(QLabel):
                                              / model_extent) * 0.7)
         gizmo = (self._tool == "io" and self._io_mode in ("rotate", "move")
                  and 0 <= self._selected < len(self._ios))
+        label_font = QFont("Segoe UI", 8, QFont.Bold)
         for index, io in enumerate(self._ios):
             x, y = self._project(points[index] if use_mesh else io.point)
             if use_mesh:
@@ -350,6 +366,11 @@ class ModelCanvas(QLabel):
                     painter.restore()
             else:
                 self._paint_cable(painter, x, y, io, index == self._selected)
+            if io.id:
+                painter.setFont(label_font)
+                painter.setPen(QPen(QColor("#eef1f7")))
+                painter.drawText(QRectF(x - 40, y + 12, 80, 15),
+                                 Qt.AlignHCenter | Qt.AlignTop, io.id)
         if gizmo:
             self._draw_gizmo(painter, self._ios[self._selected])
         painter.end()
@@ -859,7 +880,8 @@ class FeaturesDialog(QDialog):
         if button is not None and button.property("ioMode"):
             self.canvas.set_io_mode(button.property("ioMode"))
 
-    def _build_edit_io_dialog(self) -> QDialog:
+    def _build_edit_io_dialog(self, index: int):
+        io = self._ios[index]
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit IO")
         dialog.setWindowFlags(
@@ -868,13 +890,43 @@ class FeaturesDialog(QDialog):
             | Qt.WindowSystemMenuHint
             | Qt.WindowCloseButtonHint)
         dialog.setModal(True)
-        dialog.resize(420, 260)
-        dialog.setStyleSheet("QDialog { background:#171b24; }")
-        # Deliberately empty for now: per-IO settings will live here.
-        return dialog
+        dialog.resize(460, 230)
+        dialog.setStyleSheet(
+            "QDialog { background:#171b24; }"
+            " QLabel { color:#eef1f7; background:transparent; }"
+            " QLineEdit, QComboBox { background:#101d38; color:#eef1f7;"
+            " border:1px solid #263b63; border-radius:6px; padding:6px; }"
+            " QPushButton { background:#101d38; color:#eef1f7;"
+            " border:1px solid #263b63; border-radius:8px; padding:8px 16px; }"
+            " QPushButton:hover { background:#1b2e52; }")
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        id_edit = QLineEdit(io.id)
+        id_edit.setPlaceholderText(f"IO{index + 1}")
+        mode_combo = QComboBox()
+        mode_combo.addItem("Take Power", "take")
+        mode_combo.addItem("Output Power", "output")
+        mode_combo.setCurrentIndex(1 if io.mode == "output" else 0)
+        form.addRow("IO ID", id_edit)
+        form.addRow("Power mode", mode_combo)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save
+                                   | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        return dialog, id_edit, mode_combo
 
-    def _open_edit_io(self, _index):
-        self._build_edit_io_dialog().exec()
+    def _open_edit_io(self, index):
+        if not (0 <= index < len(self._ios)):
+            return
+        io = self._ios[index]
+        dialog, id_edit, mode_combo = self._build_edit_io_dialog(index)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        io.id = id_edit.text().strip() or f"IO{index + 1}"
+        io.mode = str(mode_combo.currentData() or "take")
+        self._render()
 
     def _sync_color_swatch(self):
         red, green, blue = (

@@ -4212,17 +4212,25 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     }
 
 
+def _io_slot_name(name: str, index: int) -> str:
+    """Turn an IO ID into a valid blueprint component variable name."""
+    clean = re.sub(r"[^A-Za-z0-9_]", "_", str(name or "")).strip("_")
+    if not clean or not clean[0].isalpha():
+        return f"PowerInput{index + 1}"
+    return clean
+
+
 def _connector_slot_specs(
         mesh_hint: str,
         connectors) -> list[tuple[tuple[float, float, float],
-                                  tuple[float, float, float]]]:
+                                  tuple[float, float, float], str]]:
     """IO points/rotations converted into the imported mesh's local space.
 
     The preview reads an .obj file verbatim, but Unreal's OBJ importer rotates
     it into the mesh (x, z, -y). FBX previews are already the kit's re-export of
     the imported mesh, and /Game/ meshes come straight from the cooked asset, so
     both already match the mesh's local space. Older saves store only a point;
-    newer ones append pitch, yaw and roll.
+    newer ones append pitch/yaw/roll and an IO ID.
     """
     is_obj = str(mesh_hint or "").strip().lower().endswith(".obj")
     result = []
@@ -4237,9 +4245,10 @@ def _connector_slot_specs(
                 rotation = (float(item[3]), float(item[4]), float(item[5]))
             except (TypeError, ValueError):
                 rotation = (0.0, 0.0, 0.0)
+        io_id = str(item[6]) if len(item) > 6 and isinstance(item[6], str) else ""
         if is_obj:
             x, y, z = x, z, -y
-        result.append(((x, y, z), rotation))
+        result.append(((x, y, z), rotation, io_id))
     return result
 
 
@@ -6210,10 +6219,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             # Body power socket: the same class generators, solar panels and
             # batteries use for their cable connection.
             "slot_class": "/Game/Slots/PowerSlot_Body_Drilled",
-            "slots": [{"name": f"PowerInput{index + 1}",
+            "slots": [{"name": _io_slot_name(io_id, index),
                        "location": list(point),
                        "rotation": list(rotation)}
-                      for index, (point, rotation) in enumerate(slots_data)],
+                      for index, (point, rotation, io_id)
+                      in enumerate(slots_data)],
         }
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                          encoding="utf-8") as handle:
@@ -6262,21 +6272,90 @@ def compile_logic_graph(graph: dict) -> dict:
                 return edge["from"]
         raise ValueError(f"Node {node_id} has no input wired to '{port}'.")
 
+    def _constant(node):
+        kind = str(node.get("const_type") or "int").lower()
+        raw = node.get("const_value", "")
+        text = str(raw).strip()
+        try:
+            if kind == "int":
+                return {"const": int(text or 0), "type": "int"}
+            if kind == "float":
+                return {"const": float(text or 0), "type": "float"}
+            if kind == "bool":
+                return {"const": text.lower() in ("true", "1", "yes", "on"),
+                        "type": "bool"}
+            return {"const": str(raw), "type": "str"}
+        except ValueError as exc:
+            raise ValueError(
+                f"Constant node {node.get('id')} has an invalid {kind} value."
+            ) from exc
+
     def value_expr(ref):
         node_id, _port = ref
         node = nodes[node_id]
         kind = node["kind"]
+        if kind == "constant":
+            return _constant(node)
         if kind == "int":
-            return {"int": int(node.get("int_value", 1))}
-        if kind == "cmp":
-            return {"cmp": node.get("op") or "gt",
-                    "a": value_expr(source_of(node_id, "a")),
-                    "b": value_expr(source_of(node_id, "b"))}
+            return {"const": int(node.get("int_value", 1)), "type": "int"}
+        if kind == "math":
+            left = value_expr(source_of(node_id, "a"))
+            right = value_expr(source_of(node_id, "b"))
+            types = {left["type"], right["type"]}
+            if not types <= {"int", "float"}:
+                raise ValueError(
+                    f"Math node {node_id} needs two numbers.")
+            result_type = "float" if "float" in types else "int"
+            op = str(node.get("op") or "add")
+            if op not in ("add", "subtract", "multiply", "divide"):
+                raise ValueError(f"Math node {node_id} has an unknown operation.")
+            return {"math": op, "a": left, "b": right,
+                    "type": result_type}
+        if kind == "bool":
+            op = str(node.get("op") or "and")
+            first = value_expr(source_of(node_id, "a"))
+            if first["type"] != "bool":
+                raise ValueError(
+                    f"Boolean node {node_id} needs boolean inputs.")
+            if op == "not":
+                return {"bool": "not", "a": first, "type": "bool"}
+            second = value_expr(source_of(node_id, "b"))
+            if second["type"] != "bool":
+                raise ValueError(
+                    f"Boolean node {node_id} needs boolean inputs.")
+            if op not in ("and", "or", "xor"):
+                raise ValueError(
+                    f"Boolean node {node_id} has an unknown operation.")
+            return {"bool": op, "a": first, "b": second, "type": "bool"}
         if kind in ("and", "or"):
-            return {kind: [value_expr(source_of(node_id, "a")),
-                           value_expr(source_of(node_id, "b"))]}
+            first = value_expr(source_of(node_id, "a"))
+            second = value_expr(source_of(node_id, "b"))
+            return {"bool": kind, "a": first, "b": second, "type": "bool"}
         if kind == "not":
-            return {"not": value_expr(source_of(node_id, "a"))}
+            first = value_expr(source_of(node_id, "a"))
+            return {"bool": "not", "a": first, "type": "bool"}
+        if kind == "cmp":
+            left = value_expr(source_of(node_id, "a"))
+            right = value_expr(source_of(node_id, "b"))
+            if {left["type"], right["type"]} <= {"int", "float"}:
+                operand = ("float" if "float" in {left["type"], right["type"]}
+                           else "int")
+            elif left["type"] == right["type"] == "str":
+                operand = "str"
+            elif left["type"] == right["type"] == "bool":
+                operand = "bool"
+            else:
+                raise ValueError(
+                    f"Compare node {node_id} needs two numbers, two strings "
+                    "or two booleans.")
+            op = str(node.get("op") or "gt")
+            if op not in ("gt", "lt", "gte", "lte", "eq", "neq"):
+                raise ValueError(f"Compare node {node_id} has an unknown operation.")
+            if operand == "str" and op not in ("eq", "neq"):
+                raise ValueError(
+                    "String comparisons only support == and !=.")
+            return {"cmp": op, "a": left, "b": right,
+                    "type": "bool", "operand": operand}
         raise ValueError(f"'{kind}' does not produce a value.")
 
     def next_exec(node_id):
@@ -6295,8 +6374,13 @@ def compile_logic_graph(graph: dict) -> dict:
         kind = node["kind"]
         if kind == "if":
             condition = value_expr(source_of(node_id, "cond"))
+            if condition["type"] != "bool":
+                raise ValueError(f"If node {node_id} needs a boolean condition.")
             return [{"if": condition,
                      "then": exec_chain(next_exec(node_id), depth + 1)}]
+        if kind == "destroy":
+            return [{"destroy": True}] + exec_chain(
+                next_exec(node_id), depth + 1)
         if kind == "call":
             return [{"call": node.get("value")}]
         if kind == "event":

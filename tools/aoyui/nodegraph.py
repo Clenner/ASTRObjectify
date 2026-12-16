@@ -12,9 +12,10 @@ import core
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsItem,
-    QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsScene,
+    QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+    QSpinBox, QVBoxLayout,
 )
 
 NODE_W = 168.0
@@ -25,16 +26,28 @@ ROW_H = 22.0
 KINDS = {
     "event": ("On Use", [], ["exec"], "#4b7bec"),
     "if": ("If", ["exec", "cond"], ["exec"], "#8e44ad"),
+    "destroy": ("Destroy", ["exec"], [], "#c0392b"),
     "call": ("Call", ["exec"], [], "#c0392b"),
+    "constant": ("Constant", [], ["value"], "#16a085"),
     "int": ("Int", [], ["value"], "#16a085"),
-    "cmp": ("Compare", ["a", "b"], ["bool"], "#d35400"),
+    "math": ("Math", ["a", "b"], ["value"], "#1e7f6b"),
+    "bool": ("Boolean", ["a", "b"], ["value"], "#2d6a4f"),
+    "cmp": ("Compare", ["a", "b"], ["value"], "#d35400"),
     "and": ("And", ["a", "b"], ["bool"], "#2d6a4f"),
     "or": ("Or", ["a", "b"], ["bool"], "#2d6a4f"),
     "not": ("Not", ["a"], ["bool"], "#2d6a4f"),
 }
 
-VALUE_KINDS = ("int", "cmp", "and", "or", "not")
-EXEC_KINDS = ("event", "if", "call")
+# Kinds with an embedded dropdown/value editor.
+CONTROLS = {
+    "constant": "constant",
+    "math": "math",
+    "bool": "bool",
+    "cmp": "cmp",
+}
+
+VALUE_KINDS = ("constant", "int", "math", "bool", "cmp", "and", "or", "not")
+EXEC_KINDS = ("event", "if", "destroy", "call")
 
 
 class PortItem(QGraphicsItem):
@@ -79,32 +92,147 @@ class EdgeItem(QGraphicsPathItem):
 
 
 class NodeItem(QGraphicsObject):
+    CONTROL_STYLE = (
+        "QComboBox, QLineEdit { background:#101d38; color:#eef1f7;"
+        " border:1px solid #263b63; border-radius:5px; padding:3px; }"
+        " QCheckBox { color:#eef1f7; background:transparent; }")
+
     def __init__(self, kind, node_id):
         super().__init__()
         self.kind = kind
         self.node_id = node_id
-        self.value = ""          # cmp op / call path
+        self.value = ""          # legacy cmp op / call path
         self.int_value = 1
+        self.const_type = "int"
+        self.const_value = "1"
+        self.math_op = "add"
+        self.bool_op = "and"
+        self.cmp_op = "gt"
         self.ports = []
+        self.proxies = []
+        self.type_combo = None
+        self.value_edit = None
+        self.bool_check = None
+        self.op_combo = None
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
         self.setZValue(3)
         title, inputs, outputs, _ = KINDS[kind]
         self.title = title
+        self.control = CONTROLS.get(kind)
+        if self.control == "constant":
+            self.port_top = 74.0
+        elif self.control:
+            self.port_top = 58.0
+        else:
+            self.port_top = 30.0
         row = 0
         for name in inputs:
             p = PortItem(self, name, True, row)
-            p.setPos(-4.0, 30.0 + row * ROW_H)
+            p.setPos(-4.0, self.port_top + row * ROW_H)
             self.ports.append(p)
             row += 1
         row = 0
         for name in outputs:
             p = PortItem(self, name, False, row)
-            p.setPos(NODE_W + 4.0, 30.0 + row * ROW_H)
+            p.setPos(NODE_W + 4.0, self.port_top + row * ROW_H)
             self.ports.append(p)
             row += 1
-        self.height = 34.0 + max(len(inputs), len(outputs), 1) * ROW_H
+        self.height = (self.port_top
+                       + max(len(inputs), len(outputs), 1) * ROW_H + 6.0)
+
+    def build_controls(self, scene):
+        """Add embedded dropdowns/editors once the node is in a scene."""
+        if not self.control:
+            return
+        if self.control == "constant":
+            self.type_combo = QComboBox()
+            for label, value in (("Int", "int"), ("Float", "float"),
+                                 ("Bool", "bool"), ("String", "str")):
+                self.type_combo.addItem(label, value)
+            self.type_combo.setCurrentIndex(
+                max(0, self.type_combo.findData(self.const_type)))
+            self.value_edit = QLineEdit(self.const_value)
+            self.bool_check = QCheckBox("True")
+            self.bool_check.setChecked(
+                str(self.const_value).lower() in ("true", "1"))
+            self.type_combo.currentIndexChanged.connect(
+                self._const_type_changed)
+            for widget, pos in ((self.type_combo, (10, 24)),
+                                (self.value_edit, (10, 50)),
+                                (self.bool_check, (12, 50))):
+                widget.setStyleSheet(self.CONTROL_STYLE)
+                widget.setFixedWidth(int(NODE_W - 20))
+                proxy = scene.addWidget(widget)
+                proxy.setParentItem(self)
+                proxy.setPos(*pos)
+                self.proxies.append(proxy)
+            self._const_type_changed()
+        else:
+            self.op_combo = QComboBox()
+            if self.control == "math":
+                options = (("Add", "add"), ("Subtract", "subtract"),
+                           ("Multiply", "multiply"), ("Divide", "divide"))
+                current = self.math_op
+            elif self.control == "bool":
+                options = (("AND", "and"), ("OR", "or"),
+                           ("XOR", "xor"), ("NOT", "not"))
+                current = self.bool_op
+            else:
+                options = ((">", "gt"), ("<", "lt"), (">=", "gte"),
+                           ("<=", "lte"), ("==", "eq"), ("!=", "neq"))
+                current = self.cmp_op
+            for label, value in options:
+                self.op_combo.addItem(label, value)
+            self.op_combo.setCurrentIndex(
+                max(0, self.op_combo.findData(current)))
+            self.op_combo.setStyleSheet(self.CONTROL_STYLE)
+            self.op_combo.setFixedWidth(int(NODE_W - 20))
+            proxy = scene.addWidget(self.op_combo)
+            proxy.setParentItem(self)
+            proxy.setPos(10, 24)
+            self.proxies.append(proxy)
+
+    def _const_type_changed(self, *_args):
+        if self.type_combo is None:
+            return
+        kind = self.type_combo.currentData()
+        is_bool = kind == "bool"
+        self.value_edit.setVisible(not is_bool)
+        self.bool_check.setVisible(is_bool)
+
+    def control_data(self):
+        if self.control == "constant":
+            if self.type_combo.currentData() == "bool":
+                value = "true" if self.bool_check.isChecked() else "false"
+            else:
+                value = self.value_edit.text()
+            return {"const_type": self.type_combo.currentData(),
+                    "const_value": value}
+        if self.control in ("math", "bool", "cmp"):
+            return {"op": self.op_combo.currentData()}
+        return {}
+
+    def restore_controls(self, data):
+        if self.control == "constant":
+            self.const_type = str(data.get("const_type") or "int")
+            self.const_value = str(data.get("const_value") or "1")
+            if self.type_combo is not None:
+                self.type_combo.setCurrentIndex(
+                    max(0, self.type_combo.findData(self.const_type)))
+                self.value_edit.setText(self.const_value)
+                self.bool_check.setChecked(
+                    self.const_value.lower() in ("true", "1"))
+                self._const_type_changed()
+        elif self.control in ("math", "bool", "cmp"):
+            key = {"math": "math_op", "bool": "bool_op",
+                   "cmp": "cmp_op"}[self.control]
+            value = str(data.get("op") or getattr(self, key))
+            setattr(self, key, value)
+            if self.op_combo is not None:
+                self.op_combo.setCurrentIndex(
+                    max(0, self.op_combo.findData(value)))
 
     def boundingRect(self):
         return QRectF(-PORT_R, -2, NODE_W + PORT_R * 2, self.height + 4)
@@ -130,24 +258,20 @@ class NodeItem(QGraphicsObject):
         font.setPointSizeF(8.5)
         painter.setFont(font)
         painter.setPen(QPen(QColor("#c8ccd4")))
-        rows = [p for p in self.ports]
-        for port in rows:
-            y = 20.0 + port.index * ROW_H if not port.is_input \
-                else 20.0 + port.index * ROW_H
         for port in self.ports:
             label = port.name
-            if self.kind == "cmp" and not port.is_input:
-                label = self.value or "gt"
             if self.kind == "call" and not port.is_input:
                 label = ""
             if self.kind == "int" and not port.is_input:
                 label = str(self.int_value)
             if port.is_input:
-                painter.drawText(QRectF(10, 20 + port.index * ROW_H,
+                painter.drawText(QRectF(10, self.port_top
+                                        + port.index * ROW_H,
                                         NODE_W - 20, ROW_H),
                                  Qt.AlignVCenter | Qt.AlignLeft, label)
             else:
-                painter.drawText(QRectF(10, 20 + port.index * ROW_H,
+                painter.drawText(QRectF(10, self.port_top
+                                        + port.index * ROW_H,
                                         NODE_W - 20, ROW_H),
                                  Qt.AlignVCenter | Qt.AlignRight, label)
         if self.kind == "call" and self.value:
@@ -256,14 +380,16 @@ class NodeGraphDialog(QDialog):
         self.resize(900, 620)
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Wire <b>On Use</b> into <b>If</b> / <b>Call</b> nodes. Feed "
-            "<b>If</b> a condition from Compare/And/Or/Not nodes.")
+            "Wire <b>On Use</b> into <b>If</b> / <b>Destroy</b> / <b>Call</b>. "
+            "Feed conditions from <b>Compare</b>, <b>Boolean</b>, <b>Math</b> "
+            "and <b>Constant</b> nodes.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         bar = QHBoxLayout()
         self.kind_combo = QComboBox()
-        for kind in ("if", "call", "int", "cmp", "and", "or", "not"):
+        for kind in ("if", "destroy", "constant", "math", "bool", "cmp",
+                     "call", "int", "and", "or", "not"):
             self.kind_combo.addItem(KINDS[kind][0], kind)
         add_button = QPushButton("Add Node")
         add_button.clicked.connect(self.add_node)
@@ -300,6 +426,7 @@ class NodeGraphDialog(QDialog):
             self._next_id = max(self._next_id, node_id + 1)
         node.setPos(x, y)
         self.view.scene_.addItem(node)
+        node.build_controls(self.view.scene_)
         for port in node.ports:
             port.edges = []
         self._nodes[node.node_id] = node
@@ -310,8 +437,6 @@ class NodeGraphDialog(QDialog):
         node = self._add(kind, 40.0, 40.0 + len(self._nodes) * 34.0)
         if kind == "call":
             node.value = "/Script/Engine/Actor/K2_DestroyActor"
-        if kind == "cmp":
-            node.value = "gt"
         self.view.scene_.clearSelection()
         node.setSelected(True)
 
@@ -328,24 +453,6 @@ class NodeGraphDialog(QDialog):
                 if ok and text:
                     node.value = text
                     node.update()
-            return
-        if isinstance(node, NodeItem) and node.kind == "cmp":
-            menu.addAction("gt").triggered.connect(lambda: self._set_op(node, "gt"))
-            menu.addAction("lt").triggered.connect(lambda: self._set_op(node, "lt"))
-            menu.addAction("gte").triggered.connect(lambda: self._set_op(node, "gte"))
-            menu.addAction("lte").triggered.connect(lambda: self._set_op(node, "lte"))
-            menu.addAction("eq").triggered.connect(lambda: self._set_op(node, "eq"))
-            menu.addAction("neq").triggered.connect(lambda: self._set_op(node, "neq"))
-            menu.exec(event.globalPos())
-            return
-        if isinstance(node, NodeItem) and node.kind == "int":
-            text, ok = self._ask("Integer value", str(node.int_value))
-            if ok and text:
-                try:
-                    node.int_value = int(text)
-                except ValueError:
-                    return
-                node.update()
             return
         menu.addAction("Delete selected").triggered.connect(self.delete_selected)
         menu.exec(event.globalPos())
@@ -371,8 +478,9 @@ class NodeGraphDialog(QDialog):
         for data in _iter_nodes(graph):
             node = self._add(data["kind"], float(data.get("x", 0)),
                              float(data.get("y", 0)), int(data["id"]))
-            node.value = data.get("op") or data.get("value") or ""
+            node.value = data.get("value") or ""
             node.int_value = int(data.get("int_value", 1))
+            node.restore_controls(data)
         nodes = {n.node_id: n for n in self._nodes.values()}
         for edge in graph.get("edges") or []:
             try:
@@ -392,12 +500,12 @@ class NodeGraphDialog(QDialog):
             pos = node.pos()
             item = {"id": node.node_id, "kind": node.kind,
                     "x": round(pos.x(), 1), "y": round(pos.y(), 1)}
-            if node.kind == "cmp":
-                item["op"] = node.value or "gt"
-            elif node.kind == "call":
+            if node.kind == "call":
                 item["value"] = node.value
             elif node.kind == "int":
                 item["int_value"] = node.int_value
+            else:
+                item.update(node.control_data())
             nodes.append(item)
         for node in self._nodes.values():
             for port in node.ports:

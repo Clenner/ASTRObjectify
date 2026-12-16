@@ -4755,6 +4755,12 @@ if (command == "bp-add-function")
     UAssetAPI.Kismet.Bytecode.KismetExpression IntConst(int value)
         => new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst { Value = value };
 
+    UAssetAPI.Kismet.Bytecode.KismetExpression FloatConst(float value)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_FloatConst { Value = value };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression StringConst(string value)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_StringConst { Value = value };
+
     UAssetAPI.Kismet.Bytecode.KismetExpression MathCall(string func,
         params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
         => new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
@@ -4764,49 +4770,125 @@ if (command == "bp-add-function")
             Parameters = parameters,
         };
 
+    UAssetAPI.Kismet.Bytecode.KismetExpression StringCall(string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+        {
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                "/Script/Engine", "KismetStringLibrary", func)),
+            Parameters = parameters,
+        };
+
     var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
     var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
                          int target)>();
 
-    UAssetAPI.Kismet.Bytecode.KismetExpression BuildCondition(
-        System.Text.Json.JsonElement cond)
+    string ExprType(System.Text.Json.JsonElement expr)
+        => expr.TryGetProperty("type", out var typeEl)
+            ? typeEl.GetString() ?? "int" : "int";
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression BuildExpr(
+        System.Text.Json.JsonElement expr)
     {
-        if (cond.TryGetProperty("and", out var andList))
+        if (expr.TryGetProperty("const", out var constant))
         {
-            var parts = andList.EnumerateArray().Select(BuildCondition).ToArray();
-            return MathCall("BooleanAND", parts);
+            string ctype = ExprType(expr);
+            if (ctype == "float") return FloatConst((float)constant.GetDouble());
+            if (ctype == "bool")
+                return constant.GetBoolean()
+                    ? new UAssetAPI.Kismet.Bytecode.Expressions.EX_True()
+                    : new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
+            if (ctype == "str") return StringConst(constant.GetString() ?? "");
+            return IntConst(constant.GetInt32());
         }
-        if (cond.TryGetProperty("or", out var orList))
+        if (expr.TryGetProperty("math", out var mathOp))
         {
-            var parts = orList.EnumerateArray().Select(BuildCondition).ToArray();
-            return MathCall("BooleanOR", parts);
-        }
-        if (cond.TryGetProperty("not", out var notValue))
-        {
-            return MathCall("Not_PreBool", BuildCondition(notValue));
-        }
-        if (cond.TryGetProperty("cmp", out var cmp))
-        {
-            string name = cmp.GetString() switch
+            string op = mathOp.GetString() ?? "add";
+            var a = BuildExpr(expr.GetProperty("a"));
+            var b = BuildExpr(expr.GetProperty("b"));
+            bool useFloat = ExprType(expr.GetProperty("a")) == "float"
+                || ExprType(expr.GetProperty("b")) == "float";
+            if (useFloat)
             {
-                "gt" => "Greater_IntInt",
-                "lt" => "Less_IntInt",
-                "gte" => "GreaterEqual_IntInt",
-                "lte" => "LessEqual_IntInt",
-                "eq" => "EqualEqual_IntInt",
-                "neq" => "NotEqual_IntInt",
-                _ => throw new InvalidOperationException("Unknown cmp: " + cmp),
-            };
-            int a = cond.GetProperty("a").GetInt32();
-            int b = cond.GetProperty("b").GetInt32();
-            return MathCall(name, IntConst(a), IntConst(b));
-        }
-        if (cond.TryGetProperty("bool", out var literal))
-            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst
+                if (ExprType(expr.GetProperty("a")) == "int")
+                    a = MathCall("Conv_IntToFloat", a);
+                if (ExprType(expr.GetProperty("b")) == "int")
+                    b = MathCall("Conv_IntToFloat", b);
+            }
+            string name = op switch
             {
-                Value = literal.GetBoolean() ? 1 : 0,
+                "add" => useFloat ? "Add_FloatFloat" : "Add_IntInt",
+                "subtract" => useFloat ? "Subtract_FloatFloat"
+                    : "Subtract_IntInt",
+                "multiply" => useFloat ? "Multiply_FloatFloat"
+                    : "Multiply_IntInt",
+                "divide" => useFloat ? "Divide_FloatFloat" : "Divide_IntInt",
+                _ => throw new InvalidOperationException("Unknown math: " + op),
             };
-        throw new InvalidOperationException("Unsupported condition");
+            return MathCall(name, a, b);
+        }
+        if (expr.TryGetProperty("bool", out var boolOp))
+        {
+            string op = boolOp.GetString() ?? "and";
+            if (op == "not")
+                return MathCall("Not_PreBool", BuildExpr(expr.GetProperty("a")));
+            string name = op switch
+            {
+                "and" => "BooleanAND",
+                "or" => "BooleanOR",
+                "xor" => "BooleanXOR",
+                _ => throw new InvalidOperationException(
+                    "Unknown boolean: " + op),
+            };
+            return MathCall(name, BuildExpr(expr.GetProperty("a")),
+                BuildExpr(expr.GetProperty("b")));
+        }
+        if (expr.TryGetProperty("cmp", out var cmp))
+        {
+            string op = cmp.GetString() ?? "gt";
+            string operand = expr.TryGetProperty("operand", out var operandEl)
+                ? operandEl.GetString() ?? "int" : "int";
+            var a = BuildExpr(expr.GetProperty("a"));
+            var b = BuildExpr(expr.GetProperty("b"));
+            if (operand == "str")
+            {
+                string stringName = op switch
+                {
+                    "eq" => "EqualEqual_StrStr",
+                    "neq" => "NotEqual_StrStr",
+                    _ => throw new InvalidOperationException(
+                        "Unknown string comparison: " + op),
+                };
+                return StringCall(stringName, a, b);
+            }
+            if (operand == "bool")
+            {
+                var different = MathCall("BooleanXOR", a, b);
+                return op switch
+                {
+                    "neq" => different,
+                    "eq" => MathCall("Not_PreBool", different),
+                    _ => throw new InvalidOperationException(
+                        "Unknown boolean comparison: " + op),
+                };
+            }
+            bool useFloat = operand == "float";
+            string name = op switch
+            {
+                "gt" => useFloat ? "Greater_FloatFloat" : "Greater_IntInt",
+                "lt" => useFloat ? "Less_FloatFloat" : "Less_IntInt",
+                "gte" => useFloat ? "GreaterEqual_FloatFloat"
+                    : "GreaterEqual_IntInt",
+                "lte" => useFloat ? "LessEqual_FloatFloat"
+                    : "LessEqual_IntInt",
+                "eq" => useFloat ? "EqualEqual_FloatFloat"
+                    : "EqualEqual_IntInt",
+                "neq" => useFloat ? "NotEqual_FloatFloat" : "NotEqual_IntInt",
+                _ => throw new InvalidOperationException("Unknown cmp: " + op),
+            };
+            return MathCall(name, a, b);
+        }
+        throw new InvalidOperationException("Unsupported expression");
     }
 
     void EmitOps(System.Text.Json.JsonElement ops)
@@ -4817,12 +4899,22 @@ if (command == "bp-add-function")
             {
                 var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
                 {
-                    BooleanExpression = BuildCondition(cond),
+                    BooleanExpression = BuildExpr(cond),
                 };
                 body.Add(jump);
                 if (op.TryGetProperty("then", out var thenOps))
                     EmitOps(thenOps);
                 jumps.Add((jump, body.Count));
+            }
+            else if (op.TryGetProperty("destroy", out _))
+            {
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(
+                        EnsureFunctionImport("/Script/Engine", "Actor",
+                            "K2_DestroyActor")),
+                    Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+                });
             }
             else if (op.TryGetProperty("call", out var call))
             {

@@ -1663,8 +1663,26 @@ class AOYWindow(QMainWindow):
             if rel
         }
         gamerule_bases = [base for base in parts if base in gamerule_owned]
+        try:
+            item_plan = core.read_item_plan(self.active_mod)
+        except (ValueError, OSError):
+            item_plan = {"items": []}
+        custom_prefixes = [
+            str(entry.get("class_name") or entry.get("id") or "")
+            for entry in item_plan.get("items") or []
+        ]
+        custom_prefixes = [prefix for prefix in custom_prefixes if prefix]
+
+        def _is_custom_asset(base: str) -> bool:
+            # A custom item's blueprint, item type, mesh, icon and surface
+            # assets all start with its class name. They belong to that item's
+            # tile, not the generic file buckets.
+            return any(base == prefix or base.startswith(prefix)
+                       for prefix in custom_prefixes)
+
         other_bases = [base for base in parts
                        if base != trade_base
+                       and not _is_custom_asset(base)
                        and base not in printer_bases
                        and base not in plant_bases
                        and base not in generator_bases
@@ -1713,10 +1731,6 @@ class AOYWindow(QMainWindow):
         if items_bases or editors.get("items"):
             modules.append(("Edit Item", "Edited items",
                             self.show_edited_items, "items"))
-        try:
-            item_plan = core.read_item_plan(self.active_mod)
-        except (ValueError, OSError):
-            item_plan = {"items": []}
         for plan_entry in item_plan.get("items") or []:
             label = str(plan_entry.get("display_name")
                         or plan_entry.get("id") or "Custom Item")
@@ -6087,7 +6101,8 @@ class AOYWindow(QMainWindow):
             if editor.exec() == QDialog.Accepted:
                 logic_state["graph"] = getattr(editor, "graph", None)
                 feature_state["connectors"] = [
-                    [round(float(v), 4) for v in point]
+                    [round(float(v), 4) if isinstance(v, (int, float))
+                     else str(v) for v in point]
                     for point in editor.canvas.connectors()]
                 feature_state["paint"] = editor.canvas.paint_changes()
                 logic_btn.setText("Edit Features (set)")
