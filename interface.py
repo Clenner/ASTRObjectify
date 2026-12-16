@@ -3959,40 +3959,16 @@ class AOYWindow(QMainWindow):
                         apply_recipe_diff(path, export, desired)
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
-                def _printer_log(text: str) -> None:
-                    try:
-                        log_path = (Path(__file__).resolve().parent / "local"
-                                    / "printer_save.log")
-                        log_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(log_path, "a", encoding="utf-8") as handle:
-                            handle.write(text + "\n")
-                    except OSError:
-                        pass
-
-                _printer_log("---- save %s ----" % time.strftime("%Y-%m-%d %H:%M:%S"))
-                _printer_log("changed printers: %s" % sorted(changed))
-                _printer_log("recipe_edits: %d" % len(recipe_edits))
                 for printer, (groups, desired_refs, add_only) in changed.items():
                     added = [str(r).rsplit("/", 1)[-1] for r in desired_refs
                              if r not in (initial_refs.get(printer) or [])]
                     dropped = [str(r).rsplit("/", 1)[-1]
                                for r in (initial_refs.get(printer) or [])
                                if r not in desired_refs]
-                    _printer_log("  %s compat=%s add_only=%s refs=%d initial=%d "
-                                 "added=%s dropped=%s"
-                                 % (printer, compat_mode, add_only,
-                                    len(desired_refs),
-                                    len(initial_refs.get(printer) or []),
-                                    added, dropped))
                     if compat_mode and add_only:
                         vanilla = set(vanilla_refs.get(printer) or [])
                         desired_additions = [ref for ref in desired_refs
                                              if ref not in vanilla]
-                        _printer_log("    compat: desired_additions=%s current=%s"
-                                     % ([str(r).rsplit('/', 1)[-1]
-                                         for r in desired_additions],
-                                        [str(r).rsplit('/', 1)[-1]
-                                         for r in (additions.get(printer) or [])]))
                         if (set(desired_additions)
                                 != set(additions.get(printer) or [])):
                             try:
@@ -4012,34 +3988,21 @@ class AOYWindow(QMainWindow):
                                 errors.append(f"{printer} order: {exc}")
                         compatible.append(printer)
                         continue
-                    _printer_log(
-                        "%s: refs=%d initial=%d equal=%s order_changed=%s "
-                        "add_only=%s tail=%s"
-                        % (printer, len(desired_refs),
-                           len(initial_refs.get(printer) or []),
-                           desired_refs == initial_refs.get(printer),
-                           printer in state["order_changed"], add_only,
-                           [str(r).rsplit("/", 1)[-1]
-                            for r in desired_refs[-4:]]))
                     if desired_refs != initial_refs[printer]:
                         try:
                             files = core.set_printer_blueprints(
                                 self.active_mod, printer, desired_refs)
                             owned.add(core.PRINTER_TARGETS[printer]["asset"])
-                            _printer_log("    wrote printer asset: %s" % files)
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer}: {exc}")
-                            _printer_log("    printer asset ERROR: %s" % exc)
                     if printer in state["order_changed"]:
                         try:
                             written = core.apply_printer_catalog_order(
                                 self.active_mod, printer, groups,
                                 current_categories=current_categories)
                             owned.update(written)
-                            _printer_log("    wrote catalog order: %s" % written)
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer} order: {exc}")
-                            _printer_log("    catalog order ERROR: %s" % exc)
                     # The printer asset now carries membership; drop stale integrator adds.
                     if additions.get(printer):
                         try:
@@ -4050,7 +4013,6 @@ class AOYWindow(QMainWindow):
                 QApplication.restoreOverrideCursor()
 
             owned.update(staged)
-            _printer_log("  errors: %s" % errors)
             if errors:
                 QMessageBox.critical(
                     dialog, "Could Not Save Printer Recipes",
@@ -6025,15 +5987,6 @@ class AOYWindow(QMainWindow):
 
             preview_hint.setText(("Showing icon: " if texture else "Showing mesh: ")
                                  + str(source))
-            try:
-                logp = (Path(__file__).resolve().parent / "local"
-                        / "preview_debug.log")
-                logp.parent.mkdir(parents=True, exist_ok=True)
-                with open(logp, "a", encoding="utf-8") as fh:
-                    fh.write("%s kind=%s texture=%s source=%s\n"
-                             % (time.strftime("%H:%M:%S"), kind, texture, source))
-            except OSError:
-                pass
             if str(source).startswith("/Game/"):
                 cached = core.preview_library_lookup(str(source))
                 if cached:
