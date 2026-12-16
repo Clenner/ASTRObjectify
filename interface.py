@@ -444,6 +444,10 @@ cloned from a vanilla item (renamed copies do not load in game).</p>
   <li>Set the <b>Model</b> with <b>Upload Model...</b> (an <b>.fbx</b> or
       <b>.obj</b>) or by typing a <b>/Game/</b> static mesh. The same mesh is
       used for the catalog card and the placed item, at its authored size.</li>
+  <li>Open <b>Edit Features...</b> to paint faces, place <b>Power Input</b>
+      points and build the item's <b>Logic</b> graph. Each power input becomes
+      a real connector on the item so a power cable can attach; it does not
+      output power yet.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
       stage the item (the first run can take a couple of minutes). The item
       is registered in the game's item lists and gets its own workspace tile
