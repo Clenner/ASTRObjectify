@@ -4498,7 +4498,7 @@ if (command == "bp-add-child-slots")
         && (parentEl.GetString() ?? "").Length > 0)
         parentName = parentEl.GetString()!;
 
-    string slotPackage = "/Game/Slots/PowerSlotGeneric";
+    string slotPackage = "/Game/Slots/PowerSlot_Body_Drilled";
     if (settings.TryGetProperty("slot_class", out var slotClassEl)
         && slotClassEl.ValueKind == System.Text.Json.JsonValueKind.String
         && (slotClassEl.GetString() ?? "").Length > 0)

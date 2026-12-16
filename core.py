@@ -6198,7 +6198,9 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
                 "ModdingKit cooked no item blueprint to add the connectors to.")
         slots = {
             "parent": "Root",
-            "slot_class": "/Game/Slots/PowerSlotGeneric",
+            # Body power socket: the same class generators, solar panels and
+            # batteries use for their cable connection.
+            "slot_class": "/Game/Slots/PowerSlot_Body_Drilled",
             "slots": [{"name": f"PowerInput{index + 1}",
                        "location": list(point),
                        "rotation": [0.0, 0.0, 0.0]}
