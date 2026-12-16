@@ -9,8 +9,8 @@ try:
     import core
     from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
                             QUrl, Signal)
-    from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QPainter,
-                            QPixmap)
+    from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QKeySequence,
+                            QPainter, QPixmap, QShortcut)
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -651,6 +651,14 @@ class PreviewBox(QLabel):
         self._timer.setInterval(16)
         self._timer.timeout.connect(lambda: self._redraw(200))
         self.setText("Upload a model to see it here")
+        self.setFocusPolicy(Qt.StrongFocus)
+        # Keyboard zoom for people without a mouse wheel.
+        for sequence, handler in (
+                ("=", self.zoom_in), ("+", self.zoom_in),
+                ("-", self.zoom_out), ("_", self.zoom_out)):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.activated.connect(handler)
 
     def set_resolved(self, target: str, texture: bool) -> None:
         """Show a prepared asset: a PNG for textures, a mesh for geometry."""
@@ -686,21 +694,29 @@ class PreviewBox(QLabel):
     def _apply_zoom(self) -> None:
         if self._pixmap is None or self._pixmap.isNull():
             return
-        if self._zoom <= 1.0:
-            target = self.size()
-        else:
-            target = self.size() * self._zoom
+        target = self.size() * self._zoom
         self.setPixmap(self._pixmap.scaled(target, Qt.KeepAspectRatio,
                                            Qt.SmoothTransformation))
+
+    def zoom_in(self) -> None:
+        self._set_zoom(self._zoom * 1.2)
+
+    def zoom_out(self) -> None:
+        self._set_zoom(self._zoom / 1.2)
+
+    def _set_zoom(self, value: float) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        self._zoom = max(0.25, min(8.0, value))
+        self._apply_zoom()
 
     def wheelEvent(self, event):
         if self._pixmap is None or self._pixmap.isNull():
             return
         if event.angleDelta().y() > 0:
-            self._zoom = min(8.0, self._zoom * 1.2)
+            self.zoom_in()
         else:
-            self._zoom = max(1.0, self._zoom / 1.2)
-        self._apply_zoom()
+            self.zoom_out()
         event.accept()
 
     def _redraw(self, size: int = 420) -> None:
@@ -5646,8 +5662,8 @@ class AOYWindow(QMainWindow):
         button_row.addWidget(preview_btn, 1)
         button_row.addWidget(bg_btn)
         panel_layout.addLayout(button_row)
-        preview_hint = QLabel("Drag the image to rotate. "
-                              "Double-click to reset the view.")
+        preview_hint = QLabel("Drag the image to rotate. Scroll or press = / - to "
+                              "zoom. Double-click to reset the view.")
         preview_hint.setObjectName("detailHint")
         preview_hint.setWordWrap(True)
         panel_layout.addWidget(preview_hint)
