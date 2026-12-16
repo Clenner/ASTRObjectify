@@ -4227,6 +4227,16 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         raise ValueError(f"A custom item named {name} already exists.")
 
     spec = _kit_spec_from_changes(changes, name)
+    surface_base = str(spec.get("surface_source") or "").strip()
+    paint = changes.get("paint") or []
+    if paint:
+        baked = bake_item_paint(
+            workspace, name, spec.get("mesh_source") or spec.get("mesh_object") or "",
+            surface_base, spec.get("surface_low_color"),
+            spec.get("surface_high_color"), spec.get("surface_split"), paint,
+            root)
+        if baked is not None:
+            spec["surface_source"] = str(baked)
     built = build_kit_item(workspace, name, spec, root)
     logic = changes.get("logic")
     if logic:
@@ -4243,6 +4253,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
+        "surface_base": surface_base,
         "mesh_source": spec.get("mesh_source") or "",
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
@@ -4250,7 +4261,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "recipe": spec.get("recipe"),
         "logic": logic or None,
         "connectors": changes.get("connectors") or [],
-        "paint": changes.get("paint") or [],
+        "paint": paint,
         "recipe_export": f"Default__{name}_IT_C",
     }
     plan["items"].append(entry)
@@ -4290,6 +4301,31 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     }
     class_name = str(entry.get("class_name") or item_id)
     spec = _kit_spec_from_changes(merged, class_name)
+    old_baked = _paint_baked_path(workspace, class_name)
+    requested_surface = str(merged.get("surface_source") or "").strip()
+    if _is_paint_baked_path(workspace, class_name, requested_surface):
+        # The builder echoes back our baked texture; bake from the original.
+        surface_base = str(entry.get("surface_base") or "")
+    else:
+        surface_base = requested_surface
+    spec["surface_source"] = surface_base
+    paint = merged.get("paint") or []
+    baked = None
+    if paint:
+        baked = bake_item_paint(
+            workspace, class_name,
+            spec.get("mesh_source") or spec.get("mesh_object") or "",
+            surface_base, spec.get("surface_low_color"),
+            spec.get("surface_high_color"), spec.get("surface_split"), paint,
+            root)
+        if baked is not None:
+            spec["surface_source"] = str(baked)
+    if baked is None:
+        try:
+            if old_baked.is_file():
+                old_baked.unlink()
+        except OSError:
+            pass
     built = build_kit_item(workspace, class_name, spec, root)
     if merged.get("logic"):
         apply_item_logic(workspace, class_name, merged["logic"], root)
@@ -4303,6 +4339,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
+        "surface_base": surface_base,
         "mesh_source": spec.get("mesh_source") or "",
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
@@ -4310,7 +4347,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "recipe": spec.get("recipe"),
         "logic": merged.get("logic"),
         "connectors": merged.get("connectors") or [],
-        "paint": merged.get("paint") or [],
+        "paint": paint,
     })
     write_item_plan(workspace, plan, root)
     return entry
@@ -6248,10 +6285,8 @@ def _find_aoymesh() -> Path | None:
     return None
 
 
-def _load_pskx_triangles(path: str | Path):
-    """Read points/faces out of an ActorX .pskx export."""
+def _read_pskx_chunks(path: str | Path) -> dict:
     import struct
-    import numpy as np
     data = Path(path).read_bytes()
     offset = 0
     chunks: dict[str, tuple[bytes, int, int]] = {}
@@ -6264,14 +6299,18 @@ def _load_pskx_triangles(path: str | Path):
             break
         chunks[name] = (data[offset:offset + size], stride, count)
         offset += size
+    return chunks
+
+
+def _load_pskx_triangles(path: str | Path):
+    """Read points/faces out of an ActorX .pskx export."""
+    import numpy as np
+    chunks = _read_pskx_chunks(path)
     if "PNTS0000" not in chunks or "FACE0000" not in chunks:
         raise ValueError("PSKX export has no points or faces.")
-    points = chunks["PNTS0000"][0]
-    verts = np.frombuffer(points, dtype="<f4").reshape(-1, 3)
-    faces = chunks["FACE0000"][0]
-    raw = np.frombuffer(faces, dtype="<u2").reshape(-1, 6)[:, :3]
+    verts = np.frombuffer(chunks["PNTS0000"][0], dtype="<f4").reshape(-1, 3)
+    raw = np.frombuffer(chunks["FACE0000"][0], dtype="<u2").reshape(-1, 6)[:, :3]
     if "VTXW0000" in chunks:
-        # Face indices address wedges; each wedge stores a point index first.
         wedges = np.frombuffer(chunks["VTXW0000"][0],
                                dtype="<i4").reshape(-1, 4)[:, 0]
         raw = wedges[raw.astype(np.int64)]
@@ -6279,6 +6318,265 @@ def _load_pskx_triangles(path: str | Path):
     if indices.max() >= len(verts):
         raise ValueError("PSKX indices are out of range.")
     return verts[indices]
+
+
+def _load_pskx_uvs(path: str | Path):
+    import numpy as np
+    chunks = _read_pskx_chunks(path)
+    if not all(k in chunks for k in ("PNTS0000", "FACE0000", "VTXW0000")):
+        return None
+    verts = np.frombuffer(chunks["PNTS0000"][0], dtype="<f4").reshape(-1, 3)
+    wedge_floats = np.frombuffer(chunks["VTXW0000"][0], dtype="<f4").reshape(-1, 4)
+    uv = wedge_floats[:, 1:3].copy()                       # U, V (V top-down)
+    wedges = np.frombuffer(chunks["VTXW0000"][0],
+                           dtype="<i4").reshape(-1, 4)[:, 0]
+    faces = np.frombuffer(chunks["FACE0000"][0],
+                          dtype="<u2").reshape(-1, 6)[:, :3].astype(np.int64)
+    if not len(faces) or not len(wedges):
+        return None
+    if wedges.max() >= len(verts) or faces.max() >= len(wedges):
+        return None
+    tri = verts[wedges[faces]]
+    uvs = uv[faces]
+    return tri, uvs
+
+
+def _load_obj_uvs(path: str | Path):
+    """Triangles and engine UVs from an .obj (first 3 corners, like preview)."""
+    import numpy as np
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    verts, uvs, faces, face_uvs = [], [], [], []
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "v":
+            verts.append([float(v) for v in parts[1:4]])
+        elif parts[0] == "vt":
+            uvs.append([float(v) for v in parts[1:3]])
+        elif parts[0] == "f":
+            corners = parts[1:4]
+            if len(corners) < 3:
+                continue
+            faces.append([int(t.split("/")[0]) - 1 for t in corners])
+            row = []
+            for token in corners:
+                bits = token.split("/")
+                if len(bits) > 1 and bits[1]:
+                    idx = int(bits[1])
+                    row.append(idx - 1 if idx > 0 else len(uvs) + idx)
+                else:
+                    row.append(-1)
+            face_uvs.append(row)
+    if not uvs or not faces:
+        return None
+    tri = np.array(verts, dtype=np.float64)[np.array(faces)]
+    vt = np.array(uvs, dtype=np.float64)
+    # OBJ stores V bottom-up; the engine samples textures with V top-down.
+    vt[:, 1] = 1.0 - vt[:, 1]
+    idx = np.where(np.array(face_uvs, dtype=np.int64) < 0, 0,
+                   np.array(face_uvs, dtype=np.int64))
+    if idx.max() >= len(vt):
+        return None
+    return tri, vt[idx]
+
+
+def load_mesh_uvs(mesh_path: str | Path, root=None, timeout: int = 900):
+    """Triangles and their per-corner UVs for a mesh, or None.
+
+    Accepts .pskx, .obj, .fbx and /Game/ meshes. Returns
+    ``(triangles (N,3,3), uvs (N,3,2))`` with engine UVs (V top-down) and the
+    same triangle order as ``load_mesh_triangles``.
+    """
+    text = str(mesh_path or "").strip()
+    if not text:
+        return None
+    if text.lower().endswith(".pskx"):
+        return _load_pskx_uvs(text)
+    if text.startswith("/Game/"):
+        try:
+            path = export_mesh_pskx(text, root, timeout)
+        except (OSError, ValueError, FileNotFoundError):
+            try:
+                path = _export_object_for_preview(text, root, timeout)
+            except (OSError, ValueError, FileNotFoundError):
+                return None
+        if str(path).lower().endswith(".pskx"):
+            return _load_pskx_uvs(path)
+        return _load_obj_uvs(path)
+    path = Path(text)
+    suffix = path.suffix.lower()
+    if suffix == ".obj":
+        return _load_obj_uvs(path) if path.is_file() else None
+    if suffix == ".fbx":
+        try:
+            return _load_obj_uvs(_export_fbx_for_preview(path, root, timeout))
+        except (OSError, ValueError, FileNotFoundError):
+            return None
+    return None
+
+
+def _paint_baked_path(workspace, class_name: str) -> Path:
+    return Path(workspace) / "local" / "paint" / f"{class_name}_Surface.png"
+
+
+def _is_paint_baked_path(workspace, class_name: str, path_text) -> bool:
+    if not path_text:
+        return False
+    try:
+        return (Path(str(path_text)).resolve()
+                == _paint_baked_path(workspace, class_name).resolve())
+    except OSError:
+        return False
+
+
+def _draw_uv_triangle(image, uv, color_fn, eps: float = 1e-6) -> None:
+    """Rasterize one UV triangle (wrapped in tiles -1..1) onto ``image``.
+
+    ``color_fn(w0, w1, w2)`` receives barycentric weights for the covered
+    pixels and returns either one RGB colour or an (h, w, 3) colour array.
+    Coverage is grown by 1 px so edges bleed instead of showing seams.
+    """
+    import numpy as np
+    H, W = image.shape[:2]
+    uv = np.asarray(uv, dtype=np.float64)
+    if uv.shape != (3, 2) or not np.isfinite(uv).all():
+        return
+    for du in (-1.0, 0.0, 1.0):
+        for dv in (-1.0, 0.0, 1.0):
+            x = (uv[:, 0] + du) * W - 0.5
+            y = (uv[:, 1] + dv) * H - 0.5
+            if (x.max() < -1.5 or x.min() > W + 0.5 or y.max() < -1.5
+                    or y.min() > H + 0.5):
+                continue
+            x0 = max(0, int(np.floor(x.min())) - 1)
+            x1 = min(W - 1, int(np.ceil(x.max())) + 1)
+            y0 = max(0, int(np.floor(y.min())) - 1)
+            y1 = min(H - 1, int(np.ceil(y.max())) + 1)
+            if x1 < x0 or y1 < y0:
+                continue
+            den = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+            if abs(den) < 1e-9:
+                continue
+            gx, gy = np.meshgrid(
+                np.arange(x0, x1 + 1, dtype=np.float64),
+                np.arange(y0, y1 + 1, dtype=np.float64))
+            w0 = ((y[1] - y[2]) * (gx - x[2])
+                  + (x[2] - x[1]) * (gy - y[2])) / den
+            w1 = ((y[2] - y[0]) * (gx - x[2])
+                  + (x[0] - x[2]) * (gy - y[2])) / den
+            w2 = 1.0 - w0 - w1
+            inside = (w0 >= -eps) & (w1 >= -eps) & (w2 >= -eps)
+            if not inside.any():
+                # Sub-pixel triangle: keep the pixel nearest its centre.
+                cx = int(round(float(x.mean())))
+                cy = int(round(float(y.mean())))
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    inside[cy - y0, cx - x0] = True
+                else:
+                    continue
+            known = inside.copy()
+            for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0),
+                           (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                shifted = np.zeros_like(inside)
+                ys = slice(max(0, dy), inside.shape[0] + min(0, dy))
+                ys2 = slice(max(0, -dy), inside.shape[0] + min(0, -dy))
+                xs = slice(max(0, dx), inside.shape[1] + min(0, dx))
+                xs2 = slice(max(0, -dx), inside.shape[1] + min(0, -dx))
+                shifted[ys2, xs2] = inside[ys, xs]
+                known |= shifted
+            colors = color_fn(w0, w1, w2)
+            region = image[y0:y1 + 1, x0:x1 + 1]
+            if np.ndim(colors) == 1:
+                region[known] = colors
+            else:
+                region[known] = np.asarray(colors)[known]
+
+
+def bake_item_paint(workspace, class_name: str, mesh: str,
+                    base_surface: str = "", low_color=None, high_color=None,
+                    split: float = 0.45, paint=None, root=None,
+                    timeout: int = 900) -> Path | None:
+    """Bake painted face colours into a surface PNG using the mesh UVs.
+
+    The base layer is the uploaded surface PNG when it is a local file, else
+    the height-gradient ramp when low/high colours are set, else 0.55 grey.
+    Painted faces are rasterized over it with a 1 px pad. Returns the PNG path
+    or None when the mesh has no usable UVs / no paint applies.
+    """
+    import numpy as np
+    from PIL import Image
+    entries = []
+    for item in paint or []:
+        try:
+            face = int(item[0])
+            rgb = np.array([float(c) for c in item[1:4]], dtype=np.float64)
+        except (IndexError, TypeError, ValueError):
+            continue
+        if rgb.size != 3:
+            continue
+        entries.append((face, np.clip(rgb, 0.0, 1.0)))
+    mesh_text = str(mesh or "").strip()
+    if not entries or not mesh_text:
+        return None
+    loaded = load_mesh_uvs(mesh_text, root, timeout)
+    if loaded is None:
+        return None
+    tri, uvs = loaded
+    if tri is None or not len(uvs):
+        return None
+    count = len(uvs)
+    valid = [(face, rgb) for face, rgb in entries if 0 <= face < count]
+    if not valid:
+        return None
+
+    image = None
+    base_text = str(base_surface or "").strip()
+    if base_text:
+        try:
+            candidate = Path(base_text)
+            if candidate.is_file():
+                image = np.asarray(
+                    Image.open(candidate).convert("RGB"),
+                    dtype=np.float64) / 255.0
+        except (OSError, ValueError):
+            image = None
+    if image is None and low_color is not None and high_color is not None:
+        low = np.asarray(low_color, dtype=np.float64).reshape(-1)[:3]
+        high = np.asarray(high_color, dtype=np.float64).reshape(-1)[:3]
+        if low.size == 3 and high.size == 3:
+            low = np.clip(low, 0.0, 1.0)
+            high = np.clip(high, 0.0, 1.0)
+            image = np.empty((512, 512, 3), dtype=np.float64)
+            image[:, :] = low
+            tri_f = np.asarray(tri, dtype=np.float64)
+            flat = tri_f.reshape(-1, 3)
+            zmin, zmax = float(flat[:, 2].min()), float(flat[:, 2].max())
+            height = max(zmax - zmin, 1e-6)
+            split_value = float(split) if split is not None else 0.45
+            split_z = zmin + split_value * height
+            blend = max(height * 0.06, 1.0)
+            zs = tri_f[:, :, 2]
+            for face in range(count):
+                z0, z1, z2 = zs[face]
+
+                def ramp(w0, w1, w2, z0=z0, z1=z1, z2=z2):
+                    zz = w0 * z0 + w1 * z1 + w2 * z2
+                    t = np.clip((zz - split_z) / blend + 0.5, 0.0, 1.0)
+                    return (low[None, None, :] * (1.0 - t)[..., None]
+                            + high[None, None, :] * t[..., None])
+
+                _draw_uv_triangle(image, uvs[face], ramp)
+    if image is None:
+        image = np.full((512, 512, 3), 140.0 / 255.0, dtype=np.float64)
+    for face, rgb in valid:
+        _draw_uv_triangle(image, uvs[face],
+                          lambda w0, w1, w2, c=rgb: c)
+    out = _paint_baked_path(workspace, class_name)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.clip(image * 255.0 + 0.5, 0, 255).astype("uint8"),
+                    "RGB").save(out)
+    return out
 
 
 def export_mesh_pskx(object_path: str, root=None, timeout: int = 600) -> Path:

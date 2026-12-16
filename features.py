@@ -100,6 +100,11 @@ class ModelCanvas(QLabel):
                 continue
         self._render()
 
+    def clear_paint(self) -> None:
+        self._face_colors = None
+        if self.has_mesh():
+            self._render()
+
     # ---- rendering --------------------------------------------------
     def _render(self) -> None:
         if not self.has_mesh():
@@ -259,13 +264,17 @@ class FeaturesDialog(QDialog):
         self.color_btn.setStyleSheet("background:#d94f3d;")
         self.color_btn.clicked.connect(self._pick_color)
         bar.addWidget(self.color_btn)
+        self.clear_paint_btn = QPushButton("Clear paint")
+        self.clear_paint_btn.clicked.connect(lambda: self.canvas.clear_paint())
+        bar.addWidget(self.clear_paint_btn)
         bar.addStretch(1)
         model_layout.addLayout(bar)
         self.canvas = ModelCanvas()
         model_layout.addWidget(self.canvas, 1)
         self.hint = QLabel(
             "Drag to orbit, scroll to zoom. Paint recolours the face under the "
-            "cursor. Place Power Input drops a connector on the model.")
+            "cursor and is baked into the surface texture on save. Place Power "
+            "Input drops a connector on the model.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)

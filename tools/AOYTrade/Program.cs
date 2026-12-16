@@ -1843,6 +1843,36 @@ catch (Exception ex)
     return 1;
 }
 
+if (command == "exports")
+{
+    var list = new List<object>();
+    for (int i = 0; i < asset.Exports.Count; i++)
+    {
+        var exp = asset.Exports[i];
+        var props = new List<string>();
+        if (exp is NormalExport ne && ne.Data != null)
+            props.AddRange(ne.Data.Select(p => p.Name.ToString()));
+        list.Add(new
+        {
+            index = i + 1,
+            type = exp.GetType().Name,
+            name = exp.ObjectName.ToString(),
+            class_ref = exp.ClassIndex?.ToString() ?? "",
+            super_ref = exp.SuperIndex?.ToString() ?? "",
+            outer = exp.OuterIndex?.Index ?? 0,
+            serial_size = exp.SerialSize,
+            props,
+        });
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path,
+        exports = list,
+        imports = asset.Imports.Count,
+    }));
+    return 0;
+}
+
 if (command == "bytecode")
 {
     string? filter = args.Length >= 3 ? args[2] : null;
@@ -5465,6 +5495,9 @@ string FlatProp(PropertyData prop) => prop switch
     BoolPropertyData b => b.Value.ToString(),
     EnumPropertyData e => e.Value.ToString(),
     TextPropertyData t => TextOf(t),
+    VectorPropertyData v => $"{v.Value.X},{v.Value.Y},{v.Value.Z}",
+    RotatorPropertyData r => $"{r.Value.Pitch},{r.Value.Yaw},{r.Value.Roll}",
+    GuidPropertyData g => g.Value.ToString(),
     _ => prop.GetType().Name,
 };
 
