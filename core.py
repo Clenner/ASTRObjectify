@@ -7237,18 +7237,22 @@ def _marker_triangles(marker):
     flat = tris.reshape(-1, 3)
     center = (flat.min(0) + flat.max(0)) / 2.0
     verts = flat - center
-    rotation_value = marker.get("rotation")
-    rotation = list(rotation_value if rotation_value is not None
-                    else (0.0, 0.0, 0.0))
-    rotation = (rotation + [0.0, 0.0, 0.0])[:3]
-    pitch, yaw, roll = (np.radians(float(value)) for value in rotation)
-    rz = np.array([[np.cos(yaw), -np.sin(yaw), 0],
-                   [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
-    rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)],
-                   [0, np.sin(pitch), np.cos(pitch)]])
-    ry = np.array([[np.cos(roll), 0, np.sin(roll)], [0, 1, 0],
-                   [-np.sin(roll), 0, np.cos(roll)]])
-    matrix = rz @ rx @ ry
+    matrix_value = marker.get("matrix")
+    if matrix_value is not None:
+        matrix = np.asarray(matrix_value, dtype=np.float64).reshape(3, 3)
+    else:
+        rotation_value = marker.get("rotation")
+        rotation = list(rotation_value if rotation_value is not None
+                        else (0.0, 0.0, 0.0))
+        rotation = (rotation + [0.0, 0.0, 0.0])[:3]
+        pitch, yaw, roll = (np.radians(float(value)) for value in rotation)
+        rz = np.array([[np.cos(yaw), -np.sin(yaw), 0],
+                       [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+        rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)],
+                       [0, np.sin(pitch), np.cos(pitch)]])
+        ry = np.array([[np.cos(roll), 0, np.sin(roll)], [0, 1, 0],
+                       [-np.sin(roll), 0, np.cos(roll)]])
+        matrix = rz @ rx @ ry
     point_value = marker.get("point")
     point = np.asarray(point_value if point_value is not None
                        else (0.0, 0.0, 0.0), dtype=np.float64)[:3]

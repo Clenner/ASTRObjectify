@@ -15,7 +15,7 @@ import core
 from nodegraph import NodeGraphDialog, compile_graph
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup, QColorDialog, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
@@ -23,19 +23,88 @@ from PySide6.QtWidgets import (
 
 RENDER_SIZE = 560
 BASE_GREY = 0.55
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+AXIS_COLORS = ("#ff6b6b", "#6bff9a", "#6b9aff")
+
+
+def _euler_to_matrix(pitch, yaw, roll):
+    """Match the marker renderer: Rz(yaw) @ Rx(pitch) @ Ry(roll)."""
+    p = math.radians(float(pitch))
+    y = math.radians(float(yaw))
+    r = math.radians(float(roll))
+    rz = np.array([[math.cos(y), -math.sin(y), 0.0],
+                   [math.sin(y), math.cos(y), 0.0], [0.0, 0.0, 1.0]])
+    rx = np.array([[1.0, 0.0, 0.0],
+                   [0.0, math.cos(p), -math.sin(p)],
+                   [0.0, math.sin(p), math.cos(p)]])
+    ry = np.array([[math.cos(r), 0.0, math.sin(r)], [0.0, 1.0, 0.0],
+                   [-math.sin(r), 0.0, math.cos(r)]])
+    return rz @ rx @ ry
+
+
+def _matrix_to_euler(matrix):
+    m = np.asarray(matrix, dtype=np.float64)
+    sp = max(-1.0, min(1.0, float(m[2, 1])))
+    pitch = math.degrees(math.asin(sp))
+    if abs(sp) < 0.999999:
+        yaw = math.degrees(math.atan2(-m[0, 1], m[1, 1]))
+        roll = math.degrees(math.atan2(-m[2, 0], m[2, 2]))
+    else:
+        yaw = 0.0
+        roll = math.degrees(math.atan2(m[1, 0], m[0, 0]))
+    return [pitch, yaw, roll]
+
+
+def _axis_angle_matrix(axis, angle):
+    axis = np.asarray(axis, dtype=np.float64)
+    axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+    x, y, z = axis
+    c = math.cos(angle)
+    s = math.sin(angle)
+    t = 1.0 - c
+    return np.array([
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ])
+
+
+def _segment_distance(point, start, end) -> float:
+    px, py = point
+    ax, ay = start.x(), start.y()
+    bx, by = end.x(), end.y()
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    if denom < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "rotation")
+    __slots__ = ("point", "matrix")
 
-    def __init__(self, point, rotation=(0.0, 0.0, 0.0)):
+    def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
-        turn = [float(value) for value in (rotation or ())]
+        if matrix is not None:
+            self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
+        else:
+            turn = [float(value) for value in (rotation or ())]
+            turn = (turn + [0.0, 0.0, 0.0])[:3]
+            self.matrix = _euler_to_matrix(*turn)
+
+    @property
+    def rotation(self):
+        return _matrix_to_euler(self.matrix)
+
+    @rotation.setter
+    def rotation(self, value):
+        turn = [float(item) for item in (value or ())]
         turn = (turn + [0.0, 0.0, 0.0])[:3]
-        self.rotation = turn
+        self.matrix = _euler_to_matrix(*turn)
 
 
 class ModelCanvas(QLabel):
@@ -61,7 +130,7 @@ class ModelCanvas(QLabel):
         self._marker_tried = False
         self._selected = -1
         self._drag = None
-        self._drag_io = -1
+        self._gizmo = None
         self.io_edit_requested = None
         self._pixmap = None
         self.setText("Load a model to edit it here")
@@ -73,7 +142,7 @@ class ModelCanvas(QLabel):
         self._ios = []
         self._selected = -1
         self._drag = None
-        self._drag_io = -1
+        self._gizmo = None
         self._pixmap = None
         if not self._source:
             self._tri = None
@@ -199,7 +268,7 @@ class ModelCanvas(QLabel):
             out.append({
                 "triangles": marker,
                 "point": points[index],
-                "rotation": io.rotation,
+                "matrix": io.matrix,
                 "scale": factor,
                 "color": ((0.92, 0.55, 0.18) if index == self._selected
                           else (0.68, 0.17, 0.14)),
@@ -267,10 +336,12 @@ class ModelCanvas(QLabel):
                 float((flat.max(0) - flat.min(0)).max()), 1e-6)
             radius = max(8.0, marker_size * (0.86 * RENDER_SIZE
                                              / model_extent) * 0.7)
+        gizmo = (self._tool == "io" and self._io_mode in ("rotate", "move")
+                 and 0 <= self._selected < len(self._ios))
         for index, io in enumerate(self._ios):
             x, y = self._project(points[index] if use_mesh else io.point)
             if use_mesh:
-                if index == self._selected:
+                if index == self._selected and not gizmo:
                     painter.save()
                     painter.translate(x, y)
                     painter.setBrush(Qt.NoBrush)
@@ -279,8 +350,105 @@ class ModelCanvas(QLabel):
                     painter.restore()
             else:
                 self._paint_cable(painter, x, y, io, index == self._selected)
+        if gizmo:
+            self._draw_gizmo(painter, self._ios[self._selected])
         painter.end()
         return pixmap
+
+    # ---- transform gizmo -------------------------------------------
+    def _pixels_per_world(self) -> float:
+        flat = self._tri.reshape(-1, 3)
+        extent = max(float((flat.max(0) - flat.min(0)).max()), 1e-6)
+        return 0.86 * RENDER_SIZE / extent
+
+    def _gizmo_radius(self) -> float:
+        return 55.0 / max(self._pixels_per_world(), 1e-9)
+
+    def _ring_points(self, io, axis_index: int, radius: float):
+        u = np.asarray(AXES[(axis_index + 1) % 3], dtype=np.float64)
+        v = np.asarray(AXES[(axis_index + 2) % 3], dtype=np.float64)
+        points = []
+        for step in range(73):
+            angle = 2.0 * math.pi * step / 72.0
+            world = io.point + radius * (math.cos(angle) * u
+                                         + math.sin(angle) * v)
+            x, y = self._project(world)
+            points.append(QPointF(x, y))
+        return points
+
+    def _gizmo_handle_at(self, mapped):
+        if (mapped is None or self._tool != "io"
+                or self._io_mode not in ("rotate", "move")
+                or not (0 <= self._selected < len(self._ios))):
+            return None
+        io = self._ios[self._selected]
+        radius = self._gizmo_radius()
+        if self._io_mode == "rotate":
+            best = None
+            best_distance = 8.0
+            for axis_index in range(3):
+                ring = self._ring_points(io, axis_index, radius)
+                for start, end in zip(ring, ring[1:] + ring[:1]):
+                    distance = _segment_distance(mapped, start, end)
+                    if distance < best_distance:
+                        best_distance = distance
+                        best = axis_index
+            return ("rotate", best) if best is not None else None
+        center = self._project(io.point)
+        if math.hypot(mapped[0] - center[0], mapped[1] - center[1]) < 12.0:
+            return None
+        best = None
+        best_distance = 10.0
+        for axis_index, axis in enumerate(AXES):
+            start = self._project(io.point - np.asarray(axis) * radius)
+            end = self._project(io.point + np.asarray(axis) * radius)
+            distance = _segment_distance(mapped, QPointF(*start), QPointF(*end))
+            if distance < best_distance:
+                best_distance = distance
+                best = axis_index
+        return ("move", best) if best is not None else None
+
+    def _draw_gizmo(self, painter: QPainter, io) -> None:
+        radius = self._gizmo_radius()
+        active = self._gizmo.get("axis") if self._gizmo else None
+        if self._io_mode == "rotate":
+            painter.setBrush(Qt.NoBrush)
+            for axis_index in range(3):
+                color = QColor(AXIS_COLORS[axis_index])
+                color.setAlpha(235)
+                painter.setPen(QPen(color, 4.0 if active == axis_index else 2.5))
+                painter.drawPolygon(QPolygonF(
+                    self._ring_points(io, axis_index, radius)))
+        else:
+            for axis_index, axis in enumerate(AXES):
+                color = QColor(AXIS_COLORS[axis_index])
+                color.setAlpha(235)
+                painter.setPen(QPen(color, 4.0 if active == axis_index else 2.5))
+                start = self._project(io.point - np.asarray(axis) * radius)
+                end = self._project(io.point + np.asarray(axis) * radius)
+                painter.drawLine(QPointF(*start), QPointF(*end))
+                self._draw_arrowhead(painter, end, start, color)
+                self._draw_arrowhead(painter, start, end, color)
+        center = self._project(io.point)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#eef1f7"))
+        painter.drawEllipse(QPointF(*center), 3.0, 3.0)
+
+    def _draw_arrowhead(self, painter: QPainter, tip, tail, color: QColor) -> None:
+        dx = tip[0] - tail[0]
+        dy = tip[1] - tail[1]
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            return
+        ux, uy = dx / length, dy / length
+        size = 10.0
+        left = QPointF(tip[0] - ux * size - uy * size * 0.45,
+                       tip[1] - uy * size + ux * size * 0.45)
+        right = QPointF(tip[0] - ux * size + uy * size * 0.45,
+                        tip[1] - uy * size - ux * size * 0.45)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(QPolygonF([QPointF(*tip), left, right]))
 
     def _paint_cable(self, painter: QPainter, x: float, y: float,
                      io: IOPoint, selected: bool) -> None:
@@ -327,10 +495,12 @@ class ModelCanvas(QLabel):
     # ---- tools ------------------------------------------------------
     def set_tool(self, tool: str) -> None:
         self._tool = "io" if tool == "input" else tool
+        self._gizmo = None
         self.setCursor(self._idle_cursor())
 
     def set_io_mode(self, mode: str) -> None:
         self._io_mode = mode
+        self._gizmo = None
         if self._tool == "io":
             self.setCursor(self._idle_cursor())
 
@@ -416,44 +586,92 @@ class ModelCanvas(QLabel):
                 return Qt.SizeAllCursor
         return Qt.CrossCursor
 
+    def _modifiers(self, event):
+        getter = getattr(event, "modifiers", None)
+        return getter() if getter else Qt.NoModifier
+
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
         if event.button() == Qt.RightButton:
             # Right mouse button is the only way to orbit the model.
             self._drag = pos
             self.setCursor(Qt.ClosedHandCursor)
-        elif event.button() == Qt.LeftButton:
-            if self._tool == "io" and self._io_mode in ("rotate", "move"):
-                index = self._io_at(self._to_render(pos))
-                if index >= 0:
-                    self._selected = index
-                    self._drag_io = index
-                    self._drag = pos
-                    self.setCursor(Qt.ClosedHandCursor)
+            return
+        if event.button() != Qt.LeftButton:
+            return
+        if self._tool == "io" and self._io_mode in ("rotate", "move"):
+            mapped = self._to_render(pos)
+            handle = self._gizmo_handle_at(mapped)
+            if handle is not None:
+                io = self._ios[self._selected]
+                mode, axis_index = handle
+                axis = np.asarray(AXES[axis_index], dtype=np.float64)
+                center = self._project(io.point)
+                if mode == "rotate":
+                    self._gizmo = {
+                        "mode": "rotate",
+                        "axis": axis_index,
+                        "center": center,
+                        "last_angle": math.atan2(mapped[1] - center[1],
+                                                 mapped[0] - center[0]),
+                        "accumulated": 0.0,
+                        "matrix": io.matrix.copy(),
+                    }
                 else:
-                    self._selected = -1
-                self._render()
-            else:
-                self._click(pos)
+                    radius = self._gizmo_radius()
+                    end = self._project(io.point + axis * radius)
+                    self._gizmo = {
+                        "mode": "move",
+                        "axis": axis_index,
+                        "mouse": mapped,
+                        "point": io.point.copy(),
+                        "screen_axis": (end[0] - center[0],
+                                        end[1] - center[1]),
+                        "radius": radius,
+                    }
+                self.setCursor(Qt.ClosedHandCursor)
+                return
+            self._selected = self._io_at(mapped)
+            self._render()
+            return
+        self._click(pos)
 
     def mouseMoveEvent(self, event):
         point = event.position().toPoint()
-        if self._drag_io >= 0:
-            io = self._ios[self._drag_io]
-            if self._io_mode == "rotate":
-                dx = point.x() - self._drag.x()
-                dy = point.y() - self._drag.y()
-                io.rotation[1] = (io.rotation[1] + dx * 0.6) % 360.0
-                io.rotation[0] = max(-89.0, min(89.0,
-                                               io.rotation[0] + dy * 0.4))
-                self._drag = point
-                self._render()
-            elif self._io_mode == "move":
-                hit = self._pick(self._to_render(point))
-                if hit is not None:
-                    io.point = np.asarray(hit[1], dtype=np.float64)
-                    self._drag = point
-                    self._render()
+        if self._gizmo is not None:
+            mapped = self._to_render(point)
+            if mapped is None:
+                return
+            io = self._ios[self._selected]
+            if self._gizmo["mode"] == "rotate":
+                cx, cy = self._gizmo["center"]
+                angle = math.atan2(mapped[1] - cy, mapped[0] - cx)
+                delta = angle - self._gizmo["last_angle"]
+                while delta > math.pi:
+                    delta -= 2.0 * math.pi
+                while delta < -math.pi:
+                    delta += 2.0 * math.pi
+                self._gizmo["last_angle"] = angle
+                self._gizmo["accumulated"] += delta
+                total = self._gizmo["accumulated"]
+                if self._modifiers(event) & Qt.ShiftModifier:
+                    step = math.radians(22.5)
+                    total = round(total / step) * step
+                axis = np.asarray(AXES[self._gizmo["axis"]], dtype=np.float64)
+                io.matrix = (_axis_angle_matrix(axis, total)
+                             @ self._gizmo["matrix"])
+            else:
+                sx, sy = self._gizmo["screen_axis"]
+                denom = sx * sx + sy * sy
+                if denom > 1e-9:
+                    start = self._gizmo["mouse"]
+                    delta = (((mapped[0] - start[0]) * sx
+                              + (mapped[1] - start[1]) * sy)
+                             / denom * self._gizmo["radius"])
+                    axis = np.asarray(AXES[self._gizmo["axis"]],
+                                      dtype=np.float64)
+                    io.point = self._gizmo["point"] + axis * delta
+            self._render()
             return
         if self._drag is not None:
             self._yaw -= (point.x() - self._drag.x()) * 0.5
@@ -463,7 +681,9 @@ class ModelCanvas(QLabel):
             self._render()
 
     def mouseReleaseEvent(self, event):
-        self._drag_io = -1
+        if self._gizmo is not None:
+            self._gizmo = None
+            self.setCursor(self._idle_cursor())
         if self._drag is not None:
             self._drag = None
             self.setCursor(self._idle_cursor())
@@ -594,10 +814,11 @@ class FeaturesDialog(QDialog):
         model_layout.addWidget(self.canvas, 1)
         self.hint = QLabel(
             "Paint: click a face to colour it (Paint Color / Clear All Paint). "
-            "IO: Spawn IO drops a power-cable connector where you click, Edit "
-            "IO opens its settings, and Rotate / Move adjust the selected one "
-            "(click it first). Hold the right mouse button and drag to orbit; "
-            "scroll or -/= zooms.")
+            "IO: Spawn IO drops a power-cable connector where you click and "
+            "Edit IO opens its settings. Rotate shows three axis rings; Move "
+            "shows three axis arrows (click an IO first). Hold Shift while "
+            "rotating to snap to 22.5 degrees. Hold the right mouse button and "
+            "drag to orbit; scroll or -/= zooms.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
