@@ -4250,6 +4250,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "recipe": spec.get("recipe"),
         "logic": logic or None,
         "connectors": changes.get("connectors") or [],
+        "paint": changes.get("paint") or [],
         "recipe_export": f"Default__{name}_IT_C",
     }
     plan["items"].append(entry)
@@ -4283,6 +4284,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "recipe": changes.get("recipe") or entry.get("recipe"),
         "logic": changes.get("logic", entry.get("logic")),
         "connectors": changes.get("connectors", entry.get("connectors") or []),
+        "paint": changes.get("paint", entry.get("paint") or []),
         "creative_packaged": changes.get("creative_packaged", False),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
@@ -4308,6 +4310,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "recipe": spec.get("recipe"),
         "logic": merged.get("logic"),
         "connectors": merged.get("connectors") or [],
+        "paint": merged.get("paint") or [],
     })
     write_item_plan(workspace, plan, root)
     return entry

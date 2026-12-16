@@ -74,6 +74,32 @@ class ModelCanvas(QLabel):
         if self.has_mesh():
             self._render()
 
+    def paint_changes(self):
+        """Changed faces as [index, r, g, b] (base fill is 0.55 grey)."""
+        if self._face_colors is None:
+            return []
+        base = 0.55
+        out = []
+        for index, color in enumerate(self._face_colors):
+            if (abs(color[0] - base) > 1e-4 or abs(color[1] - base) > 1e-4
+                    or abs(color[2] - base) > 1e-4):
+                out.append([index, round(float(color[0]), 4),
+                            round(float(color[1]), 4), round(float(color[2]), 4)])
+        return out
+
+    def set_paint(self, changes) -> None:
+        if not changes or not self.has_mesh():
+            return
+        self._face_colors = np.full((len(self._tri), 3), 0.55)
+        for entry in changes:
+            try:
+                index = int(entry[0])
+                self._face_colors[index] = (float(entry[1]), float(entry[2]),
+                                            float(entry[3]))
+            except (IndexError, TypeError, ValueError):
+                continue
+        self._render()
+
     # ---- rendering --------------------------------------------------
     def _render(self) -> None:
         if not self.has_mesh():
@@ -209,7 +235,8 @@ class ModelCanvas(QLabel):
 class FeaturesDialog(QDialog):
     """Tabs: Model (viewport + paint + power input) and Logic (node graph)."""
 
-    def __init__(self, mesh_source="", graph=None, parent=None, connectors=None):
+    def __init__(self, mesh_source="", graph=None, parent=None, connectors=None,
+                 paint=None):
         super().__init__(parent)
         self.setWindowTitle("Edit Features")
         self.resize(980, 700)
@@ -257,6 +284,7 @@ class FeaturesDialog(QDialog):
 
         if mesh_source:
             self.canvas.set_mesh(mesh_source)
+        self.canvas.set_paint(paint or [])
         self.canvas.set_connectors(connectors or [])
 
     def _tool_changed(self, _index):

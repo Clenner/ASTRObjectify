@@ -5778,6 +5778,7 @@ class AOYWindow(QMainWindow):
 
         logic_state = {"graph": (edit_entry or {}).get("logic") or None}
         feature_state = {"connectors": (edit_entry or {}).get("connectors") or []}
+        feature_state["paint"] = (edit_entry or {}).get("paint") or []
         logic_btn = QPushButton("Edit Features (set)" if logic_state["graph"]
                                 else "Edit Features...")
 
@@ -6119,12 +6120,14 @@ class AOYWindow(QMainWindow):
                 mesh_source = mesh_edit.text().strip()
             editor = features.FeaturesDialog(
                 mesh_source, logic_state["graph"], dialog,
-                connectors=feature_state["connectors"])
+                connectors=feature_state["connectors"],
+                paint=feature_state["paint"])
             if editor.exec() == QDialog.Accepted:
                 logic_state["graph"] = getattr(editor, "graph", None)
                 feature_state["connectors"] = [
                     [round(float(v), 4) for v in point]
                     for point in editor.canvas.connectors()]
+                feature_state["paint"] = editor.canvas.paint_changes()
                 logic_btn.setText("Edit Features (set)")
 
         logic_btn.clicked.connect(edit_logic)
@@ -6181,6 +6184,7 @@ class AOYWindow(QMainWindow):
             payload["surface_source"] = source_state["surface"]
             payload["logic"] = logic_state["graph"]
             payload["connectors"] = feature_state["connectors"]
+            payload["paint"] = feature_state["paint"]
             return payload
 
         def run_kit_build(action: str, data: dict) -> dict:
