@@ -6290,7 +6290,7 @@ def _preview_cache_dir() -> Path:
 
 def _preview_cache_key(source: str) -> str:
     import hashlib
-    text = "v2|" + str(source or "")
+    text = "v3|" + str(source or "")
     stamp = ""
     path = Path(text)
     if path.is_file():
@@ -6473,7 +6473,7 @@ def _export_texture_bmp(object_path: str, root=None,
     return out_bmp
 
 
-PREVIEW_LIB_VERSION = 2
+PREVIEW_LIB_VERSION = 3
 
 
 def preview_library_dir(root=None) -> Path:
@@ -6517,9 +6517,16 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         if not thumb.is_file():
             try:
                 decode_cooked_texture(path, thumb, root)
-            except (OSError, ValueError, FileNotFoundError) as exc:
-                problems[path] = str(exc)
-                continue
+            except (OSError, ValueError, FileNotFoundError):
+                # Some cooked textures (those carrying a full mip chain) cannot
+                # be located locally; fall back to the ModdingKit export rather
+                # than leaving a gap in the library.
+                try:
+                    from shutil import copyfile
+                    copyfile(preview_texture_path(path, root, timeout), thumb)
+                except (OSError, ValueError, FileNotFoundError) as exc:
+                    problems[path] = str(exc)
+                    continue
         manifest[path] = str(thumb)
         if progress:
             progress(path)
@@ -6617,16 +6624,6 @@ def _cooked_texture_bytes(object_path: str, root=None) -> bytes:
     return data
 
 
-def _decode_blocks(payload: bytes, width: int, height: int, fmt: str):
-    import numpy as np
-    import texture2ddecoder
-    fn = {"bc1": texture2ddecoder.decode_bc1,
-          "bc3": texture2ddecoder.decode_bc3,
-          "bc7": texture2ddecoder.decode_bc7}[fmt]
-    raw = fn(payload, width, height)
-    return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4)
-
-
 FORMAT_DECODERS = {
     "PF_DXT1": ("bc1", 8),
     "PF_BC1": ("bc1", 8),
@@ -6657,6 +6654,42 @@ def _decode_blocks(payload: bytes, width: int, height: int, fmt: str):
     return image
 
 
+def _top_mip_size(width: int, height: int, stride: int, fmt: str) -> int:
+    if fmt == "raw":
+        return width * height * stride
+    return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * stride
+
+
+def _mip_size(payload: bytes, stride: int, fmt: str):
+    """Locate the top mip: (width, height, start offset in the payload).
+
+    A cooked payload is a small header followed by a single mip at the end of
+    the file. The header can hold several width/height pairs, so the real one
+    is the pair whose block is the largest that still fits before the end of
+    the payload (leaving the smallest header). Payloads that carry a full mip
+    chain do not fit this shape and return None, so the caller can fall back to
+    the ModdingKit export instead of guessing an offset.
+    """
+    best = None
+    limit = min(len(payload) - 8, 256)
+    for offset in range(0, limit, 4):
+        width = int.from_bytes(payload[offset:offset + 4], "little")
+        height = int.from_bytes(payload[offset + 4:offset + 8], "little")
+        if not (4 <= width <= 16384 and 4 <= height <= 16384):
+            continue
+        if fmt != "raw" and (width % 4 or height % 4):
+            continue
+        start = len(payload) - _top_mip_size(width, height, stride, fmt)
+        if 0 <= start <= 1024:
+            if best is None or start < best[2]:
+                best = (width, height, start)
+    return best
+
+
+def _is_ui_texture(object_path: str) -> bool:
+    return "/ui/" in str(object_path).replace("\\", "/").lower()
+
+
 def decode_cooked_texture(object_path: str, out_path: str | Path,
                           root=None) -> Path:
     """Decode a cooked game Texture2D straight from the extracted content.
@@ -6676,33 +6709,30 @@ def decode_cooked_texture(object_path: str, out_path: str | Path,
         raise OSError(f"Unsupported texture format: {name}")
     fmt, stride = FORMAT_DECODERS[name]
 
-    width = height = 0
-    for offset in range(0, min(len(payload) - 16, 512), 4):
-        x = int.from_bytes(payload[offset:offset + 4], "little")
-        y = int.from_bytes(payload[offset + 4:offset + 8], "little")
-        if x == y and 4 <= x <= 4096 and not (x & (x - 1)):
-            width = height = x
-            break
-    if not width:
-        raise OSError("Could not find mip dimensions in the cooked texture.")
+    size = _mip_size(payload, stride, fmt)
+    if size is None:
+        raise OSError("Cooked texture carries a mip chain that cannot be read "
+                      "inline (using the ModdingKit export).")
+    width, height, start = size
 
     if fmt == "raw":
-        block = width * height * stride
-        start = len(payload) - block
-        if start < 0:
-            raise OSError("Cooked texture payload is truncated.")
+        block = _top_mip_size(width, height, stride, fmt)
         image = np.frombuffer(payload[start:start + block],
                               dtype=np.uint8).reshape(height, width, 4)
     else:
-        block = (width // 4) * (height // 4) * stride
-        start = len(payload) - block
-        if start < 0:
-            raise OSError("Cooked texture payload is truncated.")
+        block = _top_mip_size(width, height, stride, fmt)
         image = _decode_blocks(payload[start:start + block], width, height, fmt)
 
-    # Keep alpha: many item icons are a white glyph on transparency, so
-    # dropping it would leave a plain white square.
     rgba = image[:, :, [2, 1, 0, 3]]
+    # Item icons are white glyphs meant to sit on the UI panel. Some are cooked
+    # opaque (glyph in the colour, black background, alpha unused), so when the
+    # alpha channel carries no information derive it from the glyph brightness
+    # and let the preview background show through.
+    if (_is_ui_texture(object_path)
+            and float((rgba[:, :, 3] >= 250).mean()) > 0.98):
+        glyph = rgba[:, :, :3].max(axis=2)
+        rgba = np.dstack([rgba[:, :, :3], glyph])
+
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgba, mode="RGBA").save(destination)
