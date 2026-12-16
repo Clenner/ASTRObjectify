@@ -6290,7 +6290,7 @@ def _preview_cache_dir() -> Path:
 
 def _preview_cache_key(source: str) -> str:
     import hashlib
-    text = "v3|" + str(source or "")
+    text = "v5|" + str(source or "")
     stamp = ""
     path = Path(text)
     if path.is_file():
@@ -6473,7 +6473,7 @@ def _export_texture_bmp(object_path: str, root=None,
     return out_bmp
 
 
-PREVIEW_LIB_VERSION = 3
+PREVIEW_LIB_VERSION = 5
 
 
 def preview_library_dir(root=None) -> Path:
@@ -6687,7 +6687,29 @@ def _mip_size(payload: bytes, stride: int, fmt: str):
 
 
 def _is_ui_texture(object_path: str) -> bool:
-    return "/ui/" in str(object_path).replace("\\", "/").lower()
+    return "/ui/textures/icons/" in str(object_path).replace("\\", "/").lower()
+
+
+def _prepare_ui_icon(rgba):
+    """Prepare a cooked UI icon for previewing.
+
+    Cooked icons carry heavy DXT chroma noise: near-white glyphs come out as a
+    speckle of colours that becomes obvious when the small texture is scaled up.
+    Smoothing only the colour (chroma) removes that noise while genuinely
+    coloured icons keep their hue. Opaque icons use the glyph coverage as alpha,
+    matching how the game composites them.
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+    rgb = np.ascontiguousarray(rgba[:, :, :3].astype("uint8"))
+    opaque = float((rgba[:, :, 3] >= 250).mean()) > 0.98
+    coverage = rgba[:, :, :3].max(axis=2) if opaque else rgba[:, :, 3]
+    ycbcr = Image.fromarray(rgb).convert("YCbCr")
+    y, chroma_b, chroma_r = ycbcr.split()
+    chroma_b = chroma_b.filter(ImageFilter.GaussianBlur(2))
+    chroma_r = chroma_r.filter(ImageFilter.GaussianBlur(2))
+    smooth = np.asarray(Image.merge("YCbCr", (y, chroma_b, chroma_r)).convert("RGB"))
+    return np.dstack([smooth, coverage])
 
 
 def decode_cooked_texture(object_path: str, out_path: str | Path,
@@ -6724,14 +6746,10 @@ def decode_cooked_texture(object_path: str, out_path: str | Path,
         image = _decode_blocks(payload[start:start + block], width, height, fmt)
 
     rgba = image[:, :, [2, 1, 0, 3]]
-    # Item icons are white glyphs meant to sit on the UI panel. Some are cooked
-    # opaque (glyph in the colour, black background, alpha unused), so when the
-    # alpha channel carries no information derive it from the glyph brightness
-    # and let the preview background show through.
-    if (_is_ui_texture(object_path)
-            and float((rgba[:, :, 3] >= 250).mean()) > 0.98):
-        glyph = rgba[:, :, :3].max(axis=2)
-        rgba = np.dstack([rgba[:, :, :3], glyph])
+    # Cooked icons carry DXT chroma noise; smooth the colour so a scaled-up icon
+    # does not look like a speckle of random colours.
+    if _is_ui_texture(object_path):
+        rgba = _prepare_ui_icon(rgba)
 
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)

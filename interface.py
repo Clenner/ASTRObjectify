@@ -644,6 +644,8 @@ class PreviewBox(QLabel):
         self._pitch = 22.0
         self._last = None
         self._dark = True
+        self._pixmap = None
+        self._zoom = 1.0
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(16)
@@ -678,8 +680,28 @@ class PreviewBox(QLabel):
         if pixmap.isNull():
             self.setText("Could not decode that image.")
             return
-        self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio,
-                                     Qt.SmoothTransformation))
+        self._pixmap = pixmap
+        self._apply_zoom()
+
+    def _apply_zoom(self) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        if self._zoom <= 1.0:
+            target = self.size()
+        else:
+            target = self.size() * self._zoom
+        self.setPixmap(self._pixmap.scaled(target, Qt.KeepAspectRatio,
+                                           Qt.SmoothTransformation))
+
+    def wheelEvent(self, event):
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        if event.angleDelta().y() > 0:
+            self._zoom = min(8.0, self._zoom * 1.2)
+        else:
+            self._zoom = max(1.0, self._zoom / 1.2)
+        self._apply_zoom()
+        event.accept()
 
     def _redraw(self, size: int = 420) -> None:
         if self._texture or self._tri is None:
@@ -717,7 +739,14 @@ class PreviewBox(QLabel):
 
     def mouseDoubleClickEvent(self, event):
         self._yaw, self._pitch = 35.0, 22.0
+        self._zoom = 1.0
+        self._apply_zoom()
         self._redraw(420)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._pixmap is not None and not self._pixmap.isNull():
+            self._apply_zoom()
 
 
 class _ItemDataWorker(QThread):
@@ -5846,7 +5875,9 @@ class AOYWindow(QMainWindow):
             if str(source).startswith("/Game/"):
                 cached = core.preview_library_lookup(str(source))
                 if cached:
-                    preview_label.set_resolved(cached, texture)
+                    # The library stores a rendered PNG for meshes and icons
+                    # alike, so always show it as an image.
+                    preview_label.set_resolved(cached, True)
                     return
             preview_label.setPixmap(QPixmap())
             preview_label.setText("Preparing...")
