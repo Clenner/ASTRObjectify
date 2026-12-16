@@ -209,14 +209,23 @@ class ModelCanvas(QLabel):
             self._render()
 
     # ---- events -----------------------------------------------------
+    def _idle_cursor(self) -> Qt.CursorShape:
+        return Qt.OpenHandCursor if self._tool == "rotate" else Qt.CrossCursor
+
     def mousePressEvent(self, event):
-        if event.button() != Qt.LeftButton:
-            return
-        if self._tool == "rotate":
+        if event.button() == Qt.LeftButton:
+            if self._tool == "rotate":
+                self._drag = event.position().toPoint()
+                self.setCursor(Qt.ClosedHandCursor)
+            else:
+                self._click(event.position().toPoint())
+        elif event.button() in (Qt.RightButton, Qt.MiddleButton):
+            # Orbit with the right or middle button whatever tool is active, so
+            # the model can always be dragged around while painting or placing.
             self._drag = event.position().toPoint()
             self.setCursor(Qt.ClosedHandCursor)
         else:
-            self._click(event.position().toPoint())
+            return
 
     def mouseMoveEvent(self, event):
         if self._drag is not None:
@@ -230,7 +239,7 @@ class ModelCanvas(QLabel):
     def mouseReleaseEvent(self, event):
         if self._drag is not None:
             self._drag = None
-            self.setCursor(Qt.OpenHandCursor)
+            self.setCursor(self._idle_cursor())
 
     def wheelEvent(self, event):
         if event.angleDelta().y() > 0:
@@ -251,10 +260,27 @@ class FeaturesDialog(QDialog):
                  paint=None):
         super().__init__(parent)
         self.setWindowTitle("Edit Features")
+        # A real window frame: minimise, maximise, system menu and close.
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowMinMaxButtonsHint
+            | Qt.WindowSystemMenuHint
+            | Qt.WindowCloseButtonHint)
         self.resize(980, 700)
         self.graph = graph
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
+        self.tabs.setStyleSheet(
+            "QTabWidget::pane { border: 1px solid #33405a;"
+            " border-radius: 8px; top: -1px; }"
+            " QTabBar::tab { background: #101d38; color: #aab6cc;"
+            " border: 1px solid #263b63; border-bottom: none;"
+            " border-top-left-radius: 8px; border-top-right-radius: 8px;"
+            " padding: 10px 26px; margin-right: 4px; min-width: 110px;"
+            " font-size: 15px; font-weight: 600; }"
+            " QTabBar::tab:selected { background: #1b2e52; color: #ffffff;"
+            " border-color: #4d6fb5; }"
+            " QTabBar::tab:hover { background: #1b2e52; color: #eef1f7; }")
         layout.addWidget(self.tabs, 1)
 
         model_tab = QWidget()
@@ -283,10 +309,10 @@ class FeaturesDialog(QDialog):
         self.canvas = ModelCanvas()
         model_layout.addWidget(self.canvas, 1)
         self.hint = QLabel(
-            "Drag to orbit, scroll to zoom. Paint recolours the face under the "
-            "cursor and is baked into the surface texture on save. Place Power "
-            "Input drops a connector on the model; Clear inputs removes the "
-            "ones you placed.")
+            "Drag to orbit (right- or middle-drag works with any tool), scroll "
+            "to zoom. Paint recolours the face under the cursor and is baked "
+            "into the surface texture on save. Place Power Input drops a "
+            "connector on the model; Clear inputs removes the ones you placed.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
