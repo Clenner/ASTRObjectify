@@ -4212,26 +4212,35 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     }
 
 
-def _connector_slot_positions(mesh_hint: str,
-                              connectors) -> list[tuple[float, float, float]]:
-    """Connector points converted into the imported mesh's local space.
+def _connector_slot_specs(
+        mesh_hint: str,
+        connectors) -> list[tuple[tuple[float, float, float],
+                                  tuple[float, float, float]]]:
+    """IO points/rotations converted into the imported mesh's local space.
 
     The preview reads an .obj file verbatim, but Unreal's OBJ importer rotates
     it into the mesh (x, z, -y). FBX previews are already the kit's re-export of
     the imported mesh, and /Game/ meshes come straight from the cooked asset, so
-    both already match the mesh's local space.
+    both already match the mesh's local space. Older saves store only a point;
+    newer ones append pitch, yaw and roll.
     """
     is_obj = str(mesh_hint or "").strip().lower().endswith(".obj")
-    points: list[tuple[float, float, float]] = []
-    for point in connectors or []:
+    result = []
+    for item in connectors or []:
         try:
-            x, y, z = float(point[0]), float(point[1]), float(point[2])
+            x, y, z = float(item[0]), float(item[1]), float(item[2])
         except (TypeError, ValueError, IndexError):
             continue
+        rotation = (0.0, 0.0, 0.0)
+        if len(item) >= 6:
+            try:
+                rotation = (float(item[3]), float(item[4]), float(item[5]))
+            except (TypeError, ValueError):
+                rotation = (0.0, 0.0, 0.0)
         if is_obj:
             x, y, z = x, z, -y
-        points.append((x, y, z))
-    return points
+        result.append(((x, y, z), rotation))
+    return result
 
 
 def create_custom_item(workspace_path, template_rel: str, class_name: str,
@@ -6188,9 +6197,9 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     # power cable can physically attach. The cooked blueprint is patched after
     # the cook because the cooker refuses to load a byte-edited source package.
     connectors = list(spec.get("connectors") or [])
-    points = _connector_slot_positions(
+    slots_data = _connector_slot_specs(
         spec.get("mesh_source") or spec.get("mesh_object") or "", connectors)
-    if points:
+    if slots_data:
         bp_asset = next((path for path in cooked
                          if path.name == f"{class_name}_BP.uasset"), None)
         if bp_asset is None:
@@ -6203,8 +6212,8 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             "slot_class": "/Game/Slots/PowerSlot_Body_Drilled",
             "slots": [{"name": f"PowerInput{index + 1}",
                        "location": list(point),
-                       "rotation": [0.0, 0.0, 0.0]}
-                      for index, point in enumerate(points)],
+                       "rotation": list(rotation)}
+                      for index, (point, rotation) in enumerate(slots_data)],
         }
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                          encoding="utf-8") as handle:
