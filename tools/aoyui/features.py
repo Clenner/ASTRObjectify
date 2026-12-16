@@ -57,6 +57,8 @@ class ModelCanvas(QLabel):
         self._color = (0.5, 0.5, 0.5)
         self._face_colors = None
         self._ios: list[IOPoint] = []
+        self._marker_tri = None
+        self._marker_tried = False
         self._selected = -1
         self._drag = None
         self._drag_io = -1
@@ -155,6 +157,57 @@ class ModelCanvas(QLabel):
             self._render()
 
     # ---- rendering --------------------------------------------------
+    def _marker_mesh(self):
+        """The game's cable-plug mesh, or None when it cannot be read."""
+        if not self._marker_tried:
+            self._marker_tried = True
+            try:
+                self._marker_tri = core.load_mesh_triangles(
+                    "/Game/Models/PowerParts/cable_plug/cable_plug")
+            except Exception:  # noqa: BLE001
+                self._marker_tri = None
+        return self._marker_tri
+
+    def _marker_layout(self):
+        """Marker mesh, scale and slightly surface-raised points for each IO."""
+        marker = self._marker_mesh()
+        if marker is None or not len(marker) or not self.has_mesh():
+            return None
+        flat = self._tri.reshape(-1, 3)
+        m_flat = marker.reshape(-1, 3)
+        model_extent = max(float((flat.max(0) - flat.min(0)).max()), 1e-6)
+        marker_extent = max(float((m_flat.max(0) - m_flat.min(0)).max()), 1e-6)
+        factor = 0.15 * model_extent / marker_extent
+        center = (flat.min(0) + flat.max(0)) / 2.0
+        points = []
+        for io in self._ios:
+            direction = io.point - center
+            distance = float(np.linalg.norm(direction))
+            if distance > 1e-9:
+                # Nudge the plug out of the surface so it is not half-buried.
+                direction = direction / distance * (marker_extent * factor * 0.32)
+            else:
+                direction = np.zeros(3)
+            points.append(io.point + direction)
+        return marker, factor, points
+
+    def _markers(self):
+        layout = self._marker_layout()
+        if layout is None:
+            return []
+        marker, factor, points = layout
+        out = []
+        for index, io in enumerate(self._ios):
+            out.append({
+                "triangles": marker,
+                "point": points[index],
+                "rotation": io.rotation,
+                "scale": factor,
+                "color": ((0.92, 0.55, 0.18) if index == self._selected
+                          else (0.68, 0.17, 0.14)),
+            })
+        return out
+
     def _render(self) -> None:
         if not self.has_mesh():
             return
@@ -162,7 +215,8 @@ class ModelCanvas(QLabel):
             out = core.render_mesh_preview(
                 self._source, Path(tempfile.gettempdir()) / "aoy_feature.png",
                 size=RENDER_SIZE, yaw=self._yaw, pitch=self._pitch,
-                triangles=self._tri, face_colors=self._face_colors)
+                triangles=self._tri, face_colors=self._face_colors,
+                markers=self._markers())
         except Exception as exc:  # noqa: BLE001
             self.setText(str(exc))
             return
@@ -201,9 +255,22 @@ class ModelCanvas(QLabel):
     def _draw_ios(self, pixmap: QPixmap) -> QPixmap:
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
+        layout = self._marker_layout()
+        use_mesh = layout is not None
+        points = layout[2] if use_mesh else []
         for index, io in enumerate(self._ios):
-            x, y = self._project(io.point)
-            self._paint_cable(painter, x, y, io, index == self._selected)
+            x, y = self._project(points[index] if use_mesh else io.point)
+            if use_mesh:
+                if index == self._selected:
+                    painter.save()
+                    painter.translate(x, y)
+                    painter.rotate(-float(io.rotation[1]))
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
+                    painter.drawEllipse(QPointF(0, 0), 26, 26)
+                    painter.restore()
+            else:
+                self._paint_cable(painter, x, y, io, index == self._selected)
         painter.end()
         return pixmap
 

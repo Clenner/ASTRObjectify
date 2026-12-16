@@ -7225,18 +7225,52 @@ def load_mesh_triangles(mesh_path: str | Path, root=None, timeout: int = 900):
     return _load_preview_mesh(preview_mesh_path(text, root, timeout))
 
 
+def _marker_triangles(marker):
+    """Transform a marker mesh (cable plug etc.) into the preview's space."""
+    import numpy as np
+    triangles = marker.get("triangles") if isinstance(marker, dict) else None
+    if triangles is None:
+        return None
+    tris = np.asarray(triangles, dtype=np.float64)
+    if tris.size == 0:
+        return None
+    flat = tris.reshape(-1, 3)
+    center = (flat.min(0) + flat.max(0)) / 2.0
+    verts = flat - center
+    rotation_value = marker.get("rotation")
+    rotation = list(rotation_value if rotation_value is not None
+                    else (0.0, 0.0, 0.0))
+    rotation = (rotation + [0.0, 0.0, 0.0])[:3]
+    pitch, yaw, roll = (np.radians(float(value)) for value in rotation)
+    rz = np.array([[np.cos(yaw), -np.sin(yaw), 0],
+                   [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+    rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)],
+                   [0, np.sin(pitch), np.cos(pitch)]])
+    ry = np.array([[np.cos(roll), 0, np.sin(roll)], [0, 1, 0],
+                   [-np.sin(roll), 0, np.cos(roll)]])
+    matrix = rz @ rx @ ry
+    point_value = marker.get("point")
+    point = np.asarray(point_value if point_value is not None
+                       else (0.0, 0.0, 0.0), dtype=np.float64)[:3]
+    scale_value = marker.get("scale")
+    scale = 1.0 if scale_value is None else float(scale_value)
+    return (verts @ matrix.T * scale + point).reshape(-1, 3, 3)
+
+
 def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
                         low_color=(0.36, 0.21, 0.09),
                         high_color=(0.13, 0.46, 0.14),
                         split: float = 0.45, size: int = 640,
                         yaw: float = 35.0, pitch: float = 22.0,
                         root=None, timeout: int = 900,
-                        triangles=None, face_colors=None) -> Path:
+                        triangles=None, face_colors=None,
+                        markers=None) -> Path:
     """Render a mesh with the two-tone height ramp AOY builds for surfaces.
 
     Mirrors the material (per-pixel object Z, brown low, green high) so a
     surface can be checked before cooking or smoke testing. Needs .obj or .stl;
-    FBX cannot be read without Unreal.
+    FBX cannot be read without Unreal. ``markers`` are small mesh overlays
+    (for example the game's cable-plug mesh) placed in the same depth buffer.
     """
     import numpy as np
     from PIL import Image
@@ -7244,7 +7278,8 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
         mesh_path, root, timeout)
     if not len(tri):
         raise ValueError("The mesh has no triangles to preview.")
-    flat = tri.reshape(-1, 3)
+    base = np.asarray(tri, dtype=np.float64)
+    flat = base.reshape(-1, 3)
     lo, hi = flat.min(0), flat.max(0)
     center = (lo + hi) / 2.0
     extent = max(float((hi - lo).max()), 1e-6)
@@ -7255,20 +7290,35 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     tilt = np.radians(float(pitch))
     rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
                    [0, np.sin(tilt), np.cos(tilt)]])
-    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
 
     zmin, zmax = float(flat[:, 2].min()), float(flat[:, 2].max())
     height = max(zmax - zmin, 1e-6)
     blend = 0.06 * height
-    cent_z = tri[:, :, 2].mean(axis=1)
+    cent_z = base[:, :, 2].mean(axis=1)
     t = np.clip((cent_z - (zmin + split * height)) / blend + 0.5, 0, 1)
     low = np.array(low_color, dtype=np.float64)
     high = np.array(high_color, dtype=np.float64)
     colors = low[None, :] * (1 - t)[:, None] + high[None, :] * t[:, None]
     if face_colors is not None:
         colors = np.asarray(face_colors, dtype=np.float64)
-        if colors.shape != (len(tri), 3):
-            colors = np.resize(colors, (len(tri), 3))
+        if colors.shape != (len(base), 3):
+            colors = np.resize(colors, (len(base), 3))
+
+    parts = [base]
+    color_parts = [colors]
+    for marker in markers or []:
+        marker_tris = _marker_triangles(marker)
+        if marker_tris is None or not len(marker_tris):
+            continue
+        parts.append(marker_tris)
+        marker_color = np.asarray(
+            (marker.get("color") if isinstance(marker, dict) else None)
+            or (0.80, 0.82, 0.88), dtype=np.float64)
+        color_parts.append(np.tile(marker_color, (len(marker_tris), 1)))
+    tri = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)
+    colors = (color_parts[0] if len(color_parts) == 1
+              else np.concatenate(color_parts, axis=0))
+    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
 
     light = np.array([0.35, -0.55, 0.75])
     light /= np.linalg.norm(light)
