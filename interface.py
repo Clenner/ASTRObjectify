@@ -8,6 +8,7 @@ try:
 
     import core
     import gamerules
+    import features
     from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
                             QUrl, Signal)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QKeySequence,
@@ -79,6 +80,7 @@ MODULE_SYNC = {
     "items": "both",
     "power": "both",
     "stations": "both",
+    "gamerules": "both",
 }
 
 # Shared item registry assets edited when a custom item is created. They are
@@ -1646,6 +1648,12 @@ class AOYWindow(QMainWindow):
             if rel
         }
         items_bases = [base for base in parts if base in items_owned]
+        gamerule_owned = {
+            core.asset_base(Path(rel).stem)
+            for rel in editors.get("gamerules", [])
+            if rel
+        }
+        gamerule_bases = [base for base in parts if base in gamerule_owned]
         other_bases = [base for base in parts
                        if base != trade_base
                        and base not in printer_bases
@@ -1658,6 +1666,7 @@ class AOYWindow(QMainWindow):
                        and base not in canister_bases
                        and base not in catalog_bases
                        and base not in items_bases
+                       and base not in gamerule_bases
                        and Path(base).stem not in REGISTRY_ASSET_STEMS]
 
         item_bases = [base for base in other_bases
@@ -1680,6 +1689,9 @@ class AOYWindow(QMainWindow):
         if generator_bases or editors.get("generators"):
             modules.append(("Generators", "Fuel and power",
                             self.edit_generators, "generators"))
+        if gamerule_bases or editors.get("gamerules"):
+            modules.append(("Gamerules", "Rover & train caps",
+                            self.edit_gamerules, "gamerules"))
         if plant_bases or editors.get("plants"):
             modules.append(("Tapper", "Plant drops and speed",
                             self.edit_tappable_plants, "plants"))
@@ -5765,8 +5777,8 @@ class AOYWindow(QMainWindow):
         preview_btn = QPushButton("Preview model...")
 
         logic_state = {"graph": (edit_entry or {}).get("logic") or None}
-        logic_btn = QPushButton("Edit Logic (set)" if logic_state["graph"]
-                                else "Edit Logic...")
+        logic_btn = QPushButton("Edit Features (set)" if logic_state["graph"]
+                                else "Edit Features...")
 
         preview_btn.setText("Render preview")
         preview_label = PreviewBox()
@@ -6101,10 +6113,13 @@ class AOYWindow(QMainWindow):
         render_all_btn.clicked.connect(render_all)
 
         def edit_logic() -> None:
-            editor = NodeGraphDialog(logic_state["graph"], dialog)
+            mesh_source = source_state.get("mesh") or ""
+            if not mesh_source and str(mesh_edit.text()).startswith("/Game/"):
+                mesh_source = mesh_edit.text().strip()
+            editor = features.FeaturesDialog(mesh_source, logic_state["graph"], dialog)
             if editor.exec() == QDialog.Accepted:
                 logic_state["graph"] = getattr(editor, "graph", None)
-                logic_btn.setText("Edit Logic (set)")
+                logic_btn.setText("Edit Features (set)")
 
         logic_btn.clicked.connect(edit_logic)
 

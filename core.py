@@ -6859,7 +6859,7 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
                         split: float = 0.45, size: int = 640,
                         yaw: float = 35.0, pitch: float = 22.0,
                         root=None, timeout: int = 900,
-                        triangles=None) -> Path:
+                        triangles=None, face_colors=None) -> Path:
     """Render a mesh with the two-tone height ramp AOY builds for surfaces.
 
     Mirrors the material (per-pixel object Z, brown low, green high) so a
@@ -6893,6 +6893,10 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     low = np.array(low_color, dtype=np.float64)
     high = np.array(high_color, dtype=np.float64)
     colors = low[None, :] * (1 - t)[:, None] + high[None, :] * t[:, None]
+    if face_colors is not None:
+        colors = np.asarray(face_colors, dtype=np.float64)
+        if colors.shape != (len(tri), 3):
+            colors = np.resize(colors, (len(tri), 3))
 
     light = np.array([0.35, -0.55, 0.75])
     light /= np.linalg.norm(light)
@@ -6939,6 +6943,53 @@ def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
     destination.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray((image * 255).astype("uint8")).save(destination)
     return destination
+
+
+def pick_mesh_triangle(triangles, size: int, yaw: float, pitch: float,
+                       px: float, py: float):
+    """Return (triangle_index, point) under a screen pixel, or None.
+
+    Mirrors the orthographic projection in ``render_mesh_preview`` so a click in
+    the rendered view maps back to the mesh. Nearest surface wins.
+    """
+    import numpy as np
+    tri = np.asarray(triangles, dtype=np.float64)
+    if tri.size == 0:
+        return None
+    flat = tri.reshape(-1, 3)
+    lo, hi = flat.min(0), flat.max(0)
+    center = (lo + hi) / 2.0
+    extent = max(float((hi - lo).max()), 1e-6)
+    scale = 0.86 * size / extent
+    ang = np.radians(float(yaw))
+    rz = np.array([[np.cos(ang), -np.sin(ang), 0],
+                   [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
+    tilt = np.radians(float(pitch))
+    rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
+                   [0, np.sin(tilt), np.cos(tilt)]])
+    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
+    x = view[:, :, 0] * scale + size / 2.0
+    y = -view[:, :, 2] * scale + size / 2.0
+    depth = view[:, :, 1]
+
+    v0x, v0y = x[:, 1] - x[:, 0], y[:, 1] - y[:, 0]
+    v1x, v1y = x[:, 2] - x[:, 0], y[:, 2] - y[:, 0]
+    v2x, v2y = px - x[:, 0], py - y[:, 0]
+    den = v0x * v1y - v1x * v0y
+    safe = np.abs(den) > 1e-12
+    den = np.where(safe, den, 1.0)
+    w1 = (v2x * v1y - v1x * v2y) / den
+    w2 = (v0x * v2y - v2x * v0y) / den
+    w0 = 1.0 - w1 - w2
+    inside = safe & (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+    if not inside.any():
+        return None
+    idx = np.where(inside)[0]
+    zz = w0[idx] * depth[idx, 0] + w1[idx] * depth[idx, 1] + w2[idx] * depth[idx, 2]
+    best = int(idx[int(np.argmax(zz))])
+    bw0, bw1, bw2 = float(w0[best]), float(w1[best]), float(w2[best])
+    point = bw0 * tri[best, 0] + bw1 * tri[best, 1] + bw2 * tri[best, 2]
+    return best, point
 
 
 def prune_staged_icons(workspace_path: str | Path, used_object_paths,
