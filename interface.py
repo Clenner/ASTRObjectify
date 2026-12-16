@@ -3654,6 +3654,30 @@ class AOYWindow(QMainWindow):
             choice = picker.currentData()
             if not choice:
                 return
+            # This item shares one catalog entry with every printer that lists
+            # it, so placing it in a different row re-categorises it everywhere.
+            blueprint = choice.get("blueprint_path")
+            elsewhere = [name for name in printers
+                         if name != printer
+                         and any(item.get("blueprint_path") == blueprint
+                                 for item in open_state[name])]
+            if elsewhere:
+                label = (choice.get("display_name")
+                         or core.pretty_item_name(choice.get("item_name") or "")
+                         or choice.get("blueprint_name") or "This item")
+                box = QMessageBox(dialog)
+                box.setWindowTitle("Move Item")
+                box.setIcon(QMessageBox.Question)
+                box.setText(f"{label} is also in the {', '.join(elsewhere)}.")
+                box.setInformativeText(
+                    "Putting it here changes its catalogue category everywhere "
+                    "it appears (that printer and the research catalogue).")
+                move_button = box.addButton("Move it", QMessageBox.AcceptRole)
+                cancel_button = box.addButton("Cancel", QMessageBox.RejectRole)
+                box.setDefaultButton(cancel_button)
+                box.exec()
+                if box.clickedButton() is not move_button:
+                    return
             entry = dict(choice)
             entry["mod"] = True
             entry["ingredients"] = [dict(g) for g in (choice.get("ingredients") or [])]
