@@ -740,6 +740,30 @@ class _ItemDataWorker(QThread):
             self.finished_ok.emit(data)
 
 
+class _PrinterPrepWorker(QThread):
+    """Loads the printer editor's data off the UI thread (it spawns the
+    AOYTrade helper once per printer, which takes a few seconds)."""
+
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, workspace, printers, compat_mode, parent=None):
+        super().__init__(parent)
+        self._workspace = workspace
+        self._printers = list(printers)
+        self._compat = compat_mode
+
+    def run(self) -> None:
+        try:
+            import core
+            prep = core.printer_editor_prep(self._workspace, self._printers,
+                                            self._compat)
+        except Exception as exc:  # surface anything back to the dialog
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(prep)
+
+
 class _LibraryWorker(QThread):
     """Renders every item icon into the preview library."""
 
@@ -2867,179 +2891,59 @@ class AOYWindow(QMainWindow):
             saved_order = None
         if isinstance(saved_order, list) and set(saved_order) == set(printers):
             printers = saved_order
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            all_items = {name: core.effective_printer_recipes(name, self.active_mod)
-                         for name in printers}
-            vanilla_items = {name: core.effective_printer_recipes(name, None)
-                             for name in printers}
-        except (ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Could Not Read Printer Recipes", str(exc))
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-        vanilla_refs = {
-            name: [entry.get("blueprint_path") for entry in vanilla_items[name]
-                   if entry.get("blueprint_path")]
-            for name in printers
-        }
-
-        # Union of every craftable blueprint the game printers know about.
-        catalog: dict[str, dict] = {}
-        for name in printers:
-            for entry in all_items[name]:
-                path = entry.get("blueprint_path") or ""
-                if path and path not in catalog:
-                    catalog[path] = entry
-
-        # Custom items can be crafted too. They reuse their template's actor
-        # blueprint and carry their own recipe on the custom item asset.
-        try:
-            item_plan = core.read_item_plan(self.active_mod)
-        except (ValueError, OSError):
-            item_plan = {"items": []}
-        for plan_entry in item_plan.get("items") or []:
-            class_name = str(plan_entry.get("class_name")
-                             or plan_entry.get("id") or "")
-            if not class_name:
-                continue
-            item_path = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
-            actor_path = str(plan_entry.get("pickup_actor") or "")
-            if actor_path.endswith("_C"):
-                actor_path = actor_path[:-2]
-            if not actor_path:
-                continue
-            if actor_path in catalog:
-                continue
-            catalog[actor_path] = {
-                "item_name": class_name,
-                "blueprint_name": actor_path.rsplit("/", 1)[-1],
-                "display_name": (str(plan_entry.get("display_name") or "").strip()
-                                 or core.pretty_item_name(class_name)),
-                "blueprint_path": actor_path,
-                "item_path": item_path,
-                "recipe_file": str(plan_entry.get("asset_rel") or ""),
-                "recipe_export": str(plan_entry.get("recipe_export")
-                                     or f"Default__{class_name}_C"),
-                "ingredients": [],
-                "mod": True,
-                "custom": True,
-            }
-
-        try:
-            additions = {name: core.read_printer_additions(self.active_mod, name)
-                         for name in printers}
-        except (ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Could Not Read Mod Metadata", str(exc))
-            return
-
-        # Blueprints the stock game printer ships (drives the "added" flag).
-        game_refs = {name: set(vanilla_refs[name]) for name in printers}
         compat_mode = self._compat_enabled("printers")
 
-        def build_items(printer: str) -> list[dict]:
-            items = [dict(entry, mod=entry.get("blueprint_path") not in game_refs[printer])
-                     for entry in all_items[printer]]
-            present = {entry.get("blueprint_path") for entry in items}
-            for ref in additions[printer]:
-                if ref in present:
-                    continue
-                source = catalog.get(ref)
-                leaf = ref.rsplit("/", 1)[-1]
-                entry = dict(source) if source else {
-                    "item_name": leaf,
-                    "blueprint_name": leaf,
-                    "display_name": core.pretty_item_name(leaf),
-                    "recipe_file": "",
-                    "recipe_export": "",
-                    "ingredients": [],
-                }
-                entry["blueprint_path"] = ref
-                entry["mod"] = True
-                items.append(entry)
-            return items
+        # Reading the printers spawns the AOYTrade helper once per printer, so
+        # it runs on a worker to keep the window from going "Not Responding".
+        loading = QDialog(self)
+        loading.setWindowTitle("Printer Recipes")
+        loading.setModal(True)
+        loading.setFixedSize(340, 96)
+        loading_layout = QVBoxLayout(loading)
+        loading_label = QLabel("Loading printer recipes\u2026")
+        loading_label.setAlignment(Qt.AlignCenter)
+        loading_layout.addWidget(loading_label)
 
-        open_state = {name: build_items(name) for name in printers}
+        outcome: dict = {}
+        worker = _PrinterPrepWorker(self.active_mod, printers, compat_mode, self)
+        self._printer_worker = worker
+
+        def _prep_done(prep_result) -> None:
+            outcome["prep"] = prep_result
+            loading.accept()
+
+        def _prep_failed(message) -> None:
+            outcome["error"] = message
+            loading.accept()
+
+        worker.finished_ok.connect(_prep_done)
+        worker.failed.connect(_prep_failed)
+        worker.start()
+        loading.exec()
+        worker.wait()
+
+        if "error" in outcome:
+            QMessageBox.critical(self, "Could Not Read Printer Recipes",
+                                 outcome["error"])
+            return
+        if "prep" not in outcome:
+            return
+
+        self._show_printer_editor(outcome["prep"], list(printers))
+
+    def _show_printer_editor(self, prep, printers) -> None:
+        vanilla_refs = prep["vanilla_refs"]
+        catalog = prep["catalog"]
+        additions = prep["additions"]
+        compat_mode = prep["compat_mode"]
+        open_state = prep["open_state"]
+        initial_refs = prep["initial_refs"]
+        ingredient_names = prep["ingredient_names"]
         recipe_edits: dict[tuple[str, str], list] = {}
-
-        # Attach the catalog row/column the game uses to group each item.
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            catalog_rows = core.printer_catalog_rows(open_state)
-        except (ValueError, OSError):
-            catalog_rows = {}
-        finally:
-            QApplication.restoreOverrideCursor()
-        def apply_catalog_info(entry: dict) -> None:
-            info = catalog_rows.get(entry.get("item_path") or "")
-            if info:
-                entry["catalog_row"] = info.get("row_key")
-                entry["catalog_label"] = info.get("row_label") or "Other"
-                entry["catalog_category"] = info.get("category") or ""
-                entry["catalog_sequence"] = int(info.get("sequence") or 0)
-                entry["catalog_variation"] = int(info.get("variation") or 0)
-                entry["catalog_base_package"] = info.get("base_package") or ""
-                entry["catalog_export"] = info.get("catalog_export") or "ItemCatalogData_0"
-                entry["display_name"] = info.get("display_name") or ""
-            else:
-                entry["catalog_row"] = None
-                entry["catalog_label"] = "Other"
-                entry["catalog_category"] = ""
-                entry["catalog_sequence"] = 10 ** 9
-                entry["catalog_variation"] = 0
-                entry["catalog_base_package"] = ""
-                entry["catalog_export"] = "ItemCatalogData_0"
-                if not entry.get("custom"):
-                    entry["display_name"] = ""
-
-        for name in printers:
-            for entry in open_state[name]:
-                apply_catalog_info(entry)
-        for entry in catalog.values():
-            apply_catalog_info(entry)
-
-        ingredient_entries = [g for entries in open_state.values()
-                              for entry in entries
-                              for g in entry.get("ingredients", [])]
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            ingredient_names = core.item_display_names(
-                [{"item_path": g.get("item_path")} for g in ingredient_entries
-                 if g.get("item_path")])
-        except (ValueError, OSError):
-            ingredient_names = {}
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        # Display the printer in the same order the game uses: the printer's
-        # own catalog category first, then other categories, each by catalog
-        # sequence and variation.
-        for name in printers:
-            entries = open_state[name]
-            counts: dict[str, int] = {}
-            for entry in entries:
-                category = entry.get("catalog_category") or ""
-                counts[category] = counts.get(category, 0) + 1
-            own = max(counts, key=counts.get) if counts else ""
-
-            def sort_key(pair, own=own):
-                idx, entry = pair
-                category = entry.get("catalog_category") or ""
-                return (category != own, category,
-                        entry.get("catalog_sequence"), entry.get("catalog_variation"),
-                        idx)
-
-            open_state[name] = [entry for _idx, entry
-                                in sorted(enumerate(entries), key=sort_key)]
-
-        # Remember the order the editor first shows. A no-op Save must not
-        # stage anything, even though the catalog order can differ from the
-        # raw blueprint array order.
-        initial_refs = {
-            name: [entry.get("blueprint_path") for entry in open_state[name]
-                   if entry.get("blueprint_path")]
-            for name in printers
-        }
+            extracted = core.get_extracted_game_path()
+        except OSError:
+            extracted = None
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)

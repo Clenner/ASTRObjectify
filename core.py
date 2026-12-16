@@ -2708,6 +2708,176 @@ def effective_printer_recipes(printer: str, workspace_path: str | Path | None = 
     return items
 
 
+def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[str],
+                        compat_mode: bool) -> dict:
+    """Everything the printer editor needs, computed off the UI thread.
+
+    Reading a printer spawns the AOYTrade helper once per printer (mod + vanilla),
+    which is a few seconds of work; running it here keeps the window responsive.
+    """
+    all_items = {name: effective_printer_recipes(name, workspace_path)
+                 for name in printers}
+    vanilla_items = {name: effective_printer_recipes(name, None)
+                     for name in printers}
+    vanilla_refs = {
+        name: [entry.get("blueprint_path") for entry in vanilla_items[name]
+               if entry.get("blueprint_path")]
+        for name in printers
+    }
+
+    # Union of every craftable blueprint the game printers know about.
+    catalog: dict[str, dict] = {}
+    for name in printers:
+        for entry in all_items[name]:
+            path = entry.get("blueprint_path") or ""
+            if path and path not in catalog:
+                catalog[path] = entry
+
+    # Custom items can be crafted too. They reuse their template's actor
+    # blueprint and carry their own recipe on the custom item asset.
+    try:
+        item_plan = read_item_plan(workspace_path)
+    except (ValueError, OSError):
+        item_plan = {"items": []}
+    for plan_entry in item_plan.get("items") or []:
+        class_name = str(plan_entry.get("class_name")
+                         or plan_entry.get("id") or "")
+        if not class_name:
+            continue
+        item_path = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
+        actor_path = str(plan_entry.get("pickup_actor") or "")
+        if actor_path.endswith("_C"):
+            actor_path = actor_path[:-2]
+        if not actor_path:
+            continue
+        if actor_path in catalog:
+            continue
+        catalog[actor_path] = {
+            "item_name": class_name,
+            "blueprint_name": actor_path.rsplit("/", 1)[-1],
+            "display_name": (str(plan_entry.get("display_name") or "").strip()
+                             or pretty_item_name(class_name)),
+            "blueprint_path": actor_path,
+            "item_path": item_path,
+            "recipe_file": str(plan_entry.get("asset_rel") or ""),
+            "recipe_export": str(plan_entry.get("recipe_export")
+                                 or f"Default__{class_name}_C"),
+            "ingredients": [],
+            "mod": True,
+            "custom": True,
+        }
+
+    additions = {name: read_printer_additions(workspace_path, name)
+                 for name in printers}
+
+    # Blueprints the stock game printer ships (drives the "added" flag).
+    game_refs = {name: set(vanilla_refs[name]) for name in printers}
+
+    def build_items(printer: str) -> list[dict]:
+        items = [dict(entry, mod=entry.get("blueprint_path") not in game_refs[printer])
+                 for entry in all_items[printer]]
+        present = {entry.get("blueprint_path") for entry in items}
+        for ref in additions[printer]:
+            if ref in present:
+                continue
+            source = catalog.get(ref)
+            leaf = ref.rsplit("/", 1)[-1]
+            entry = dict(source) if source else {
+                "item_name": leaf,
+                "blueprint_name": leaf,
+                "display_name": pretty_item_name(leaf),
+                "recipe_file": "",
+                "recipe_export": "",
+                "ingredients": [],
+            }
+            entry["blueprint_path"] = ref
+            entry["mod"] = True
+            items.append(entry)
+        return items
+
+    open_state = {name: build_items(name) for name in printers}
+
+    try:
+        catalog_rows = printer_catalog_rows(open_state)
+    except (ValueError, OSError):
+        catalog_rows = {}
+
+    def apply_catalog_info(entry: dict) -> None:
+        info = catalog_rows.get(entry.get("item_path") or "")
+        if info:
+            entry["catalog_row"] = info.get("row_key")
+            entry["catalog_label"] = info.get("row_label") or "Other"
+            entry["catalog_category"] = info.get("category") or ""
+            entry["catalog_sequence"] = int(info.get("sequence") or 0)
+            entry["catalog_variation"] = int(info.get("variation") or 0)
+            entry["catalog_base_package"] = info.get("base_package") or ""
+            entry["catalog_export"] = info.get("catalog_export") or "ItemCatalogData_0"
+            entry["display_name"] = info.get("display_name") or ""
+        else:
+            entry["catalog_row"] = None
+            entry["catalog_label"] = "Other"
+            entry["catalog_category"] = ""
+            entry["catalog_sequence"] = 10 ** 9
+            entry["catalog_variation"] = 0
+            entry["catalog_base_package"] = ""
+            entry["catalog_export"] = "ItemCatalogData_0"
+            if not entry.get("custom"):
+                entry["display_name"] = ""
+
+    for name in printers:
+        for entry in open_state[name]:
+            apply_catalog_info(entry)
+    for entry in catalog.values():
+        apply_catalog_info(entry)
+
+    ingredient_entries = [g for entries in open_state.values()
+                          for entry in entries
+                          for g in entry.get("ingredients", [])]
+    try:
+        ingredient_names = item_display_names(
+            [{"item_path": g.get("item_path")} for g in ingredient_entries
+             if g.get("item_path")])
+    except (ValueError, OSError):
+        ingredient_names = {}
+
+    # Display the printer in the same order the game uses: the printer's
+    # own catalog category first, then other categories, each by catalog
+    # sequence and variation.
+    for name in printers:
+        entries = open_state[name]
+        counts: dict[str, int] = {}
+        for entry in entries:
+            category = entry.get("catalog_category") or ""
+            counts[category] = counts.get(category, 0) + 1
+        own = max(counts, key=counts.get) if counts else ""
+
+        def sort_key(pair, own=own):
+            idx, entry = pair
+            category = entry.get("catalog_category") or ""
+            return (category != own, category,
+                    entry.get("catalog_sequence"), entry.get("catalog_variation"),
+                    idx)
+
+        open_state[name] = [entry for _idx, entry
+                            in sorted(enumerate(entries), key=sort_key)]
+
+    initial_refs = {
+        name: [entry.get("blueprint_path") for entry in open_state[name]
+               if entry.get("blueprint_path")]
+        for name in printers
+    }
+
+    return {
+        "vanilla_refs": vanilla_refs,
+        "catalog": catalog,
+        "additions": additions,
+        "compat_mode": compat_mode,
+        "open_state": open_state,
+        "initial_refs": initial_refs,
+        "ingredient_names": ingredient_names,
+    }
+
+
 def _printer_catalog_cache_file(root: str | Path | None = None) -> Path:
     return get_extracted_game_path(root).parent / "printer_catalog_cache.json"
 
