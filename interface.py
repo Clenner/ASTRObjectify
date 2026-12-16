@@ -3,6 +3,7 @@ try:
     import json
     import shutil
     import tempfile
+    import time
     from pathlib import Path
 
     import core
@@ -3863,6 +3864,19 @@ class AOYWindow(QMainWindow):
                         apply_recipe_diff(path, export, desired)
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
+                def _printer_log(text: str) -> None:
+                    try:
+                        log_path = (Path(__file__).resolve().parent / "local"
+                                    / "printer_save.log")
+                        log_path.parent.mkdir(parents=True, exist_ok=True)
+                        with open(log_path, "a", encoding="utf-8") as handle:
+                            handle.write(text + "\n")
+                    except OSError:
+                        pass
+
+                _printer_log("---- save %s ----" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                _printer_log("changed printers: %s" % sorted(changed))
+                _printer_log("recipe_edits: %d" % len(recipe_edits))
                 for printer, (groups, desired_refs, add_only) in changed.items():
                     if compat_mode and add_only:
                         vanilla = set(vanilla_refs.get(printer) or [])
@@ -3877,6 +3891,15 @@ class AOYWindow(QMainWindow):
                                 errors.append(f"{printer} additions: {exc}")
                         compatible.append(printer)
                         continue
+                    _printer_log(
+                        "%s: refs=%d initial=%d equal=%s order_changed=%s "
+                        "add_only=%s tail=%s"
+                        % (printer, len(desired_refs),
+                           len(initial_refs.get(printer) or []),
+                           desired_refs == initial_refs.get(printer),
+                           printer in state["order_changed"], add_only,
+                           [str(r).rsplit("/", 1)[-1]
+                            for r in desired_refs[-4:]]))
                     if desired_refs != initial_refs[printer]:
                         try:
                             core.set_printer_blueprints(self.active_mod, printer, desired_refs)
