@@ -5600,10 +5600,8 @@ class AOYWindow(QMainWindow):
         preview_panel = QWidget()
         panel_layout = QVBoxLayout(preview_panel)
         preview_kind = QComboBox()
-        preview_kind.addItem("Catalog mesh", "catalog")
-        preview_kind.addItem("World mesh", "world")
-        preview_kind.addItem("Catalog icon", "catalog_icon")
-        preview_kind.addItem("Package icon", "package_icon")
+        preview_kind.addItem("Mesh", "mesh")
+        preview_kind.addItem("Icon", "icon")
         render_all_btn = QPushButton("Render all")
         render_all_btn.setToolTip(
             "Render every catalog mesh and icon into local/preview_lib (one ModdingKit run).")
@@ -5690,6 +5688,9 @@ class AOYWindow(QMainWindow):
 
         template_combo.currentIndexChanged.connect(
             lambda _index: suggest_from_template())
+        # Populate from the default template so the default icon/model can be
+        # previewed without switching templates first.
+        suggest_from_template()
         class_edit.textEdited.connect(mark_class_touched)
         def choose_icon() -> None:
             chosen = self._pick_item_asset(
@@ -5747,6 +5748,7 @@ class AOYWindow(QMainWindow):
                 icon_thumb.setToolTip(path or local)
 
         icon_edit.editingFinished.connect(refresh_icon_thumb)
+        refresh_icon_thumb()
 
         def upload_icon() -> None:
             png, _selected = QFileDialog.getOpenFileName(
@@ -5794,7 +5796,7 @@ class AOYWindow(QMainWindow):
 
         def preview_surface() -> None:
             kind = preview_kind.currentData()
-            texture = kind in ("catalog_icon", "package_icon")
+            texture = kind == "icon"
             source = ""
             if texture:
                 icon_source = source_state.get("icon") or ""
@@ -5832,6 +5834,15 @@ class AOYWindow(QMainWindow):
 
             preview_hint.setText(("Showing icon: " if texture else "Showing mesh: ")
                                  + str(source))
+            try:
+                logp = (Path(__file__).resolve().parent / "local"
+                        / "preview_debug.log")
+                logp.parent.mkdir(parents=True, exist_ok=True)
+                with open(logp, "a", encoding="utf-8") as fh:
+                    fh.write("%s kind=%s texture=%s source=%s\n"
+                             % (time.strftime("%H:%M:%S"), kind, texture, source))
+            except OSError:
+                pass
             if str(source).startswith("/Game/"):
                 cached = core.preview_library_lookup(str(source))
                 if cached:
