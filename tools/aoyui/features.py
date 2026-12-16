@@ -74,6 +74,13 @@ class ModelCanvas(QLabel):
         if self.has_mesh():
             self._render()
 
+    def clear_connectors(self) -> None:
+        if not self._connectors:
+            return
+        self._connectors = []
+        if self.has_mesh():
+            self._render()
+
     def paint_changes(self):
         """Changed faces as [index, r, g, b] (base fill is 0.55 grey)."""
         if self._face_colors is None:
@@ -267,6 +274,10 @@ class FeaturesDialog(QDialog):
         self.clear_paint_btn = QPushButton("Clear paint")
         self.clear_paint_btn.clicked.connect(lambda: self.canvas.clear_paint())
         bar.addWidget(self.clear_paint_btn)
+        self.clear_inputs_btn = QPushButton("Clear inputs")
+        self.clear_inputs_btn.clicked.connect(
+            lambda: self.canvas.clear_connectors())
+        bar.addWidget(self.clear_inputs_btn)
         bar.addStretch(1)
         model_layout.addLayout(bar)
         self.canvas = ModelCanvas()
@@ -274,7 +285,8 @@ class FeaturesDialog(QDialog):
         self.hint = QLabel(
             "Drag to orbit, scroll to zoom. Paint recolours the face under the "
             "cursor and is baked into the surface texture on save. Place Power "
-            "Input drops a connector on the model.")
+            "Input drops a connector on the model; Clear inputs removes the "
+            "ones you placed.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
