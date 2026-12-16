@@ -6060,7 +6060,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "        click.set_editor_property('show_primary_indicator', True)",
         "        click.set_editor_property('use_action_requries_hold', False)",
         "        click.set_editor_property('default_use_context', "
-        "unreal.EUseContext.UC_USE)",
+        "unreal.UseContext.UC_USE)",
         "    except Exception as exc:",
         "        result.setdefault('trace', []).append('clickable=%r' % (exc,))",
         "    if icon is not None:",
