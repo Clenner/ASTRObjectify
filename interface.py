@@ -3786,10 +3786,26 @@ class AOYWindow(QMainWindow):
                 _printer_log("changed printers: %s" % sorted(changed))
                 _printer_log("recipe_edits: %d" % len(recipe_edits))
                 for printer, (groups, desired_refs, add_only) in changed.items():
+                    added = [str(r).rsplit("/", 1)[-1] for r in desired_refs
+                             if r not in (initial_refs.get(printer) or [])]
+                    dropped = [str(r).rsplit("/", 1)[-1]
+                               for r in (initial_refs.get(printer) or [])
+                               if r not in desired_refs]
+                    _printer_log("  %s compat=%s add_only=%s refs=%d initial=%d "
+                                 "added=%s dropped=%s"
+                                 % (printer, compat_mode, add_only,
+                                    len(desired_refs),
+                                    len(initial_refs.get(printer) or []),
+                                    added, dropped))
                     if compat_mode and add_only:
                         vanilla = set(vanilla_refs.get(printer) or [])
                         desired_additions = [ref for ref in desired_refs
                                              if ref not in vanilla]
+                        _printer_log("    compat: desired_additions=%s current=%s"
+                                     % ([str(r).rsplit('/', 1)[-1]
+                                         for r in desired_additions],
+                                        [str(r).rsplit('/', 1)[-1]
+                                         for r in (additions.get(printer) or [])]))
                         if (set(desired_additions)
                                 != set(additions.get(printer) or [])):
                             try:
@@ -3819,16 +3835,22 @@ class AOYWindow(QMainWindow):
                             for r in desired_refs[-4:]]))
                     if desired_refs != initial_refs[printer]:
                         try:
-                            core.set_printer_blueprints(self.active_mod, printer, desired_refs)
+                            files = core.set_printer_blueprints(
+                                self.active_mod, printer, desired_refs)
                             owned.add(core.PRINTER_TARGETS[printer]["asset"])
+                            _printer_log("    wrote printer asset: %s" % files)
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer}: {exc}")
+                            _printer_log("    printer asset ERROR: %s" % exc)
                     if printer in state["order_changed"]:
                         try:
-                            owned.update(core.apply_printer_catalog_order(
-                                self.active_mod, printer, groups))
+                            written = core.apply_printer_catalog_order(
+                                self.active_mod, printer, groups)
+                            owned.update(written)
+                            _printer_log("    wrote catalog order: %s" % written)
                         except (ValueError, OSError) as exc:
                             errors.append(f"{printer} order: {exc}")
+                            _printer_log("    catalog order ERROR: %s" % exc)
                     # The printer asset now carries membership; drop stale integrator adds.
                     if additions.get(printer):
                         try:
@@ -3839,6 +3861,7 @@ class AOYWindow(QMainWindow):
                 QApplication.restoreOverrideCursor()
 
             owned.update(staged)
+            _printer_log("  errors: %s" % errors)
             if errors:
                 QMessageBox.critical(
                     dialog, "Could Not Save Printer Recipes",
@@ -5668,11 +5691,21 @@ class AOYWindow(QMainWindow):
         template_combo.currentIndexChanged.connect(
             lambda _index: suggest_from_template())
         class_edit.textEdited.connect(mark_class_touched)
-        icon_choose.clicked.connect(
-            lambda: icon_edit.setText(self._pick_item_asset(
+        def choose_icon() -> None:
+            chosen = self._pick_item_asset(
                 dialog, "Choose Menu Icon", icons, icon_edit.text().strip())
-                or icon_edit.text()))
-        icon_clear.clicked.connect(icon_edit.clear)
+            if chosen:
+                source_state["icon"] = ""
+                icon_edit.setText(chosen)
+            refresh_icon_thumb()
+
+        def clear_icon() -> None:
+            source_state["icon"] = ""
+            icon_edit.clear()
+            refresh_icon_thumb()
+
+        icon_choose.clicked.connect(choose_icon)
+        icon_clear.clicked.connect(clear_icon)
         mesh_choose.clicked.connect(
             lambda: mesh_edit.setText(self._pick_item_asset(
                 dialog, "Choose Catalog Mesh", meshes, mesh_edit.text().strip())
@@ -5686,6 +5719,35 @@ class AOYWindow(QMainWindow):
             "surface": str((edit_entry or {}).get("surface_source") or ""),
         }
 
+        # A thumbnail beside the icon field makes the chosen icon obvious
+        # without having to read a long /Game/ path.
+        icon_thumb = QLabel()
+        icon_thumb.setFixedSize(30, 30)
+        icon_thumb.setAlignment(Qt.AlignCenter)
+        icon_thumb.setStyleSheet("background:#17181c; border:1px solid #2b2d36;")
+        icon_row.insertWidget(0, icon_thumb)
+
+        def refresh_icon_thumb(*_args) -> None:
+            path = icon_edit.text().strip()
+            local = source_state.get("icon") or ""
+            pixmap = QPixmap()
+            if local and Path(local).suffix.lower() in (
+                    ".png", ".jpg", ".jpeg", ".bmp"):
+                pixmap = QPixmap(local)
+            elif path.startswith("/Game/"):
+                hit = core.preview_library_lookup(path)
+                if hit:
+                    pixmap = QPixmap(hit)
+            if pixmap.isNull():
+                icon_thumb.clear()
+                icon_thumb.setToolTip(path or "No icon selected")
+            else:
+                icon_thumb.setPixmap(pixmap.scaled(
+                    28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                icon_thumb.setToolTip(path or local)
+
+        icon_edit.editingFinished.connect(refresh_icon_thumb)
+
         def upload_icon() -> None:
             png, _selected = QFileDialog.getOpenFileName(
                 dialog, "Choose PNG", "", "PNG images (*.png)")
@@ -5693,6 +5755,7 @@ class AOYWindow(QMainWindow):
                 return
             source_state["icon"] = png
             icon_edit.setText(Path(png).name)
+            refresh_icon_thumb()
 
         icon_upload.clicked.connect(upload_icon)
 
@@ -5737,6 +5800,8 @@ class AOYWindow(QMainWindow):
                 icon_source = source_state.get("icon") or ""
                 if icon_source and Path(icon_source).suffix.lower() in (
                         ".png", ".jpg", ".jpeg", ".bmp"):
+                    preview_hint.setText("Showing icon file: "
+                                         + Path(icon_source).name)
                     preview_label.set_resolved(icon_source, True)
                     return
                 typed = icon_edit.text().strip()
@@ -5744,17 +5809,29 @@ class AOYWindow(QMainWindow):
                     source = typed
                 else:
                     preview_label.setText(
-                        "Upload a PNG icon, or type a /Game/ texture path.")
+                        "No icon yet. Choose a /Game/ texture, or upload a PNG.")
+                    preview_hint.setText("No icon selected.")
                     return
             else:
                 mesh = source_state.get("mesh") or ""
                 if not mesh and str(mesh_edit.text()).startswith("/Game/"):
                     mesh = mesh_edit.text().strip()
                 if not mesh:
-                    preview_label.setText("Upload a model or type a /Game/ mesh.")
+                    preview_label.setText(
+                        "No model yet. Choose a /Game/ mesh, or upload .fbx/.obj.")
+                    preview_hint.setText("No model selected.")
+                    return
+                if (not str(mesh).startswith("/Game/")
+                        and Path(mesh).suffix.lower() not in (".obj", ".stl", ".fbx")):
+                    preview_label.setText(
+                        "That is not a model. Choose a /Game/ mesh, or upload "
+                        ".fbx/.obj.")
+                    preview_hint.setText("Not a model: " + str(mesh))
                     return
                 source = mesh
 
+            preview_hint.setText(("Showing icon: " if texture else "Showing mesh: ")
+                                 + str(source))
             if str(source).startswith("/Game/"):
                 cached = core.preview_library_lookup(str(source))
                 if cached:
