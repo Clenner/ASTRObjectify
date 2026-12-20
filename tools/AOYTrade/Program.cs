@@ -35,6 +35,7 @@
 using UAssetAPI;
 using UAssetAPI.ExportTypes;
 using UAssetAPI.Kismet;
+using UAssetAPI.Kismet.Bytecode;
 using UAssetAPI.PropertyTypes.Objects;
 using UAssetAPI.PropertyTypes.Structs;
 using UAssetAPI.UnrealTypes;
@@ -4694,6 +4695,290 @@ if (command == "bp-add-child-slots")
     return 0;
 }
 
+if (command == "bp-pointers")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade bp-pointers <file.uasset> <FunctionName>");
+        return 2;
+    }
+    var function = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == args[2]);
+    if (function == null)
+    {
+        Console.Error.WriteLine("No such function: " + args[2]);
+        return 4;
+    }
+    var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+    void Walk(object? obj, int depth)
+    {
+        if (obj == null || depth > 12 || !seen.Add(obj)) return;
+        if (obj is KismetPropertyPointer pointer)
+        {
+            string path = pointer.New?.Path == null ? ""
+                : string.Join("/", pointer.New.Path.Select(f => f.ToString()));
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                old = pointer.Old?.Index,
+                path,
+                owner = pointer.New?.ResolvedOwner?.Index,
+            }));
+            return;
+        }
+        if (obj is System.Collections.IEnumerable list && obj is not string)
+        {
+            foreach (var child in list) Walk(child, depth + 1);
+            return;
+        }
+        var type = obj.GetType();
+        if (!typeof(KismetExpression).IsAssignableFrom(type)
+            && obj is not KismetPropertyPointer) return;
+        foreach (var field in type.GetFields(
+            System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.Instance))
+        {
+            if (field.FieldType == typeof(object)
+                || field.Name is "Tag" or "RawValue") continue;
+            Walk(field.GetValue(obj), depth + 1);
+        }
+    }
+    foreach (var expression in function.ScriptBytecode)
+        Walk(expression, 0);
+    return 0;
+}
+
+if (command == "bp-add-components")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-add-components <file.uasset> <components.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try
+    {
+        doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read components: {ex.Message}");
+        return 2;
+    }
+    var settings = doc.RootElement;
+    if (settings.ValueKind != System.Text.Json.JsonValueKind.Object
+        || !settings.TryGetProperty("components", out var componentsEl)
+        || componentsEl.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine(
+            "Components JSON must be an object with a 'components' array.");
+        return 2;
+    }
+    ClassExport? classExport = asset.Exports.OfType<ClassExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
+    if (classExport == null)
+    {
+        Console.Error.WriteLine("No Blueprint class export found.");
+        return 4;
+    }
+    int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    var scs = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+            e.ObjectName.ToString().StartsWith("SimpleConstructionScript",
+                StringComparison.Ordinal)
+            && e.OuterIndex.Index == classIndex)
+        ?? asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+            e.ObjectName.ToString().StartsWith("SimpleConstructionScript",
+                StringComparison.Ordinal));
+    if (scs == null)
+    {
+        Console.Error.WriteLine("No SimpleConstructionScript export found.");
+        return 4;
+    }
+    int scsIndex = asset.Exports.IndexOf(scs) + 1;
+    scs.Data ??= new List<PropertyData>();
+    var scsNodeClass = EnsureAssetImport(asset, "/Script/Engine/SCS_Node",
+        "Class", "/Script/CoreUObject");
+    var rootNodes = GetOrAddObjectArray(asset, scs, "RootNodes");
+    var allNodes = GetOrAddObjectArray(asset, scs, "AllNodes");
+    var usedVariables = new HashSet<string>(StringComparer.Ordinal);
+    var usedExports = new HashSet<string>(
+        asset.Exports.Select(e => e.ObjectName.ToString()), StringComparer.Ordinal);
+    var usedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var e in asset.Exports.OfType<NormalExport>())
+    {
+        if (e.Data == null) continue;
+        foreach (var p in e.Data)
+        {
+            if (p is NamePropertyData np && p.Name.ToString() == "InternalVariableName")
+                usedVariables.Add(np.Value.ToString());
+            else if (p is StructPropertyData sp && p.Name.ToString() == "VariableGuid")
+            {
+                var g = sp.Value.OfType<GuidPropertyData>().FirstOrDefault();
+                if (g != null) usedGuids.Add(g.Value.ToString());
+            }
+        }
+    }
+    var addedNames = new List<string>();
+    int added = 0;
+    foreach (var componentEl in componentsEl.EnumerateArray())
+    {
+        if (componentEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+            continue;
+        string className = componentEl.TryGetProperty("class", out var classEl)
+            ? classEl.GetString() ?? "" : "";
+        if (className.Length == 0) continue;
+        string desired = componentEl.TryGetProperty("name", out var nameEl)
+            ? nameEl.GetString() ?? "" : "";
+        string baseName = System.Text.RegularExpressions.Regex.Replace(
+            desired, "[^A-Za-z0-9_]", "_").Trim('_');
+        if (baseName.Length == 0 || char.IsDigit(baseName[0]))
+            baseName = "Component" + (added + 1);
+        bool alreadyPresent = asset.Exports.OfType<NormalExport>().Any(e =>
+            e.Data != null && e.Data.OfType<NamePropertyData>().Any(p =>
+                p.Name.ToString() == "InternalVariableName"
+                && p.Value.ToString() == baseName));
+        if (alreadyPresent)
+        {
+            addedNames.Add(baseName);
+            continue;
+        }
+        string varName = baseName;
+        string candidate = varName;
+        int suffix = 2;
+        while (usedVariables.Contains(candidate))
+        {
+            candidate = varName + suffix.ToString();
+            suffix++;
+        }
+        varName = candidate;
+        usedVariables.Add(varName);
+        var componentClass = EnsureAssetImport(asset, className, "Class",
+            "/Script/CoreUObject");
+
+        var templateData = new List<PropertyData>();
+        if (componentEl.TryGetProperty("props", out var propsEl)
+            && propsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var propEl in propsEl.EnumerateArray())
+            {
+                var prop = MakeComponentProp(asset, propEl);
+                if (prop != null) templateData.Add(prop);
+            }
+        }
+        var template = new NormalExport(asset, Array.Empty<byte>())
+        {
+            ObjectName = new FName(asset, varName + "_GEN_VARIABLE"),
+            OuterIndex = new FPackageIndex(classIndex),
+            ClassIndex = componentClass,
+            SuperIndex = new FPackageIndex(0),
+            ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional
+                | EObjectFlags.RF_ArchetypeObject,
+            Data = templateData,
+        };
+        asset.Exports.Add(template);
+        asset.AddNameReference(new FString(template.ObjectName.ToString()));
+        int templateIndex = asset.Exports.Count;
+
+        Guid guid;
+        do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
+        usedGuids.Add(guid.ToString());
+
+        string nodeName = "SCS_Node_" + added;
+        int bump = 0;
+        while (usedExports.Contains(nodeName))
+        {
+            bump++;
+            nodeName = "SCS_Node_" + bump;
+        }
+        usedExports.Add(nodeName);
+        var node = new NormalExport(asset, Array.Empty<byte>())
+        {
+            ObjectName = new FName(asset, nodeName),
+            OuterIndex = new FPackageIndex(scsIndex),
+            ClassIndex = scsNodeClass,
+            SuperIndex = new FPackageIndex(0),
+            ObjectFlags = EObjectFlags.RF_Transactional,
+            Data = new List<PropertyData>
+            {
+                new ObjectPropertyData(new FName(asset, "ComponentClass"))
+                {
+                    Value = componentClass,
+                },
+                new ObjectPropertyData(new FName(asset, "ComponentTemplate"))
+                {
+                    Value = new FPackageIndex(templateIndex),
+                },
+                new NamePropertyData(new FName(asset, "ParentComponentOrVariableName"))
+                {
+                    Value = new FName(asset, "Root"),
+                },
+                new BoolPropertyData(new FName(asset, "bIsParentComponentNative"))
+                {
+                    Value = true,
+                },
+                MakeGuidStruct(asset, "VariableGuid", guid),
+                new NamePropertyData(new FName(asset, "InternalVariableName"))
+                {
+                    Value = new FName(asset, varName),
+                },
+            },
+        };
+        asset.Exports.Add(node);
+        asset.AddNameReference(new FString(nodeName));
+        asset.AddNameReference(new FString(varName));
+        int nodeIndex = asset.Exports.Count;
+        rootNodes.Value = rootNodes.Value
+            .Append(new ObjectPropertyData(new FName(asset, "None"))
+            {
+                Value = new FPackageIndex(nodeIndex),
+            })
+            .ToArray();
+        allNodes.Value = allNodes.Value
+            .Append(new ObjectPropertyData(new FName(asset, "None"))
+            {
+                Value = new FPackageIndex(nodeIndex),
+            })
+            .ToArray();
+        addedNames.Add(varName);
+        added++;
+    }
+    foreach (var nm in new[]
+             {
+                 "ObjectProperty", "BoolProperty", "IntProperty", "FloatProperty",
+                 "NameProperty", "StructProperty", "ArrayProperty", "GuidProperty",
+                 "ComponentClass", "ComponentTemplate",
+                 "ParentComponentOrVariableName", "bIsParentComponentNative",
+                 "VariableGuid", "InternalVariableName", "RootNodes", "AllNodes",
+                 "Root", "SceneComponent",
+             })
+    {
+        asset.AddNameReference(new FString(nm));
+    }
+    if (added == 0)
+    {
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            file = path, added = 0, components = addedNames,
+        }));
+        return 0;
+    }
+    try
+    {
+        asset.Write(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, added, components = addedNames,
+        exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
 if (command == "bp-add-function")
 {
     if (args.Length < 3)
@@ -4726,6 +5011,20 @@ if (command == "bp-add-function")
         return 4;
     }
     int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    // Kismet property pointers use the FFieldPath form only when the package
+    // advertises a recent FReleaseObjectVersion. Kit-built packages can be
+    // older than the extracted game assets, so raise it before emitting.
+    var releaseGuid = CustomVersion.GetCustomVersionGuidFromFriendlyName(
+        "FReleaseObjectVersion");
+    int requiredRelease = (int)UAssetAPI.CustomVersions
+        .FReleaseObjectVersion.FFieldPathOwnerSerialization;
+    var releaseEntry = asset.CustomVersionContainer
+        .FirstOrDefault(v => v.Key == releaseGuid);
+    if (releaseEntry == null)
+        asset.CustomVersionContainer.Add(
+            new CustomVersion(releaseGuid, requiredRelease));
+    else if (releaseEntry.Version < requiredRelease)
+        releaseEntry.Version = requiredRelease;
     var functionClass = EnsureAssetImport(asset, "/Script/CoreUObject/Function",
         "Class", "/Script/CoreUObject");
 
@@ -4778,6 +5077,48 @@ if (command == "bp-add-function")
                 "/Script/Engine", "KismetStringLibrary", func)),
             Parameters = parameters,
         };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression PureCall(string classPath,
+        string className, string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+        {
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                classPath, className, func)),
+            Parameters = parameters,
+        };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression PowerComponent()
+        => PureCall("/Script/Astro", "PowerComponent",
+            "ActorPowerComponent",
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
+
+    KismetPropertyPointer PowerProperty(string name)
+    {
+        int owner = EnsureAssetImport(asset, "/Script/Astro/PowerComponent",
+            "Class", "/Script/CoreUObject").Index;
+        asset.AddNameReference(new FString(name));
+        var path = new FFieldPath(
+            new[] { new FName(asset, name) }, new FPackageIndex(owner),
+            asset.Exports.Count);
+        return new KismetPropertyPointer(path);
+    }
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression PowerPropertyRead(string name)
+    {
+        var pointer = PowerProperty(name);
+        var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = pointer,
+        };
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = PowerComponent(),
+            Offset = (uint)SizeOf(asset, read),
+            RValuePointer = pointer,
+            ContextExpression = read,
+        };
+    }
 
     var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
     var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
@@ -4842,6 +5183,12 @@ if (command == "bp-add-function")
             };
             return MathCall(name, BuildExpr(expr.GetProperty("a")),
                 BuildExpr(expr.GetProperty("b")));
+        }
+        if (expr.TryGetProperty("io_input", out _))
+        {
+            var read = PowerPropertyRead("CurrentAvailablePower");
+            return ExprType(expr) == "int"
+                ? MathCall("Truncate", read) : read;
         }
         if (expr.TryGetProperty("cmp", out var cmp))
         {
@@ -4914,6 +5261,37 @@ if (command == "bp-add-function")
                         EnsureFunctionImport("/Script/Engine", "Actor",
                             "K2_DestroyActor")),
                     Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+                });
+            }
+            else if (op.TryGetProperty("power_set", out var powerSet))
+            {
+                var amount = BuildExpr(powerSet.GetProperty("amount"));
+                if (ExprType(powerSet.GetProperty("amount")) == "int")
+                    amount = MathCall("Conv_IntToFloat", amount);
+                bool take = powerSet.TryGetProperty("mode", out var powerMode)
+                    && (powerMode.GetString() ?? "") == "take";
+                if (take)
+                    amount = MathCall("Multiply_FloatFloat", amount,
+                        FloatConst(-1f));
+                var powerCall = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(EnsureFunctionImport(
+                        "/Script/Astro", "PowerComponent",
+                        "SetNetPowerOutput")),
+                    Parameters = new[] { amount },
+                };
+                asset.AddNameReference(new FString(
+                    "CallFunc_SetNetPowerOutput_ReturnValue"));
+                var tempPath = new FFieldPath(
+                    new[] { new FName(asset,
+                        "CallFunc_SetNetPowerOutput_ReturnValue") },
+                    new FPackageIndex(classIndex), asset.Exports.Count);
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                {
+                    ObjectExpression = PowerComponent(),
+                    Offset = (uint)SizeOf(asset, powerCall),
+                    RValuePointer = new KismetPropertyPointer(tempPath),
+                    ContextExpression = powerCall,
                 });
             }
             else if (op.TryGetProperty("call", out var call))
@@ -5862,6 +6240,44 @@ FPackageIndex EnsureBlueprintClassImport(UAsset target, string packageOrObject)
         objectName += "_C";
     return EnsureAssetImport(target, packagePath + "/" + objectName,
         "BlueprintGeneratedClass", "/Script/Engine");
+}
+
+PropertyData? MakeComponentProp(UAsset target,
+                                System.Text.Json.JsonElement prop)
+{
+    if (prop.ValueKind != System.Text.Json.JsonValueKind.Object)
+        return null;
+    string name = prop.TryGetProperty("name", out var nameEl)
+        ? nameEl.GetString() ?? "" : "";
+    string kind = prop.TryGetProperty("type", out var kindEl)
+        ? kindEl.GetString() ?? "bool" : "bool";
+    if (name.Length == 0 || !prop.TryGetProperty("value", out var value))
+        return null;
+    switch (kind)
+    {
+        case "bool":
+            return new BoolPropertyData(new FName(target, name))
+            {
+                Value = value.GetBoolean(),
+            };
+        case "int":
+            return new IntPropertyData(new FName(target, name))
+            {
+                Value = value.GetInt32(),
+            };
+        case "float":
+            return new FloatPropertyData(new FName(target, name))
+            {
+                Value = (float)value.GetDouble(),
+            };
+        case "name":
+            return new NamePropertyData(new FName(target, name))
+            {
+                Value = new FName(target, value.GetString() ?? ""),
+            };
+        default:
+            return null;
+    }
 }
 
 StructPropertyData MakeVectorStruct(UAsset target, string name,

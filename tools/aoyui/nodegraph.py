@@ -10,7 +10,8 @@ import json
 import core
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QBrush, QColor, QFont, QIntValidator, QPainter,
+                           QPainterPath, QPen)
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsScene,
@@ -33,6 +34,8 @@ KINDS = {
     "math": ("Math", ["a", "b"], ["value"], "#1e7f6b"),
     "bool": ("Boolean", ["a", "b"], ["value"], "#2d6a4f"),
     "cmp": ("Compare", ["a", "b"], ["value"], "#d35400"),
+    "input_io": ("Input IO", [], ["value"], "#7c3aed"),
+    "output_io": ("Output IO", ["exec"], [], "#b23c17"),
     "and": ("And", ["a", "b"], ["bool"], "#2d6a4f"),
     "or": ("Or", ["a", "b"], ["bool"], "#2d6a4f"),
     "not": ("Not", ["a"], ["bool"], "#2d6a4f"),
@@ -44,10 +47,13 @@ CONTROLS = {
     "math": "math",
     "bool": "bool",
     "cmp": "cmp",
+    "input_io": "input_io",
+    "output_io": "output_io",
 }
 
-VALUE_KINDS = ("constant", "int", "math", "bool", "cmp", "and", "or", "not")
-EXEC_KINDS = ("event", "if", "destroy", "call")
+VALUE_KINDS = ("constant", "int", "math", "bool", "cmp", "input_io",
+               "and", "or", "not")
+EXEC_KINDS = ("event", "if", "destroy", "output_io", "call")
 
 
 class PortItem(QGraphicsItem):
@@ -108,12 +114,20 @@ class NodeItem(QGraphicsObject):
         self.math_op = "add"
         self.bool_op = "and"
         self.cmp_op = "gt"
+        self.io_id = "1"
+        self.io_mode = "take"
+        self.io_amount_type = "float"
+        self.io_amount = "0"
         self.ports = []
         self.proxies = []
         self.type_combo = None
         self.value_edit = None
         self.bool_check = None
         self.op_combo = None
+        self.io_edit = None
+        self.mode_combo = None
+        self.amount_type_combo = None
+        self.amount_edit = None
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
@@ -123,6 +137,10 @@ class NodeItem(QGraphicsObject):
         self.control = CONTROLS.get(kind)
         if self.control == "constant":
             self.port_top = 74.0
+        elif self.control == "input_io":
+            self.port_top = 82.0
+        elif self.control == "output_io":
+            self.port_top = 108.0
         elif self.control:
             self.port_top = 58.0
         else:
@@ -169,7 +187,7 @@ class NodeItem(QGraphicsObject):
                 proxy.setPos(*pos)
                 self.proxies.append(proxy)
             self._const_type_changed()
-        else:
+        elif self.control in ("math", "bool", "cmp"):
             self.op_combo = QComboBox()
             if self.control == "math":
                 options = (("Add", "add"), ("Subtract", "subtract"),
@@ -193,6 +211,48 @@ class NodeItem(QGraphicsObject):
             proxy.setParentItem(self)
             proxy.setPos(10, 24)
             self.proxies.append(proxy)
+        elif self.control == "input_io":
+            self.io_edit = QLineEdit(self.io_id)
+            self.io_edit.setValidator(QIntValidator(1, 999999, self.io_edit))
+            self.amount_type_combo = QComboBox()
+            self.amount_type_combo.addItem("Float", "float")
+            self.amount_type_combo.addItem("Int", "int")
+            self.amount_type_combo.setCurrentIndex(
+                max(0, self.amount_type_combo.findData(self.io_amount_type)))
+            for widget, pos, width in (
+                    (self.io_edit, (10, 24), NODE_W - 20),
+                    (self.amount_type_combo, (10, 50), NODE_W - 20)):
+                widget.setStyleSheet(self.CONTROL_STYLE)
+                widget.setFixedWidth(int(width))
+                proxy = scene.addWidget(widget)
+                proxy.setParentItem(self)
+                proxy.setPos(*pos)
+                self.proxies.append(proxy)
+        elif self.control == "output_io":
+            self.io_edit = QLineEdit(self.io_id)
+            self.io_edit.setValidator(QIntValidator(1, 999999, self.io_edit))
+            self.mode_combo = QComboBox()
+            self.mode_combo.addItem("Take Power", "take")
+            self.mode_combo.addItem("Output Power", "output")
+            self.mode_combo.setCurrentIndex(
+                1 if self.io_mode == "output" else 0)
+            self.amount_type_combo = QComboBox()
+            self.amount_type_combo.addItem("Float", "float")
+            self.amount_type_combo.addItem("Int", "int")
+            self.amount_type_combo.setCurrentIndex(
+                max(0, self.amount_type_combo.findData(self.io_amount_type)))
+            self.amount_edit = QLineEdit(self.io_amount)
+            for widget, pos, width in (
+                    (self.io_edit, (10, 24), NODE_W - 20),
+                    (self.mode_combo, (10, 48), NODE_W - 20),
+                    (self.amount_type_combo, (10, 72), 58),
+                    (self.amount_edit, (74, 72), NODE_W - 84)):
+                widget.setStyleSheet(self.CONTROL_STYLE)
+                widget.setFixedWidth(int(width))
+                proxy = scene.addWidget(widget)
+                proxy.setParentItem(self)
+                proxy.setPos(*pos)
+                self.proxies.append(proxy)
 
     def _const_type_changed(self, *_args):
         if self.type_combo is None:
@@ -212,6 +272,14 @@ class NodeItem(QGraphicsObject):
                     "const_value": value}
         if self.control in ("math", "bool", "cmp"):
             return {"op": self.op_combo.currentData()}
+        if self.control == "input_io":
+            return {"io_id": self.io_edit.text().strip() or "1",
+                    "amount_type": self.amount_type_combo.currentData()}
+        if self.control == "output_io":
+            return {"io_id": self.io_edit.text().strip() or "1",
+                    "io_mode": self.mode_combo.currentData(),
+                    "amount_type": self.amount_type_combo.currentData(),
+                    "amount_value": self.amount_edit.text().strip() or "0"}
         return {}
 
     def restore_controls(self, data):
@@ -233,6 +301,27 @@ class NodeItem(QGraphicsObject):
             if self.op_combo is not None:
                 self.op_combo.setCurrentIndex(
                     max(0, self.op_combo.findData(value)))
+        elif self.control == "input_io":
+            self.io_id = str(data.get("io_id") or "1")
+            self.io_amount_type = str(data.get("amount_type") or "float")
+            if self.io_edit is not None:
+                self.io_edit.setText(self.io_id)
+                self.amount_type_combo.setCurrentIndex(
+                    max(0, self.amount_type_combo.findData(
+                        self.io_amount_type)))
+        elif self.control == "output_io":
+            self.io_id = str(data.get("io_id") or "1")
+            self.io_mode = str(data.get("io_mode") or "take")
+            self.io_amount_type = str(data.get("amount_type") or "float")
+            self.io_amount = str(data.get("amount_value") or "0")
+            if self.io_edit is not None:
+                self.io_edit.setText(self.io_id)
+                self.mode_combo.setCurrentIndex(
+                    1 if self.io_mode == "output" else 0)
+                self.amount_type_combo.setCurrentIndex(
+                    max(0, self.amount_type_combo.findData(
+                        self.io_amount_type)))
+                self.amount_edit.setText(self.io_amount)
 
     def boundingRect(self):
         return QRectF(-PORT_R, -2, NODE_W + PORT_R * 2, self.height + 4)
@@ -380,16 +469,17 @@ class NodeGraphDialog(QDialog):
         self.resize(900, 620)
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Wire <b>On Use</b> into <b>If</b> / <b>Destroy</b> / <b>Call</b>. "
-            "Feed conditions from <b>Compare</b>, <b>Boolean</b>, <b>Math</b> "
-            "and <b>Constant</b> nodes.")
+            "Wire <b>On Use</b> into <b>If</b> / <b>Destroy</b> / <b>Call</b> "
+            "or <b>Output IO</b>. Feed conditions from <b>Compare</b>, "
+            "<b>Boolean</b>, <b>Math</b>, <b>Constant</b> and <b>Input IO</b>.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         bar = QHBoxLayout()
         self.kind_combo = QComboBox()
         for kind in ("if", "destroy", "constant", "math", "bool", "cmp",
-                     "call", "int", "and", "or", "not"):
+                     "input_io", "output_io", "call", "int", "and", "or",
+                     "not"):
             self.kind_combo.addItem(KINDS[kind][0], kind)
         add_button = QPushButton("Add Node")
         add_button.clicked.connect(self.add_node)

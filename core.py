@@ -4283,7 +4283,8 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     built = build_kit_item(workspace, name, spec, root)
     logic = changes.get("logic")
     if logic:
-        apply_item_logic(workspace, name, logic, root)
+        apply_item_logic(workspace, name, logic, root,
+                         connectors=spec.get("connectors") or [])
     entry = {
         "id": name,
         "class_name": name,
@@ -4371,7 +4372,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
             pass
     built = build_kit_item(workspace, class_name, spec, root)
     if merged.get("logic"):
-        apply_item_logic(workspace, class_name, merged["logic"], root)
+        apply_item_logic(workspace, class_name, merged["logic"], root,
+                         connectors=merged.get("connectors") or [])
     entry.update({
         "asset_rel": built["it_rel"],
         "actor_rel": built["bp_rel"],
@@ -6263,10 +6265,25 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
 LOGIC_FUNCTION = "AOY_OnUse"
 
 
-def compile_logic_graph(graph: dict) -> dict:
-    """Compile the node graph into the body JSON AOYTrade understands."""
+def compile_logic_graph(graph: dict, io_types=None) -> dict:
+    """Compile the node graph into the body JSON AOYTrade understands.
+
+    ``io_types`` maps IO IDs to their type. When supplied, IO logic nodes must
+    point at a Cable Plug or Power IO.
+    """
     nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
     edges = graph.get("edges") or []
+    validate_io = io_types is not None
+    io_types = {str(key): str(value) for key, value in (io_types or {}).items()}
+
+    def check_io(node):
+        if not validate_io:
+            return
+        io_id = str(node.get("io_id") or "")
+        if io_types.get(io_id) not in ("cable_plug", "power_io"):
+            raise ValueError(
+                f"IO node {node.get('id')} needs the ID of a Cable Plug or "
+                "Power IO.")
 
     def source_of(node_id, port):
         for edge in edges:
@@ -6298,6 +6315,11 @@ def compile_logic_graph(graph: dict) -> dict:
         kind = node["kind"]
         if kind == "constant":
             return _constant(node)
+        if kind == "input_io":
+            check_io(node)
+            amount_type = str(node.get("amount_type") or "float")
+            return {"io_input": str(node.get("io_id") or ""),
+                    "type": "int" if amount_type == "int" else "float"}
         if kind == "int":
             return {"const": int(node.get("int_value", 1)), "type": "int"}
         if kind == "math":
@@ -6383,6 +6405,22 @@ def compile_logic_graph(graph: dict) -> dict:
         if kind == "destroy":
             return [{"destroy": True}] + exec_chain(
                 next_exec(node_id), depth + 1)
+        if kind == "output_io":
+            check_io(node)
+            amount_type = str(node.get("amount_type") or "float")
+            raw = str(node.get("amount_value") or "0").strip()
+            try:
+                amount = float(raw) if amount_type == "float" else int(raw)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Output IO node {node_id} has an invalid amount.") from exc
+            return [{"power_set": {
+                        "mode": ("output" if node.get("io_mode") == "output"
+                                 else "take"),
+                        "amount": {"const": amount,
+                                   "type": ("float" if amount_type == "float"
+                                            else "int")},
+                    }}] + exec_chain(next_exec(node_id), depth + 1)
         if kind == "call":
             return [{"call": node.get("value")}]
         if kind == "event":
@@ -6396,7 +6434,8 @@ def compile_logic_graph(graph: dict) -> dict:
 
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
-                     root: str | Path | None = None) -> dict:
+                     root: str | Path | None = None,
+                     connectors=None) -> dict:
     """Compile this item's logic graph into its Blueprint and bind On Use."""
     import tempfile
     workspace = _resolve_workspace(workspace_path, root)
@@ -6407,9 +6446,44 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     staged = mod_game_asset(workspace, rel, root)
     if not staged.is_file():
         raise FileNotFoundError(f"Item blueprint is missing: {rel}")
-    body = compile_logic_graph(graph)
+
+    io_types = None
+    if connectors is not None:
+        io_types = {}
+        for item in connectors or []:
+            try:
+                if len(item) > 8 and str(item[6]).strip():
+                    io_types[str(item[6])] = str(item[8] or "cable_plug")
+            except (TypeError, IndexError):
+                continue
+    body = compile_logic_graph(graph, io_types)
     if not body.get("ops"):
         return {"applied": False, "reason": "no operations"}
+
+    uses_power = any(str(node.get("kind")) in ("input_io", "output_io")
+                     for node in graph.get("nodes") or [])
+    component_file = None
+    if uses_power:
+        component_spec = {"components": [{
+            "name": "Power",
+            "class": "/Script/Astro/PowerComponent",
+            "props": [
+                {"name": "bIsGenerator", "type": "bool", "value": True},
+                {"name": "bIsLoad", "type": "bool", "value": True},
+                {"name": "ShouldReplicate", "type": "bool", "value": True},
+                {"name": "StorageCapacity", "type": "float", "value": 0.0},
+            ],
+        }]}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(component_spec, handle)
+            component_file = Path(handle.name)
+        try:
+            _aoytrade_json("bp-add-components", staged, component_file,
+                           timeout=300)
+        finally:
+            component_file.unlink(missing_ok=True)
+
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                      encoding="utf-8") as handle:
         json.dump(body, handle)
