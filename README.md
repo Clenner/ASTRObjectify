@@ -52,6 +52,13 @@ A cross-platform mod manager for **Astroneer**.
   it is added to the game's item lists through the mod loader's integrator.
   Astroneer only spends vanilla materials on crafting costs, so custom items
   cannot be used as recipe ingredients.
+- **Item IO and logic** &mdash; in **Edit Features**, paint faces, place power
+  cable sockets (IO points) with numeric IDs, and build an **On Use** logic
+  graph from If, Compare, Boolean, Math, Constant, Destroy, Call, Input IO and
+  Output IO nodes. Input IO reads the power available on the item's network;
+  Output IO outputs power or takes it from the network (per second) when the
+  logic runs. Items with IO connectors automatically get a power component so
+  cables join them to the power network.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

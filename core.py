@@ -4282,9 +4282,10 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
             spec["surface_source"] = str(baked)
     built = build_kit_item(workspace, name, spec, root)
     logic = changes.get("logic")
-    if logic:
-        apply_item_logic(workspace, name, logic, root,
-                         connectors=spec.get("connectors") or [])
+    connectors = spec.get("connectors") or []
+    if logic or connectors:
+        apply_item_logic(workspace, name, logic or {}, root,
+                         connectors=connectors)
     entry = {
         "id": name,
         "class_name": name,
@@ -4371,8 +4372,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         except OSError:
             pass
     built = build_kit_item(workspace, class_name, spec, root)
-    if merged.get("logic"):
-        apply_item_logic(workspace, class_name, merged["logic"], root,
+    if merged.get("logic") or merged.get("connectors"):
+        apply_item_logic(workspace, class_name, merged.get("logic") or {}, root,
                          connectors=merged.get("connectors") or [])
     entry.update({
         "asset_rel": built["it_rel"],
@@ -6533,14 +6534,16 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                     io_types[str(item[6])] = str(item[8] or "cable_plug")
             except (TypeError, IndexError):
                 continue
-    body = compile_logic_graph(graph, io_types)
-    if not body.get("ops"):
-        return {"applied": False, "reason": "no operations"}
+    graph = graph or {}
+    nodes = graph.get("nodes") or []
+    body = compile_logic_graph(graph, io_types) if nodes else {"ops": []}
 
     uses_power = any(str(node.get("kind")) in ("input_io", "output_io")
-                     for node in graph.get("nodes") or [])
-    component_file = None
-    if uses_power:
+                     for node in nodes)
+    # A cable socket only joins the power network when its item has a power
+    # component, so add one for any item with IOs, even without power logic.
+    if uses_power or connectors:
+        component_file = None
         component_spec = {"components": [{
             "name": "Power",
             "class": "/Script/Astro/PowerComponent",
@@ -6560,6 +6563,10 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                            timeout=300)
         finally:
             component_file.unlink(missing_ok=True)
+
+    if not body.get("ops"):
+        return {"applied": bool(uses_power or connectors),
+                "reason": "no operations"}
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                      encoding="utf-8") as handle:

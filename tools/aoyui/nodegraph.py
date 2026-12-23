@@ -471,7 +471,9 @@ class NodeGraphDialog(QDialog):
         hint = QLabel(
             "Wire <b>On Use</b> into <b>If</b> / <b>Destroy</b> / <b>Call</b> "
             "or <b>Output IO</b>. Feed conditions from <b>Compare</b>, "
-            "<b>Boolean</b>, <b>Math</b>, <b>Constant</b> and <b>Input IO</b>.")
+            "<b>Boolean</b>, <b>Math</b>, <b>Constant</b> and <b>Input IO</b>. "
+            "<b>Input IO</b> reads network power; <b>Output IO</b> outputs or "
+            "takes the chosen power per second when it runs.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 

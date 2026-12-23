@@ -446,8 +446,13 @@ cloned from a vanilla item (renamed copies do not load in game).</p>
       used for the catalog card and the placed item, at its authored size.</li>
   <li>Open <b>Edit Features...</b> to paint faces, place <b>IO</b> points and
       build the item's <b>Logic</b> graph. Each IO becomes a real power-cable
-      connector on the item so a cable can attach; it does not output power
-      yet.</li>
+      socket on the item, and items with any IO get a power component so
+      cables connect them to the power network. In Logic, an <b>Input IO</b>
+      node reads the power available on that network (use its numeric IO ID),
+      and an <b>Output IO</b> node either adds power (<b>Output Power</b>) or
+      drains it (<b>Take Power</b>) by the chosen amount per second when its
+      exec wire runs from <b>On Use</b>. The IO must be a <b>Cable Plug</b> or
+      <b>Power IO</b> with that ID.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
       stage the item (the first run can take a couple of minutes). The item
       is registered in the game's item lists and gets its own workspace tile
