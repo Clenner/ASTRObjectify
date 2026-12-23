@@ -467,6 +467,13 @@ else
     echo "           Set AOY_UE_CMD to the path of UE4Editor-Cmd if installed."
 fi
 
+if [ -f "$ROOT_DIR/local/kit_project.txt" ] || [ -f "$HOME/Astroneer Modding/ModdingKit-master/Astro.uproject" ] || [ -f "$ROOT_DIR/local/ModdingKit/Astro.uproject" ]; then
+    echo "[OK] Astroneer ModdingKit found (needed for custom items)."
+else
+    echo "[OPTIONAL] Astroneer ModdingKit not found (only needed for custom items)."
+    echo "           If it is installed elsewhere, use Advanced > Add Item in AOY and click Locate Astro.uproject."
+fi
+
 echo
 echo "Toolkit plugins are copied and enabled in local/AOYAssetProject."
 if [ "$CHECK_FAIL" -eq 0 ]; then

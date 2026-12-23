@@ -3960,7 +3960,7 @@ def item_editor_data(workspace_path=None,
     except (OSError, ValueError):
         categories = []
     if not categories:
-        category_dir = base / "CatalogCategories"
+        category_dir = content / "Items" / "ItemTypes" / "CatalogCategories"
         for path in sorted(category_dir.glob("*.uasset"),
                            key=lambda p: str(p).casefold()):
             stem = path.stem
@@ -5375,35 +5375,112 @@ def aoy_asset_project(root: str | Path | None = None) -> Path:
     return project.resolve()
 
 
+def _kit_project_from_path(value) -> Path | None:
+    """Resolve an Astro.uproject file or a folder containing one."""
+    if not value:
+        return None
+    try:
+        path = Path(str(value).strip().strip('"')).expanduser()
+        if path.is_dir():
+            path = path / "Astro.uproject"
+        elif path.suffix.lower() != ".uproject":
+            path = path / "Astro.uproject"
+        if path.is_file():
+            return path.resolve()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _kit_search_paths(base: Path) -> list[Path]:
+    """Common places the Astroneer ModdingKit is unpacked."""
+    home = Path.home()
+    roots = [
+        base / "local",
+        base.parent,
+        base.parent / "Astroneer Modding",
+        home / "Astroneer Modding",
+        home / "Documents" / "Astroneer Modding",
+        home / "Documents",
+        home / "Desktop",
+        home / "Downloads",
+        Path("C:/Astroneer Modding"),
+    ]
+    names = (
+        "ModdingKit", "ModdingKit-master", "ModdingKit-main",
+        "AstroneerModdingKit", "Astroneer ModdingKit",
+    )
+    found: list[Path] = []
+    seen: set[str] = set()
+
+    def add(candidate: Path) -> None:
+        key = str(candidate).lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(candidate)
+
+    for root in roots[:2]:
+        for name in names:
+            add(root / name / "Astro.uproject")
+    for root in roots:
+        for name in names:
+            add(root / name / "Astro.uproject")
+    # Also accept any kit-named folder directly under the usual roots.
+    for root in roots[2:]:
+        try:
+            if not root.is_dir():
+                continue
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and "kit" in child.name.lower():
+                    add(child / "Astro.uproject")
+        except OSError:
+            continue
+    return found
+
+
 def aoy_kit_project(root: str | Path | None = None) -> Path:
     """Path to the Astroneer ModdingKit project (game-aligned host project).
 
     Custom items must be real ``PhysicalItem``/``ItemType`` blueprints, and
     those parent classes only exist in the ModdingKit. The kit is resolved from
-    ``AOY_KIT_PROJECT``, the repo's ``local/kit_project.txt`` pointer, or a
-    ``local/ModdingKit`` checkout.
+    ``AOY_KIT_PROJECT``, the repo's ``local/kit_project.txt`` pointer, a
+    ``local/ModdingKit`` checkout, or common install folders (including
+    ``~/Astroneer Modding/ModdingKit-master``).
     """
     base = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
-    candidates: list[Path] = []
-    env = os.environ.get("AOY_KIT_PROJECT")
-    if env:
-        candidates.append(Path(env))
+    direct = [os.environ.get("AOY_KIT_PROJECT")]
     pointer = base / "local" / "kit_project.txt"
     if pointer.is_file():
         try:
-            text = pointer.read_text(encoding="utf-8").strip()
+            direct.append(pointer.read_text(encoding="utf-8").strip())
         except OSError:
-            text = ""
-        if text:
-            candidates.append(Path(text))
-    candidates.append(base / "local" / "ModdingKit" / "Astro.uproject")
-    for candidate in candidates:
-        candidate = candidate.expanduser().resolve()
+            pass
+    for value in direct:
+        found = _kit_project_from_path(value)
+        if found is not None:
+            return found
+    for candidate in _kit_search_paths(base):
         if candidate.is_file():
-            return candidate
+            return candidate.resolve()
     raise FileNotFoundError(
-        "Astroneer ModdingKit project was not found. Set AOY_KIT_PROJECT to "
-        "the kit's Astro.uproject, or write its path to local/kit_project.txt.")
+        "Astroneer ModdingKit project was not found. Install the ModdingKit, "
+        "or point AOY at its Astro.uproject.")
+
+
+def save_kit_project(project_path: str | Path,
+                     root: str | Path | None = None) -> Path:
+    """Remember the user's ModdingKit Astro.uproject in local/kit_project.txt."""
+    base = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
+    found = _kit_project_from_path(project_path)
+    if found is None or found.suffix.lower() != ".uproject":
+        raise ValueError(
+            "Pick the Astroneer ModdingKit's Astro.uproject file.")
+    if not found.name.lower().endswith(".uproject"):
+        raise ValueError("That is not an Unreal project file.")
+    local = base / "local"
+    local.mkdir(parents=True, exist_ok=True)
+    (local / "kit_project.txt").write_text(str(found), encoding="utf-8")
+    return found
 
 
 KIT_MOD_ROOT = "/Game/Mods/AOY"
@@ -6835,6 +6912,7 @@ def export_mesh_pskx(object_path: str, root=None, timeout: int = 600) -> Path:
 
 def _load_preview_mesh(mesh_path: str | Path):
     """Load triangles (N,3,3) from an .obj or .stl file for previewing."""
+    import struct
     import numpy as np
     data = Path(mesh_path).read_bytes()
     if str(mesh_path).lower().endswith(".pskx"):

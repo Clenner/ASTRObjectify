@@ -317,6 +317,16 @@ if exist "%UE_CMD%" (
 ) else (
     echo [OPTIONAL] Unreal Engine 4.27 editor not found ^(only needed for custom PNG mission icons^).
 )
+set "KIT_FOUND="
+if exist "%ROOT%local\kit_project.txt" set "KIT_FOUND=1"
+if not defined KIT_FOUND if exist "%USERPROFILE%\Astroneer Modding\ModdingKit-master\Astro.uproject" set "KIT_FOUND=1"
+if not defined KIT_FOUND if exist "%ROOT%local\ModdingKit\Astro.uproject" set "KIT_FOUND=1"
+if defined KIT_FOUND (
+    echo [OK] Astroneer ModdingKit found ^(needed for custom items^).
+) else (
+    echo [OPTIONAL] Astroneer ModdingKit not found ^(only needed for custom items^).
+    echo            If it is installed elsewhere, use Advanced ^> Add Item in AOY and click Locate Astro.uproject.
+)
 echo.
 echo Toolkit plugins are copied and enabled in local\AOYAssetProject.
 echo Plugins may still need compiling with UE 4.27 C++ build tools before use.

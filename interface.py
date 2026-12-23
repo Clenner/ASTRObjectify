@@ -461,9 +461,10 @@ only offer vanilla items as ingredients. Custom items are added to the game's
 item lists by the mod loader's integrator, so re-integrate the mod with
 AstroModLoader (or just start the game) before checking the catalog, and check
 a fresh world if the item does not show in an old save.</p>
-<p><b>Requires the Astroneer ModdingKit.</b> Set <b>AOY_KIT_PROJECT</b> to the
-kit's <code>Astro.uproject</code> (or write its path to
-<code>local/kit_project.txt</code>).</p>
+<p><b>Requires the Astroneer ModdingKit.</b> AOY looks for the kit in common
+folders (such as <code>Astroneer Modding/ModdingKit-master</code>). If it
+can't find it, clicking <b>Add Item...</b> asks you to pick the kit's
+<code>Astro.uproject</code> or open the setup guide.</p>
 
 <h3>Changed your mind?</h3>
 <ul>
@@ -5602,17 +5603,66 @@ class AOYWindow(QMainWindow):
         if item_id:
             self._item_builder(str(item_id))
 
+    def _locate_kit_project(self) -> bool:
+        """Help the user point AOY at the ModdingKit's Astro.uproject."""
+        if core.kit_available():
+            return True
+        guide_url = ("https://astroneermodding.readthedocs.io/en/latest/"
+                     "guides/kitSetup.html")
+        while True:
+            box = QMessageBox(self)
+            box.setWindowTitle("Astroneer ModdingKit Required")
+            box.setIcon(QMessageBox.Warning)
+            box.setText(
+                "Custom items are built in the Astroneer ModdingKit, and AOY "
+                "couldn't find it on this PC.")
+            box.setInformativeText(
+                "If you already installed the ModdingKit, click Locate "
+                "Astro.uproject... and pick the Astro.uproject inside the "
+                "ModdingKit folder (for example "
+                "C:\\Users\\You\\Astroneer Modding\\ModdingKit-master\\"
+                "Astro.uproject).\n\nIf you haven't installed it yet, click "
+                "Open Setup Guide.")
+            locate = box.addButton("Locate Astro.uproject...",
+                                   QMessageBox.AcceptRole)
+            guide = box.addButton("Open Setup Guide", QMessageBox.ActionRole)
+            box.addButton("Cancel", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == guide:
+                QDesktopServices.openUrl(QUrl(guide_url))
+                return False
+            if clicked != locate:
+                return False
+            start = Path.home() / "Astroneer Modding"
+            chosen, _selected = QFileDialog.getOpenFileName(
+                self, "Locate Astro.uproject",
+                str(start if start.is_dir() else Path.home()),
+                "Unreal project (Astro.uproject *.uproject);;All files (*)")
+            if not chosen:
+                return False
+            try:
+                core.save_kit_project(chosen)
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(
+                    self, "Astroneer ModdingKit Required",
+                    "That file could not be used as the ModdingKit:\n\n"
+                    f"{exc}\n\nPick the Astro.uproject inside the ModdingKit "
+                    "folder.")
+                continue
+            if core.kit_available():
+                return True
+            QMessageBox.warning(
+                self, "Astroneer ModdingKit Required",
+                "AOY still could not read that Astro.uproject. Pick the one "
+                "inside the ModdingKit folder (for example "
+                "Astroneer Modding\\ModdingKit-master\\Astro.uproject).")
+
     def _item_builder(self, item_id: str | None = None) -> None:
         """Create a custom item, or edit one that already exists."""
         if self.active_mod is None:
             return
-        if not core.kit_available():
-            QMessageBox.warning(
-                self, "Astroneer ModdingKit Required",
-                "Custom items are built in the Astroneer ModdingKit, which "
-                "could not be found.\n\nSet the AOY_KIT_PROJECT environment "
-                "variable to the kit's Astro.uproject, or write its path to "
-                "local/kit_project.txt, then reopen this dialog.")
+        if not core.kit_available() and not self._locate_kit_project():
             return
         progress = QProgressDialog(
             "Loading the item catalogue. This only happens once per session.",

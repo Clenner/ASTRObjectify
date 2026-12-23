@@ -65,8 +65,11 @@ A cross-platform mod manager for **Astroneer**.
 
 Custom mission icons use **Unreal Engine 4.27** (with its Python plugin) to
 import and cook PNG assets. **Custom items** additionally need the **Astroneer
-ModdingKit** &mdash; set `AOY_KIT_PROJECT` to its `Astro.uproject`, or write the
-path to `local/kit_project.txt`. Everything else works without Unreal.
+ModdingKit** &mdash; AOY looks for it in common folders such as
+`Astroneer Modding/ModdingKit-master`. If it can't find it, **Add Item...**
+lets you pick its `Astro.uproject` with **Locate Astro.uproject...** (this is
+saved to `local/kit_project.txt`); you can also set `AOY_KIT_PROJECT`.
+Everything else works without Unreal.
 
 ## Install
 
