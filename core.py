@@ -6281,6 +6281,13 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
 
     cooked = sorted(p for p in cooked_root.glob("*") if p.is_file()) \
         if cooked_root.is_dir() else []
+    # The cook command covers the whole mod package, so it also recooks every
+    # other item in the mod. Stage only this item's files; otherwise an earlier
+    # item's patched blueprint (connectors, power, logic) gets overwritten by
+    # its pristine freshly-cooked source.
+    own_file = re.compile(r"^" + re.escape(class_name)
+                          + r"(?:_|Mesh|Icon|Surface|Paint)")
+    cooked = [p for p in cooked if own_file.match(p.stem)]
     if not cooked:
         raise OSError("ModdingKit cooked no files for the custom item.")
 

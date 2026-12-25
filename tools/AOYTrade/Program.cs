@@ -1844,6 +1844,33 @@ catch (Exception ex)
     return 1;
 }
 
+// Dump the export table with preload dependency lists (diagnostics).
+if (command == "export-table")
+{
+    var rows = asset.Exports.Select((e, i) => new
+    {
+        index = i + 1,
+        name = e.ObjectName.ToString(),
+        cls = e.ClassIndex?.ToString() ?? "",
+        super = e.SuperIndex?.ToString() ?? "",
+        outer = e.OuterIndex?.Index ?? 0,
+        offset = e.SerialOffset,
+        size = e.SerialSize,
+        flags = e.ObjectFlags.ToString(),
+        forced = e.bForcedExport,
+        tpl = e.TemplateIndex?.ToString() ?? "",
+        sbs = e.SerializationBeforeSerializationDependencies.Select(x => x.Index).ToArray(),
+        cbs = e.CreateBeforeSerializationDependencies.Select(x => x.Index).ToArray(),
+        sbc = e.SerializationBeforeCreateDependencies.Select(x => x.Index).ToArray(),
+        cbc = e.CreateBeforeCreateDependencies.Select(x => x.Index).ToArray(),
+    });
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, uasset_len = new FileInfo(path).Length, exports = rows,
+    }));
+    return 0;
+}
+
 if (command == "exports")
 {
     var list = new List<object>();
@@ -4498,6 +4525,11 @@ if (command == "bp-add-child-slots")
         && parentEl.ValueKind == System.Text.Json.JsonValueKind.String
         && (parentEl.GetString() ?? "").Length > 0)
         parentName = parentEl.GetString()!;
+    bool parentNative = true;
+    if (settings.TryGetProperty("native", out var parentNativeEl)
+        && (parentNativeEl.ValueKind == System.Text.Json.JsonValueKind.True
+            || parentNativeEl.ValueKind == System.Text.Json.JsonValueKind.False))
+        parentNative = parentNativeEl.GetBoolean();
 
     string slotPackage = "/Game/Slots/PowerSlot_Body_Drilled";
     if (settings.TryGetProperty("slot_class", out var slotClassEl)
@@ -4571,6 +4603,11 @@ if (command == "bp-add-child-slots")
 
     var rootNodes = GetOrAddObjectArray(asset, scs, "RootNodes");
     var allNodes = GetOrAddObjectArray(asset, scs, "AllNodes");
+    var defaultChildSlot = EnsureDefaultObjectImport(asset,
+        "Default__ChildSlotComponent", "ChildSlotComponent", "/Script/Astro",
+        "/Script/Astro");
+    var defaultScsNodeSlot = EnsureDefaultObjectImport(asset,
+        "Default__SCS_Node", "SCS_Node", "/Script/Engine", "/Script/Engine");
 
     foreach (var nm in new[]
              {
@@ -4616,6 +4653,8 @@ if (command == "bp-add-child-slots")
         asset.Exports.Add(template);
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
+        WireComponentExport(template, childSlotClass, defaultChildSlot,
+            classIndex, new[] { slotClassRef });
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -4641,7 +4680,7 @@ if (command == "bp-add-child-slots")
                 },
                 new BoolPropertyData(new FName(asset, "bIsParentComponentNative"))
                 {
-                    Value = true,
+                    Value = parentNative,
                 },
                 MakeGuidStruct(asset, "VariableGuid", guid),
                 new NamePropertyData(new FName(asset, "InternalVariableName"))
@@ -4654,6 +4693,10 @@ if (command == "bp-add-child-slots")
         asset.AddNameReference(new FString(node.ObjectName.ToString()));
         asset.AddNameReference(new FString(varName));
         int nodeIndex = asset.Exports.Count;
+        WireScsNodeExport(node, new FPackageIndex(templateIndex), childSlotClass,
+            scsNodeClass, defaultScsNodeSlot, scsIndex);
+        AddPreloadDep(scs.CreateBeforeSerializationDependencies,
+            new FPackageIndex(nodeIndex));
 
         rootNodes.Value = rootNodes.Value
             .Append(new ObjectPropertyData(new FName(asset, "None"))
@@ -4798,8 +4841,8 @@ if (command == "bp-add-components")
     scs.Data ??= new List<PropertyData>();
     var scsNodeClass = EnsureAssetImport(asset, "/Script/Engine/SCS_Node",
         "Class", "/Script/CoreUObject");
-    var rootNodes = GetOrAddObjectArray(asset, scs, "RootNodes");
-    var allNodes = GetOrAddObjectArray(asset, scs, "AllNodes");
+    ArrayPropertyData? rootNodes = null;
+    ArrayPropertyData? allNodes = null;
     var usedVariables = new HashSet<string>(StringComparer.Ordinal);
     var usedExports = new HashSet<string>(
         asset.Exports.Select(e => e.ObjectName.ToString()), StringComparer.Ordinal);
@@ -4829,6 +4872,17 @@ if (command == "bp-add-components")
         if (className.Length == 0) continue;
         string desired = componentEl.TryGetProperty("name", out var nameEl)
             ? nameEl.GetString() ?? "" : "";
+        string componentParent = "Root";
+        if (componentEl.TryGetProperty("parent", out var componentParentEl)
+            && componentParentEl.ValueKind == System.Text.Json.JsonValueKind.String)
+            componentParent = componentParentEl.GetString() ?? "";
+        bool componentParentNative = true;
+        if (componentEl.TryGetProperty("native", out var componentNativeEl)
+            && (componentNativeEl.ValueKind == System.Text.Json.JsonValueKind.True
+                || componentNativeEl.ValueKind == System.Text.Json.JsonValueKind.False))
+            componentParentNative = componentNativeEl.GetBoolean();
+        if (componentParent.Length > 0)
+            asset.AddNameReference(new FString(componentParent));
         string baseName = System.Text.RegularExpressions.Regex.Replace(
             desired, "[^A-Za-z0-9_]", "_").Trim('_');
         if (baseName.Length == 0 || char.IsDigit(baseName[0]))
@@ -4854,6 +4908,15 @@ if (command == "bp-add-components")
         usedVariables.Add(varName);
         var componentClass = EnsureAssetImport(asset, className, "Class",
             "/Script/CoreUObject");
+        string[] classBits = className.Trim('/').Split('/');
+        string simpleClassName = classBits[^1];
+        string classPackagePath = classBits.Length > 1
+            ? "/" + string.Join('/', classBits[..^1]) : "/Script/CoreUObject";
+        var defaultObject = EnsureDefaultObjectImport(asset,
+            "Default__" + simpleClassName, simpleClassName, classPackagePath,
+            classPackagePath);
+        var defaultScsNode = EnsureDefaultObjectImport(asset,
+            "Default__SCS_Node", "SCS_Node", "/Script/Engine", "/Script/Engine");
 
         var templateData = new List<PropertyData>();
         if (componentEl.TryGetProperty("props", out var propsEl)
@@ -4878,6 +4941,8 @@ if (command == "bp-add-components")
         asset.Exports.Add(template);
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
+        WireComponentExport(template, componentClass, defaultObject,
+            classIndex, Array.Empty<FPackageIndex>());
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -4908,25 +4973,34 @@ if (command == "bp-add-components")
                 {
                     Value = new FPackageIndex(templateIndex),
                 },
-                new NamePropertyData(new FName(asset, "ParentComponentOrVariableName"))
-                {
-                    Value = new FName(asset, "Root"),
-                },
-                new BoolPropertyData(new FName(asset, "bIsParentComponentNative"))
-                {
-                    Value = true,
-                },
-                MakeGuidStruct(asset, "VariableGuid", guid),
-                new NamePropertyData(new FName(asset, "InternalVariableName"))
-                {
-                    Value = new FName(asset, varName),
-                },
             },
         };
+        if (componentParent.Length > 0)
+        {
+            node.Data.Add(new NamePropertyData(new FName(asset, "ParentComponentOrVariableName"))
+            {
+                Value = new FName(asset, componentParent),
+            });
+            node.Data.Add(new BoolPropertyData(new FName(asset, "bIsParentComponentNative"))
+            {
+                Value = componentParentNative,
+            });
+        }
+        node.Data.Add(MakeGuidStruct(asset, "VariableGuid", guid));
+        node.Data.Add(new NamePropertyData(new FName(asset, "InternalVariableName"))
+        {
+            Value = new FName(asset, varName),
+        });
         asset.Exports.Add(node);
         asset.AddNameReference(new FString(nodeName));
         asset.AddNameReference(new FString(varName));
         int nodeIndex = asset.Exports.Count;
+        WireScsNodeExport(node, new FPackageIndex(templateIndex), componentClass,
+            scsNodeClass, defaultScsNode, scsIndex);
+        AddPreloadDep(scs.CreateBeforeSerializationDependencies,
+            new FPackageIndex(nodeIndex));
+        rootNodes ??= GetOrAddObjectArray(asset, scs, "RootNodes");
+        allNodes ??= GetOrAddObjectArray(asset, scs, "AllNodes");
         rootNodes.Value = rootNodes.Value
             .Append(new ObjectPropertyData(new FName(asset, "None"))
             {
@@ -5353,11 +5427,15 @@ if (command == "bp-add-function")
         node.CodeOffset = (uint)offsets[Math.Min(target, body.Count)];
     int totalSize = offsets[^1];
 
+    var defaultFunction = EnsureDefaultObjectImport(asset,
+        "Default__Function", "Function", "/Script/CoreUObject",
+        "/Script/CoreUObject");
     var functionExport = new FunctionExport(classExport)
     {
         ObjectName = new FName(asset, fnName),
         OuterIndex = new FPackageIndex(classIndex),
         ClassIndex = functionClass,
+        TemplateIndex = defaultFunction,
         SuperStruct = new FPackageIndex(0),
         FunctionFlags = EFunctionFlags.FUNC_Public
             | EFunctionFlags.FUNC_BlueprintCallable,
@@ -5371,6 +5449,8 @@ if (command == "bp-add-function")
         ScriptBytecode = body.ToArray(),
         ScriptBytecodeSize = totalSize,
     };
+    AddPreloadDep(functionExport.CreateBeforeCreateDependencies,
+        new FPackageIndex(classIndex));
     asset.Exports.Add(functionExport);
     try
     {
@@ -6240,6 +6320,71 @@ FPackageIndex EnsureBlueprintClassImport(UAsset target, string packageOrObject)
         objectName += "_C";
     return EnsureAssetImport(target, packagePath + "/" + objectName,
         "BlueprintGeneratedClass", "/Script/Engine");
+}
+
+FPackageIndex EnsureDefaultObjectImport(UAsset target, string objectName,
+                                        string className, string classPackage,
+                                        string packagePath)
+{
+    FPackageIndex packageRef = new FPackageIndex(0);
+    for (int i = 0; i < target.Imports.Count; i++)
+    {
+        var imp = target.Imports[i];
+        if (imp.ClassName?.ToString() == "Package"
+            && imp.ObjectName.ToString() == packagePath)
+        {
+            packageRef = new FPackageIndex(-i - 1);
+            break;
+        }
+    }
+    if (packageRef.Index == 0)
+    {
+        packageRef = target.AddImport(new Import("/Script/CoreUObject", "Package",
+            new FPackageIndex(0), packagePath, false, target));
+    }
+    for (int i = 0; i < target.Imports.Count; i++)
+    {
+        var imp = target.Imports[i];
+        if (imp.ObjectName.ToString() == objectName
+            && imp.ClassName?.ToString() == className
+            && imp.OuterIndex.Index == packageRef.Index)
+            return new FPackageIndex(-i - 1);
+    }
+    return target.AddImport(new Import(classPackage, className, packageRef,
+        objectName, false, target));
+}
+
+void AddPreloadDep(List<FPackageIndex> list, FPackageIndex dep)
+{
+    if (dep == null || dep.Index == 0) return;
+    if (list.All(x => x.Index != dep.Index))
+        list.Add(dep);
+}
+
+void WireComponentExport(Export template, FPackageIndex componentClass,
+                         FPackageIndex defaultObject, int classIndex,
+                         FPackageIndex[] extraCreateDeps)
+{
+    template.TemplateIndex = defaultObject;
+    AddPreloadDep(template.SerializationBeforeSerializationDependencies,
+        new FPackageIndex(classIndex));
+    AddPreloadDep(template.SerializationBeforeCreateDependencies, componentClass);
+    AddPreloadDep(template.SerializationBeforeCreateDependencies, defaultObject);
+    foreach (var extra in extraCreateDeps)
+        AddPreloadDep(template.CreateBeforeSerializationDependencies, extra);
+    AddPreloadDep(template.CreateBeforeCreateDependencies, new FPackageIndex(classIndex));
+}
+
+void WireScsNodeExport(Export node, FPackageIndex templateRef,
+                       FPackageIndex componentClass, FPackageIndex scsNodeClass,
+                       FPackageIndex defaultScsNode, int scsIndex)
+{
+    node.TemplateIndex = defaultScsNode;
+    AddPreloadDep(node.CreateBeforeSerializationDependencies, templateRef);
+    AddPreloadDep(node.CreateBeforeSerializationDependencies, componentClass);
+    AddPreloadDep(node.SerializationBeforeCreateDependencies, scsNodeClass);
+    AddPreloadDep(node.SerializationBeforeCreateDependencies, defaultScsNode);
+    AddPreloadDep(node.CreateBeforeCreateDependencies, new FPackageIndex(scsIndex));
 }
 
 PropertyData? MakeComponentProp(UAsset target,
