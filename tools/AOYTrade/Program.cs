@@ -5286,6 +5286,7 @@ if (command == "bp-add-function")
 
     // A true/false variable on the item itself, saved with the game. It starts
     // out false.
+    var switchesOn = new HashSet<string>();
     UAssetAPI.Kismet.Bytecode.KismetExpression Switch(string name)
     {
         asset.AddNameReference(new FString(name));
@@ -5318,6 +5319,16 @@ if (command == "bp-add-function")
                     NativeBool = true,
                     Value = true,
                 }).ToArray();
+        // The item's defaults say which Toggles start on.
+        var defaults = asset.Exports.OfType<NormalExport>()
+            .First(e => e.ObjectName.ToString().StartsWith("Default__",
+                StringComparison.Ordinal));
+        defaults.Data.RemoveAll(p => p.Name.ToString() == name);
+        if (switchesOn.Contains(name))
+            defaults.Data.Add(new BoolPropertyData(new FName(asset, name))
+            {
+                Value = true,
+            });
         return new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
         {
             Variable = Pointer(classIndex, name),
@@ -5658,6 +5669,9 @@ if (command == "bp-add-function")
     {
         using var doc = System.Text.Json.JsonDocument.Parse(bodyJson,
             new System.Text.Json.JsonDocumentOptions { MaxDepth = 256 });
+        if (doc.RootElement.TryGetProperty("switches_on", out var startOn))
+            foreach (var name in startOn.EnumerateArray())
+                switchesOn.Add(name.GetString() ?? "");
         EmitOps(doc.RootElement.GetProperty("ops"));
     }
     else if (bodySpec == "gt-destroy")

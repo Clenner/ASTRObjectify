@@ -434,46 +434,98 @@ class LogicGraphTests(unittest.TestCase):
                      wire(7, "value", 6, "b")])
                 self.assertEqual(body["ops"][0]["if"]["a"], {
                     "only_if": {"const": True, "type": "bool"},
-                    "a": {"const": saved, "type": kind}, "type": kind})
+                    "a": {"const": saved, "type": kind},
+                    "else": {"const": type(saved)(), "type": kind},
+                    "type": kind})
 
-    BOOL = {"const": True, "type": "bool"}
+    def choose(self, kind, *sides):
+        """An If (node 2) on a Toggle, comparing or feeding what it passes."""
+        nodes = [node(2, "if"), node(3, "toggle")]
+        edges = [wire(3, "value", 2, "cond")]
+        for number, (pin, const_type, value) in enumerate(sides, 4):
+            nodes.append(node(number, "constant", const_type=const_type,
+                              const_value=value))
+            edges.append(wire(number, "value", 2, pin))
+        if kind == "io":
+            nodes.append(node(9, "io", io_id="1", io_mode="take"))
+            edges += [wire(1, "exec", 9, "exec"), wire(2, "any", 9, "amount")]
+        else:
+            nodes += [node(9, "destroy"), node(8, "constant", const_type="key",
+                                               const_value="J")]
+            edges += [wire(1, "exec", 9, "exec"), wire(2, "any", 1, "text"),
+                      wire(8, "value", 1, "key")]
+        return self.compile(nodes, edges)
 
-    def two_ifs(self, pin_node, pin, *extra_nodes, wires=(), values=None):
-        """Two texts (or others), each through its own If, into one pin."""
-        kind, first, second = values or ("str", "Open", "Close")
-        return self.compile(
+    TOGGLE = {"toggled": "AOYToggle3", "type": "bool"}
+
+    def test_an_if_picks_its_true_or_false_input(self):
+        amount = lambda *sides: self.choose("io", *sides)[
+            "ops"][0]["power_set"]["amount"]
+        self.assertEqual(
+            amount(("true", "int", "5"), ("false", "int", "9")),
+            {"only_if": self.TOGGLE, "a": {"const": 5, "type": "int"},
+             "else": {"const": 9, "type": "int"}, "type": "int"})
+        # An empty side is 0.
+        self.assertEqual(amount(("false", "float", "9"))["a"],
+                         {"const": 0.0, "type": "float"})
+        # A whole number next to a decimal one becomes decimal too.
+        mixed = amount(("true", "int", "5"), ("false", "float", "0.5"))
+        self.assertEqual([mixed["type"], mixed["a"]["type"],
+                          mixed["else"]["type"]], ["float"] * 3)
+        with self.assertRaisesRegex(ValueError, "same kind"):
+            amount(("true", "int", "5"), ("false", "str", "a"))
+        with self.assertRaisesRegex(ValueError, "True"):
+            amount()
+
+    def test_a_toggle_can_start_on(self):
+        body = self.compile(
+            [node(2, "toggle", starts_on=True), node(3, "toggle"),
+             node(4, "toggle", starts_on=False)],
+            [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec")])
+        self.assertEqual(body["switches_on"], ["AOYToggle2"])
+
+    def test_a_white_arrow_into_false_goes_on_when_it_is_false(self):
+        body = self.compile(
+            [node(2, "if"), node(3, "toggle"), node(4, "destroy")],
+            [wire(1, "exec", 2, "false"), wire(3, "value", 2, "cond"),
+             wire(2, "any", 4, "exec")])
+        self.assertEqual(body["ops"], [
+            {"if": {"bool": "not", "a": self.TOGGLE, "type": "bool"},
+             "then": [{"destroy": True}]}])
+
+    def test_the_use_text_switches_with_one_if(self):
+        body = self.choose("text", ("true", "str", "Turn off"),
+                           ("false", "str", "Turn on"))
+        prompt = body["prompt"]
+        self.assertEqual(prompt["text"], "[J] Turn on")
+        self.assertEqual(prompt["choices"], ["[J] Turn off", "[J] Turn on"])
+        self.assertEqual([step["then"][0] for step in body["tick_ops"][:2]],
+                         [{"prompt": 0}, {"prompt": 1}])
+        only_true = self.choose("text", ("true", "str", "Turn off"))["prompt"]
+        self.assertEqual(only_true["choices"], ["[J] Turn off", "[J] Use"])
+
+    def test_the_use_text_must_be_typed_in_somewhere(self):
+        with self.assertRaisesRegex(ValueError, "On Use"):
+            self.choose("text", ("true", "int", "1"), ("false", "int", "2"))
+
+    def test_several_ifs_saved_on_one_pin_become_a_chain(self):
+        body = self.compile(
             [node(2, "if", y=200), node(3, "if", y=0),
-             node(4, "constant", const_type=kind, const_value=first),
-             node(5, "constant", const_type=kind, const_value=second),
-             node(6, "toggle"), node(7, "toggle"), *extra_nodes],
+             node(4, "constant", const_type="str", const_value="Open"),
+             node(5, "constant", const_type="str", const_value="Close"),
+             node(6, "toggle"), node(7, "toggle")],
             [wire(4, "value", 2, "any"), wire(5, "value", 3, "any"),
              wire(6, "value", 2, "cond"), wire(7, "value", 3, "cond"),
-             wire(2, "any", pin_node, pin), wire(3, "any", pin_node, pin),
-             *wires])
+             wire(2, "any", 1, "text"), wire(3, "any", 1, "text")])
+        self.assertEqual(body["prompt"]["choices"], ["Close", "Open", "Use"])
 
-    def test_the_topmost_true_if_wins_when_several_feed_one_pin(self):
-        body = self.two_ifs(
-            8, "a", node(8, "cmp", op="eq"), node(9, "if"),
-            node(10, "destroy"),
-            node(11, "constant", const_type="int", const_value="1"),
-            values=("int", "1", "2"),
-            wires=[wire(11, "value", 8, "b"), wire(8, "value", 9, "cond"),
-                   wire(1, "exec", 9, "any"), wire(9, "any", 10, "exec")])
-        value = body["ops"][0]["if"]["a"]
-        self.assertEqual((value["only_if"]["toggled"], value["a"]["const"]),
-                         ("AOYToggle7", 2))
-        value = value["else"]
-        self.assertEqual((value["only_if"]["toggled"], value["a"]["const"]),
-                         ("AOYToggle6", 1))
-        self.assertNotIn("else", value)
-
-    def test_several_wires_need_ifs_and_one_kind_of_value(self):
-        with self.assertRaisesRegex(ValueError, "If"):
+    def test_two_values_in_one_pin_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "Several wires"):
             self.compile(
                 [node(2, "if"), node(3, "destroy"),
                  node(4, "constant", const_type="bool", const_value="true"),
                  node(5, "constant", const_type="bool", const_value="true")],
-                [wire(1, "exec", 2, "any"), wire(2, "any", 3, "exec"),
+                [wire(1, "exec", 2, "true"), wire(2, "any", 3, "exec"),
                  wire(4, "value", 2, "cond"), wire(5, "value", 2, "cond")])
 
     def test_two_white_arrows_can_lead_to_the_same_action(self):
@@ -481,32 +533,6 @@ class LogicGraphTests(unittest.TestCase):
             [node(2, "event", event="tick"), node(3, "destroy")],
             [wire(1, "exec", 3, "exec"), wire(2, "exec", 3, "exec")])
         self.assertEqual(body["ops"], body["tick_ops"])
-
-    def test_the_use_text_switches_between_ifs_while_playing(self):
-        body = self.two_ifs(1, "text", node(8, "destroy"),
-                            node(9, "constant", const_type="key",
-                                 const_value="J"),
-                            wires=[wire(9, "value", 1, "key"),
-                                   wire(1, "exec", 8, "exec")])
-        prompt = body["prompt"]
-        self.assertEqual(prompt["text"], "[J] Use")     # While none is true.
-        self.assertEqual(prompt["choices"],
-                         ["[J] Close", "[J] Open", "[J] Use"])
-        steps = body["tick_ops"][:3]
-        self.assertEqual([step["then"][0] for step in steps],
-                         [{"prompt": 0}, {"prompt": 1}, {"prompt": 2}])
-        # Showing one marks it as shown and the others as not.
-        self.assertEqual(
-            [[op["value"]["const"] for op in step["then"][1:]]
-             for step in steps],
-            [[True, False, False], [False, True, False], [False, False, True]])
-        self.assertIn("AOYToggle7", json.dumps(steps[0]["if"]))
-        self.assertNotIn("AOYToggle6", json.dumps(steps[0]["if"]))
-        self.assertIn("AOYToggle6", json.dumps(steps[1]["if"]))
-
-    def test_the_use_text_must_be_typed_in_somewhere(self):
-        with self.assertRaisesRegex(ValueError, "On Use"):
-            self.two_ifs(1, "text", values=("int", "1", "2"))
 
     def test_the_use_prompt_cannot_change_while_playing(self):
         with self.assertRaisesRegex(ValueError, "On Use"):

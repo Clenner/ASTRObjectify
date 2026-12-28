@@ -205,11 +205,12 @@ class LogicEditorTests(unittest.TestCase):
                 self.assertEqual(shown[0], "Remove wire")
                 self.assertEqual(editor.to_graph()["edges"], [])
 
-    def test_an_if_has_a_bool_and_an_any_in_and_an_any_out(self):
+    def test_an_if_has_a_bool_a_true_and_a_false_in_and_one_out(self):
         editor = self.make()
         check = editor.add_node_at("if", QPointF(0, 0))
         self.assertEqual([(p.name, p.is_input) for p in check.ports],
-                         [("cond", True), ("any", True), ("any", False)])
+                         [("cond", True), ("true", True), ("false", True),
+                          ("any", False)])
 
     def test_the_any_pins_become_what_is_plugged_in(self):
         editor = self.make()
@@ -217,8 +218,8 @@ class LogicEditorTests(unittest.TestCase):
         add = lambda kind: editor.add_node_at(kind, QPointF(0, 0))
         first, second, gone, value, sums = map(
             add, ("if", "if", "destroy", "constant", "math"))
-        into, out = first.port("any", True), first.port("any", False)
-        self.assertTrue(nodegraph.connect(out, second.port("any", True)))
+        into, out = first.port("true", True), first.port("any", False)
+        self.assertTrue(nodegraph.connect(out, second.port("true", True)))
         # White arrows go through both Ifs...
         self.assertTrue(nodegraph.connect(use.port("exec", False), into))
         self.assertTrue(second.port("any", False).is_exec)
@@ -260,29 +261,76 @@ class LogicEditorTests(unittest.TestCase):
             APP.processEvents()
         self.assertEqual(node.zValue(), below.zValue())
 
-    def test_several_ifs_can_feed_one_pin(self):
+    def test_both_sides_of_an_if_carry_the_same_sort_of_thing(self):
         editor = self.make()
         use = next(iter(editor._nodes.values()))
-        add = lambda kind: editor.add_node_at(kind, QPointF(0, 0))
-        words, other, first, second = map(
-            add, ("constant", "constant", "if", "if"))
-        for value in (words, other):
-            value.restore_controls({"const_type": "str", "const_value": "a"})
+        check = editor.add_node_at("if", QPointF(0, 0))
+        words = editor.add_node_at("constant", QPointF(0, 0))
+        words.restore_controls({"const_type": "str", "const_value": "a"})
+        value = words.port("value", False)
+        self.assertTrue(nodegraph.connect(value, check.port("true", True)))
+        self.assertFalse(nodegraph.connect(use.port("exec", False),
+                                           check.port("false", True)))
+        self.assertTrue(nodegraph.connect(value, check.port("false", True)))
+        self.assertEqual(len(value.edges), 2)
+
+    def test_several_ifs_saved_on_one_pin_open_as_a_chain(self):
+        edge = lambda a, b, c, d: {"from": [a, b], "to": [c, d]}
+        saved = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "use"},
+            {"id": 2, "kind": "if", "y": 200}, {"id": 3, "kind": "if", "y": 0},
+            {"id": 4, "kind": "constant", "const_type": "str",
+             "const_value": "a"}],
+            "edges": [edge(4, "value", 2, "any"), edge(4, "value", 3, "any"),
+                      edge(2, "any", 1, "text"), edge(3, "any", 1, "text")],
+        }).to_graph()
+        self.assertCountEqual(saved["edges"], [
+            edge(4, "value", 2, "true"), edge(4, "value", 3, "true"),
+            edge(2, "any", 3, "false"), edge(3, "any", 1, "text")])
+
+    def test_a_toggle_starts_off_unless_you_pick_on(self):
+        editor = self.make()
+        switch = editor.add_node_at("toggle", QPointF(0, 0))
+        self.assertEqual(switch.control_data(), {"starts_on": False})
+        switch.start_combo.setCurrentIndex(
+            switch.start_combo.findData(True))
+        again = self.make(editor.to_graph())
+        switch = next(n for n in again._nodes.values() if n.kind == "toggle")
+        self.assertEqual(switch.control_data(), {"starts_on": True})
+
+    def test_not_has_no_b_pin(self):
+        editor = self.make()
+        gate = editor.add_node_at("bool", QPointF(0, 0))
+        switch = editor.add_node_at("toggle", QPointF(0, 0))
+        b = gate.port("b", True)
+        pick = lambda op: gate.op_combo.setCurrentIndex(
+            gate.op_combo.findData(op))
+        for op in ("and", "or", "xor"):
+            pick(op)
+            self.assertTrue(b.isVisible())
+        nodegraph.connect(switch.port("value", False), b)
+        old = editor.to_graph()
+        pick("not")
+        self.assertFalse(b.isVisible())
+        self.assertEqual(editor.to_graph()["edges"], [])
+        # Also when opening an item saved with something still plugged in.
+        for saved in old["nodes"]:
+            if saved["kind"] == "bool":
+                saved["op"] = "not"
+        again = self.make(old)
+        gate = next(n for n in again._nodes.values() if n.kind == "bool")
+        self.assertFalse(gate.port("b", True).isVisible())
+        self.assertEqual(again.to_graph()["edges"], [])
+
+    def test_a_value_pin_keeps_one_wire(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        one = editor.add_node_at("if", QPointF(0, 0))
+        two = editor.add_node_at("if", QPointF(0, 0))
         text = use.port("text", True)
-        for value, check in ((words, first), (other, second)):
-            self.assertTrue(nodegraph.connect(value.port("value", False),
-                                              check.port("any", True)))
-            for _again in range(2):         # The same wire twice is one wire.
-                self.assertTrue(nodegraph.connect(check.port("any", False),
-                                                  text))
-        self.assertEqual(len(text.edges), 2)
-        saved = self.make(editor.to_graph()).to_graph()
-        self.assertEqual(len(saved["edges"]), 4)
-        # A plain value is always there, so it replaces them.
-        self.assertTrue(nodegraph.connect(words.port("value", False), text))
-        self.assertEqual(len(text.edges), 1)
-        self.assertTrue(nodegraph.connect(first.port("any", False), text))
-        self.assertEqual(len(text.edges), 1)
+        for check in (one, two):
+            self.assertTrue(nodegraph.connect(check.port("any", False), text))
+        self.assertEqual([wire.source.node for wire in text.edges], [two])
 
     def test_several_white_arrows_can_lead_to_one_action(self):
         editor = self.make()
@@ -297,9 +345,9 @@ class LogicEditorTests(unittest.TestCase):
         editor = self.make()
         one = editor.add_node_at("if", QPointF(0, 0))
         two = editor.add_node_at("if", QPointF(0, 0))
-        nodegraph.connect(one.port("any", False), two.port("any", True))
-        nodegraph.connect(two.port("any", False), one.port("any", True))
-        self.assertFalse(one.port("any", True).is_exec)
+        nodegraph.connect(one.port("any", False), two.port("true", True))
+        nodegraph.connect(two.port("any", False), one.port("true", True))
+        self.assertFalse(one.port("true", True).is_exec)
 
     def test_a_saved_white_arrow_if_still_opens(self):
         editor = self.make({"nodes": [
@@ -308,7 +356,7 @@ class LogicEditorTests(unittest.TestCase):
             "edges": [{"from": [2, "exec"], "to": [3, "exec"]},
                       {"from": [1, "exec"], "to": [2, "exec"]}]})
         self.assertCountEqual(editor.to_graph()["edges"], [
-            {"from": [1, "exec"], "to": [2, "any"]},
+            {"from": [1, "exec"], "to": [2, "true"]},
             {"from": [2, "any"], "to": [3, "exec"]}])
 
     def test_a_key_value_only_plugs_into_the_key_pin(self):

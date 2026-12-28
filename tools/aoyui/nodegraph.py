@@ -39,7 +39,7 @@ CATALOG = (
          "label": "On Tick — every frame (gives dt, seconds since last frame)"},
     )),
     ("Actions — things the item does", (
-        {"kind": "if", "label": "If — only let something through while a true/false is true"},
+        {"kind": "if", "label": "If — pick one of two things with a true/false"},
         {"kind": "destroy", "label": "Destroy Item — remove this item from the world"},
         {"kind": "toggle",
          "label": "Toggle — switch between on and off each time it runs"},
@@ -65,7 +65,7 @@ IO_TYPES = {
 # kind -> (title, inputs, outputs, header colour)
 KINDS = {
     "event": ("Event", [], ["exec"], "#b03a2e"),
-    "if": ("If", ["cond", "any"], ["any"], "#3d6fa8"),
+    "if": ("If", ["cond", "true", "false"], ["any"], "#3d6fa8"),
     "destroy": ("Destroy Item", ["exec"], [], "#a94442"),
     "toggle": ("Toggle", ["exec"], ["exec", "value"], "#9b59b6"),
     "call": ("Call", ["exec"], [], "#a94442"),
@@ -89,7 +89,8 @@ EVENT_PORTS = {
                   ("dt", "Seconds since last frame", "float")]),
 }
 PORT_LAYOUT = {
-    "if": ([("cond", "If this is true", "bool"), ("any", "Any", "any")],
+    "if": ([("cond", "Check (true/false)", "bool"), ("true", "True", "any"),
+            ("false", "False", "any")],
            [("any", "Any", "any")]),
     "destroy": ([("exec", "", "exec")], []),
     "toggle": ([("exec", "", "exec")],
@@ -119,6 +120,7 @@ CONTROLS = {
     "bool": "bool",
     "cmp": "cmp",
     "io": "io",
+    "toggle": "toggle",
 }
 
 PIN_COLORS = {
@@ -137,7 +139,7 @@ HELP = {
         "On Use",
         "Runs once every time the player uses this item. Plug in a Text to "
         "change the word USE, and a Key to change which button they press. "
-        "Send several Texts through Ifs to switch the word while playing. "
+        "Send two Texts through an If to switch the word while playing. "
         "Leave both empty for the normal USE."),
     ("event", "tick"): (
         "On Tick",
@@ -146,19 +148,18 @@ HELP = {
         "you want something to change smoothly over time."),
     "if": (
         "If",
-        "Passes whatever you plug into Any on to its other side, but only "
-        "while 'If this is true' is true. Any takes a white arrow or a value. "
-        "While it's false, a white arrow stops there and a value becomes 0, "
-        "false or empty. Wire several Ifs into one pin to choose between "
-        "values: the topmost one that's true wins."),
+        "Picks one of two things. While Check is true, whatever is plugged "
+        "into True comes out of Any; while it's false, it's whatever is "
+        "plugged into False. They take values or white arrows. An empty side "
+        "gives 0, false or no text, and stops a white arrow."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
         "only disappears when your condition is met."),
     "toggle": (
         "Toggle",
-        "A switch. It starts off (false), and each time the white arrow "
-        "reaches it, it flips. Plug 'Is on' into an If to do something only "
+        "A switch. Pick whether it starts on (true) or off (false); each time "
+        "the white arrow reaches it, it flips. Plug 'Is on' into an If to do something only "
         "while it's on."),
     "io": (
         "IO",
@@ -494,6 +495,7 @@ class NodeItem(QGraphicsObject):
         self.bool_check = None
         self.key_button = None
         self.op_combo = None
+        self.start_combo = None
         self.io_combo = None
         self.mode_combo = None
         self.ios = []
@@ -523,6 +525,7 @@ class NodeItem(QGraphicsObject):
             "math": 1,
             "bool": 1,
             "cmp": 1,
+            "toggle": 1,
         }.get(self.control, 0)
         self.controls_top = (self.port_top + self.row_count * ROW_H
                              + (6.0 if control_rows else 0.0))
@@ -612,6 +615,11 @@ class NodeItem(QGraphicsObject):
                 max(0, self.op_combo.findData(current)))
             self.op_combo.currentIndexChanged.connect(self._op_changed)
             self._add_control(scene, self.op_combo, 10, self._row_y(0), w)
+        elif self.control == "toggle":
+            self.start_combo = NodeCombo()
+            self.start_combo.addItem("Starts off", False)
+            self.start_combo.addItem("Starts on", True)
+            self._add_control(scene, self.start_combo, 10, self._row_y(0), w)
         elif self.control == "io":
             self._build_io_widget(scene, row=0)
             self.mode_combo = NodeCombo()
@@ -667,7 +675,19 @@ class NodeItem(QGraphicsObject):
             self.scene().update()
         self.update()
 
+    def show_needed_pins(self):
+        """NOT only looks at one thing, so it has no B pin."""
+        if self.kind != "bool" or self.op_combo is None:
+            return
+        pin = self.port("b", True)
+        needed = self.op_combo.currentData() != "not"
+        if not needed:
+            for edge in list(pin.edges):
+                disconnect(edge)
+        pin.setVisible(needed)
+
     def _op_changed(self, *_args):
+        self.show_needed_pins()
         self._pins_changed()
         if self.dialog is not None and self.isSelected():
             self.dialog.show_help_for(self)
@@ -749,6 +769,8 @@ class NodeItem(QGraphicsObject):
                     "const_value": value}
         if self.control in ("math", "bool", "cmp"):
             return {"op": self.op_combo.currentData()}
+        if self.control == "toggle":
+            return {"starts_on": bool(self.start_combo.currentData())}
         if self.control == "io":
             return {"io_id": self.current_io_id(),
                     "io_mode": self.mode_combo.currentData()}
@@ -779,6 +801,8 @@ class NodeItem(QGraphicsObject):
                     self.op_combo.addItem(value, value)
                     index = self.op_combo.count() - 1
                 self.op_combo.setCurrentIndex(index)
+        elif self.control == "toggle":
+            self.start_combo.setCurrentIndex(1 if data.get("starts_on") else 0)
         elif self.control == "io":
             if "io_id" in data:
                 target = str(data.get("io_id") or "").strip()
@@ -1060,7 +1084,7 @@ class NodeView(QGraphicsView):
 
 
 def through_ifs(port, ignore=()):
-    """Follow wires through Ifs: their Any pins, and the real pins beyond."""
+    """Follow wires through Ifs: their open pins, and the real pins beyond."""
     pins, ends, waiting = [], [], [port]
     while waiting:
         pin = waiting.pop()
@@ -1070,7 +1094,8 @@ def through_ifs(port, ignore=()):
             ends.append(pin)
             continue
         pins.append(pin)
-        waiting.append(pin.node.port("any", not pin.is_input))
+        waiting += [other for other in pin.node.ports
+                    if other.pin_kind == "any"]
         waiting += [edge.source if pin.is_input else edge.target
                     for edge in pin.edges if edge not in ignore]
     return pins, ends
@@ -1106,12 +1131,9 @@ def connect(source, target):
         for edge in list(source.edges):
             disconnect(edge)
     for edge in list(target.edges):
-        # Any number of arrows can lead to one place. Values only share a pin
-        # when Ifs decide which one gets through.
-        shares = flow_of(edge.source) == flow_of(source) and (
-            flows == {"exec"} or flows != {"key"}
-            and edge.source.pin_kind == source.pin_kind == "any")
-        if edge.source is source or not shares:
+        # Any number of arrows can lead to one place; a value pin takes one.
+        if (edge.source is source or flows != {"exec"}
+                or flow_of(edge.source) != "exec"):
             disconnect(edge)
     edge = EdgeItem(source, target)
     if source.node.scene() is not None:
@@ -1354,7 +1376,7 @@ class NodeGraphDialog(QDialog):
             node.int_value = int(data.get("int_value", 1))
             node.restore_controls(item_data)
             mapping[int(data["id"])] = (raw_kind, node)
-        for edge in graph.get("edges") or []:
+        for edge in core.logic_edges(graph):
             try:
                 src_raw, src = mapping[int(edge["from"][0])]
                 _dst_raw, dst = mapping[int(edge["to"][0])]
@@ -1364,17 +1386,14 @@ class NodeGraphDialog(QDialog):
             if src_raw in ("and", "or", "not") and src_port_name == "bool":
                 src_port_name = "value"
             dst_port_name = str(edge["to"][1])
-            # An If had white arrow pins before it had Any pins.
-            if src.kind == "if" and src_port_name == "exec":
-                src_port_name = "any"
-            if dst.kind == "if" and dst_port_name == "exec":
-                dst_port_name = "any"
             source_port = src.port(src_port_name, False)
             target_port = dst.port(dst_port_name, True)
             if source_port and target_port:
                 connect(source_port, target_port)
         for data in _iter_nodes(graph):
             self._wire_typed_amount(data, mapping[int(data["id"])][1])
+        for node in self._nodes.values():
+            node.show_needed_pins()
 
     def _wire_typed_amount(self, data, node):
         """IO amounts were typed into the node once; make it a Value."""

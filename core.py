@@ -6411,8 +6411,8 @@ NODE_TITLES = {
 
 PORT_TITLES = {
     "exec": "the white arrow pin",
-    "cond": "the 'If this is true' pin",
-    "any": "the 'Any' pin",
+    "cond": "its Check pin. Plug in something true/false, like a Compare",
+    "true": "its True or False pin",
     "amount": "its Amount pin. Plug in a Value set to a number",
     "a": "pin A",
     "b": "pin B",
@@ -6508,24 +6508,64 @@ def _prompt_switch(choices: list) -> list:
     return ops
 
 
+def logic_edges(graph: dict) -> list:
+    """The graph's wires, with those from older versions brought up to date.
+
+    An If once had white arrow pins, then a single Any input; both are its
+    True input now. Several Ifs could share one value pin, where the topmost
+    true one won: they become a chain through their False inputs.
+    """
+    nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
+
+    def is_if(node_id):
+        return nodes.get(node_id, {}).get("kind") == "if"
+
+    edges = []
+    for edge in graph.get("edges") or []:
+        start, end = list(edge["from"]), list(edge["to"])
+        if is_if(start[0]) and start[1] == "exec":
+            start[1] = "any"
+        if is_if(end[0]) and end[1] in ("exec", "any"):
+            end[1] = "true"
+        edges.append({"from": start, "to": end})
+
+    def is_arrow(ref, seen=()):
+        if not is_if(ref[0]):
+            return ref[1] == "exec"
+        return ref[0] not in seen and any(
+            is_arrow(edge["from"], (*seen, ref[0])) for edge in edges
+            if edge["to"][0] == ref[0] and edge["to"][1] != "cond")
+
+    pins = {}
+    for edge in edges:
+        pins.setdefault(tuple(edge["to"]), []).append(edge)
+    for shared in pins.values():
+        if len(shared) < 2 or not all(
+                is_if(edge["from"][0]) and not is_arrow(edge["from"])
+                and (edge["from"][0], "false") not in pins
+                for edge in shared):
+            continue
+        shared.sort(key=lambda edge: (
+            float(nodes[edge["from"][0]].get("y") or 0),
+            float(nodes[edge["from"][0]].get("x") or 0), edge["from"][0]))
+        for above, below in zip(shared, shared[1:]):
+            below["to"] = [above["from"][0], "false"]
+    return edges
+
+
 def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     """Compile the node graph into the body JSON AOYTrade understands.
 
     Returns ``{"ops": [...], "tick_ops": [...], "prompt": ...}``: ``ops`` is
     the bytecode chain for the On Use event and ``tick_ops`` for the On Tick
     event. ``prompt`` replaces the game's USE prompt, or is None to keep it.
+    ``switches_on`` names the Toggles that start on.
     An On Use with its own key is checked for on every tick instead.
     ``io_ids`` lists the item's IO numbers. When supplied, IO logic nodes must
     point at one of them.
     """
     nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
-    # An If used to have white arrow pins of its own; now they are its Any pins.
-    edges = [
-        {end: [edge[end][0], "any"]
-         if edge[end][1] == "exec"
-         and nodes.get(edge[end][0], {}).get("kind") == "if"
-         else list(edge[end]) for end in ("from", "to")}
-        for edge in graph.get("edges") or []]
+    edges = logic_edges(graph)
     validate_io = io_ids is not None
     io_ids = {str(value) for value in io_ids or ()}
 
@@ -6545,14 +6585,21 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 f"item has no IO with that ID. Add one in the Model tab or "
                 "pick a different IO.")
 
+    def plugged_in(node_id, port):
+        return any(edge["to"] == [node_id, port] for edge in edges)
+
     def source_of(node_id, port):
-        for edge in edges:
-            if edge["to"] == [node_id, port]:
-                return edge["from"]
-        node = nodes.get(node_id, {})
+        found = [edge["from"] for edge in edges
+                 if edge["to"] == [node_id, port]]
+        if len(found) > 1:
+            raise ValueError(
+                "Several wires go into one value pin. Use an If to choose "
+                "between two values.")
+        if found:
+            return found[0]
         raise ValueError(
-            f"The {title_of(node)} node has nothing connected to "
-            f"{PORT_TITLES.get(port, port)}.")
+            f"The {title_of(nodes.get(node_id, {}))} node has nothing "
+            f"connected to {PORT_TITLES.get(port, port)}.")
 
     def _constant(node):
         kind = str(node.get("const_type") or "int").lower()
@@ -6592,34 +6639,35 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         finally:
             open_values.pop()
 
-    def sources_of(node_id, port):
-        """What is wired into a pin, from the top of the canvas down."""
-        found = [edge["from"] for edge in edges
-                 if edge["to"] == [node_id, port]]
-        if not found:
-            source_of(node_id, port)            # Explains what is missing.
-        found.sort(key=lambda ref: (float(nodes[ref[0]].get("y") or 0),
-                                    float(nodes[ref[0]].get("x") or 0), ref[0]))
-        if len(found) > 1 and any(nodes[ref[0]]["kind"] != "if"
-                                  for ref in found):
-            raise ValueError(
-                "Several wires go into one value pin. That only works when "
-                "each of them comes out of an If, so it's clear which to use.")
-        return found
-
     def input_value(node_id, port):
-        """A pin's value; of several Ifs, the topmost one that is true."""
-        result = None
-        for ref in reversed(sources_of(node_id, port)):
-            value = value_expr(ref)
-            if result is not None:
-                if value["type"] != result["type"]:
-                    raise ValueError(
-                        "The Ifs wired into the same pin must all pass on the "
-                        "same kind of value.")
-                value = {**value, "else": result}
-            result = value
-        return result
+        return value_expr(source_of(node_id, port))
+
+    def picked_value(node_id):
+        """What an If passes on: its True or its False input."""
+        sides = [input_value(node_id, side) if plugged_in(node_id, side)
+                 else None for side in ("true", "false")]
+        if sides == [None, None]:
+            source_of(node_id, "true")          # Explains what is missing.
+        types = {side["type"] for side in sides if side}
+        if "key" in types:
+            raise ValueError(
+                "On Use's key is fixed when the item is built, so it "
+                "can't go through an If. Plug the Key straight in.")
+        if types == {"int", "float"}:
+            # Next to a decimal number, a whole one counts as decimal too.
+            sides = [side if side["type"] == "float" else
+                     {"math": "multiply", "a": side, "type": "float",
+                      "b": {"const": 1.0, "type": "float"}} for side in sides]
+            types = {"float"}
+        if len(types) > 1:
+            raise ValueError(
+                "An If needs the same kind of value on its True and False "
+                "pins, like two numbers or two texts.")
+        kind = types.pop()
+        empty = {"const": {"int": 0, "float": 0.0, "bool": False}.get(kind, ""),
+                 "type": kind}
+        return {"only_if": if_condition(node_id), "a": sides[0] or empty,
+                "else": sides[1] or empty, "type": kind}
 
     def node_value(ref):
         node_id, _port = ref
@@ -6638,13 +6686,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         if kind == "constant":
             return _constant(node)
         if kind == "if":
-            passed = input_value(node_id, "any")
-            if passed["type"] == "key":
-                raise ValueError(
-                    "On Use's key is fixed when the item is built, so it "
-                    "can't go through an If. Plug the Key straight in.")
-            return {"only_if": if_condition(node_id), "a": passed,
-                    "type": passed["type"]}
+            return picked_value(node_id)
         if kind in ("io", "input_io"):
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")
@@ -6733,13 +6775,13 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         condition = input_value(node_id, "cond")
         if condition["type"] != "bool":
             raise ValueError(
-                "An If node needs a true/false value on its 'If this is "
-                "true' pin. Plug a Compare node into it.")
+                "An If node needs a true/false value on its Check pin. "
+                "Plug a Compare node into it.")
         return condition
 
     def io_amount(node_id, node):
-        if (node.get("amount_value") is not None and not any(
-                edge["to"] == [node_id, "amount"] for edge in edges)):
+        if (node.get("amount_value") is not None
+                and not plugged_in(node_id, "amount")):
             # Older saves have the amount typed into the node.
             kind = "int" if node.get("amount_type") == "int" else "float"
             try:
@@ -6776,17 +6818,21 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 raise ValueError(
                     "The white arrow wires go in a loop. Remove one of them.")
             visited.add(node_id)
-            step, stop = exec_step(node_id, depth, visited)
+            step, stop = exec_step(ref, depth, visited)
             ops += step
             ref = None if stop else next_exec(node_id)
         return ops
 
-    def exec_step(node_id, depth, visited):
+    def exec_step(ref, depth, visited):
         """One action's ops, and whether the chain ends there."""
+        node_id, pin = ref
         node = nodes[node_id]
         kind = node["kind"]
         if kind == "if":
-            return [{"if": if_condition(node_id),
+            condition = if_condition(node_id)
+            if pin == "false":
+                condition = {"bool": "not", "a": condition, "type": "bool"}
+            return [{"if": condition,
                      "then": exec_chain(next_exec(node_id), depth + 1,
                                          visited)}], True
         if kind == "destroy":
@@ -6830,34 +6876,35 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             raise ValueError(
                 f"On Use needs a {title} on its '{title}' pin. Plug in a Value "
                 f"node set to {title}"
-                + (", straight or through Ifs." if wanted == "str" else "."))
+                + (", straight or through an If." if wanted == "str" else "."))
         return str(value["const"]).strip()
 
     def text_choices(node_id, pin, passed=()):
-        """The texts that can reach a pin: ([conditions], text)."""
+        """Every text that can reach a pin: ([conditions], text)."""
         if node_id in passed:
             raise ValueError("Some Ifs are wired in a loop.")
+        ref = source_of(node_id, pin)
+        if nodes[ref[0]]["kind"] != "if":
+            return [([], typed_in(ref, "str", "Text"))]
+        if not (plugged_in(ref[0], "true") or plugged_in(ref[0], "false")):
+            source_of(ref[0], "true")           # Explains what is missing.
+        condition = if_condition(ref[0])
         found = []
-        for ref in sources_of(node_id, pin):
-            if nodes[ref[0]]["kind"] == "if":
-                condition = if_condition(ref[0])
-                found += [([condition] + rest, text) for rest, text in
-                          text_choices(ref[0], "any", (*passed, node_id))]
-            else:
-                found.append(([], typed_in(ref, "str", "Text")))
+        for side, test in (("true", condition), (
+                "false", {"bool": "not", "a": condition, "type": "bool"})):
+            # An empty side shows the usual USE.
+            found += [([test] + rest, words) for rest, words in (
+                text_choices(ref[0], side, (*passed, node_id))
+                if plugged_in(ref[0], side) else [([], "")])]
         return found
 
-    def plugged_in(pin):
-        return bool(use_events) and any(
-            edge["to"] == [use_events[0]["id"], pin] for edge in edges)
-
-    choices = (text_choices(use_events[0]["id"], "text")
-               if plugged_in("text") else [])
-    # What shows while no If is true: a text without one, or the usual USE.
-    text = next((words for tests, words in choices if not tests), "")
-    choices = [choice for choice in choices if choice[0]]
-    key = (typed_in(sources_of(use_events[0]["id"], "key")[0], "key", "Key")
-           if plugged_in("key") else None)
+    use_id = use_events[0]["id"] if use_events else None
+    # The last text needs no conditions: it's what is left without the others.
+    *choices, (_tests, text) = (
+        text_choices(use_id, "text") if plugged_in(use_id, "text")
+        else [([], "")])
+    key = (typed_in(source_of(use_id, "key"), "key", "Key")
+           if plugged_in(use_id, "key") else None)
     if key is not None and key not in LOGIC_KEYS:
         raise ValueError(
             "On Use has a Key plugged in, but no key was chosen. Click the "
@@ -6882,7 +6929,10 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         prompt["choices"].append(prompt["text"])
         tick_ops = _prompt_switch(
             [tests for tests, _words in choices]) + tick_ops
-    return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt}
+    return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt,
+            "switches_on": [f"AOYToggle{node_id}" for node_id, node in
+                            nodes.items() if node.get("kind") == "toggle"
+                            and node.get("starts_on")]}
 
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
@@ -6959,7 +7009,9 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
             data_file.unlink(missing_ok=True)
 
     def build_function(name, ops):
-        return with_file({"ops": ops}, "bp-add-function", name)
+        return with_file(
+            {"ops": ops, "switches_on": body.get("switches_on") or []},
+            "bp-add-function", name)
 
     if prompt:
         with_file(prompt, "bp-set-prompt")
