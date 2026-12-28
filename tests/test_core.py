@@ -393,6 +393,25 @@ class LogicGraphTests(unittest.TestCase):
         self.assertEqual(body["tick_ops"][0]["if"],
                          {"toggled": first["toggle"], "type": "bool"})
 
+    def test_the_io_amount_comes_in_through_a_pin(self):
+        io = node(2, "io", io_id="1", io_mode="take")
+        body = self.compile(
+            [io, node(3, "math", op="multiply"),
+             node(4, "constant", const_type="int", const_value="5"),
+             node(5, "constant", const_type="float", const_value="0.5")],
+            [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "amount"),
+             wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
+        power = body["ops"][0]["power_set"]
+        self.assertEqual(power["mode"], "take")
+        self.assertEqual((power["amount"]["math"], power["amount"]["type"]),
+                         ("multiply", "float"))
+        with self.assertRaisesRegex(ValueError, "Amount"):
+            self.compile([io], [wire(1, "exec", 2, "exec")])
+        with self.assertRaisesRegex(ValueError, "number"):
+            self.compile(
+                [io, node(3, "constant", const_type="str", const_value="5")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "amount")])
+
     def test_an_if_passes_on_whatever_is_plugged_into_any(self):
         yes = node(3, "constant", const_type="bool", const_value="true")
         body = self.compile(

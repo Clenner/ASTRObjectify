@@ -80,7 +80,7 @@
   from **On Use** (when the player uses the item; plug in a **Text** or a **Key**
   to change what the prompt says and which button it waits for) and/or **On Tick** (every
   frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
-  **IO** (pick a cable plug to give, take or read power), **Toggle** (an on/off
+  **IO** (pick a cable plug to give, take or read power; plug the amount in), **Toggle** (an on/off
   switch that flips each time it runs), **If** (passes any wire
   on while its true/false is true; wire several into one pin to choose between
   values, even the On Use text), **Compare**,

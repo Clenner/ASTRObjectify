@@ -539,7 +539,7 @@ editable.</p>
       seconds since the last frame). Plug a <b>Text</b> into <b>On Use</b> to
       change the word USE, and a <b>Key</b> to change which key or mouse button
       it waits for. The <b>IO</b> node uses the IO you pick: a cable plug can
-      give or take the chosen amount of power per second, and tells you how
+      give or take the <b>Amount</b> plugged into it per second, and tells you how
       much is available. All cable plugs on one item share the same power.
       To remove a wire, right-click it or drag it off its left-side pin.
       <b>If</b> passes whatever is plugged into <b>Any</b> (a white arrow or

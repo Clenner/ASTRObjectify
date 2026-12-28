@@ -86,11 +86,17 @@ class LogicEditorTests(unittest.TestCase):
         saved = editor.to_graph()
         nodes = {item["id"]: item for item in saved["nodes"]}
         self.assertEqual(nodes[2]["kind"], "io")
-        self.assertEqual((nodes[2]["io_id"], nodes[2]["io_mode"],
-                          nodes[2]["amount_type"], nodes[2]["amount_value"]),
-                         ("2", "output", "int", "7"))
+        self.assertEqual((nodes[2]["io_id"], nodes[2]["io_mode"]),
+                         ("2", "output"))
         self.assertEqual((nodes[3]["kind"], nodes[3]["io_id"]), ("io", "1"))
-        self.assertEqual(len(saved["edges"]), 3)
+        # The amount that was typed in the node is now a Value wired into it.
+        amount, = [edge["from"] for edge in saved["edges"]
+                   if edge["to"] == [2, "amount"]]
+        self.assertEqual((nodes[amount[0]]["const_type"],
+                          nodes[amount[0]]["const_value"]), ("int", "7"))
+        self.assertEqual((len(nodes), len(saved["edges"])), (6, 4))
+        again = self.make(saved).to_graph()
+        self.assertEqual(len(again["nodes"]), 6)
         kinds = [e["kind"] for _g, group in nodegraph.CATALOG for e in group]
         self.assertEqual(kinds.count("io"), 1)
         self.assertFalse({"input_io", "output_io"} & set(kinds))
@@ -99,7 +105,9 @@ class LogicEditorTests(unittest.TestCase):
         editor = self.make()
         node = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "value"})
+                         {"exec", "amount", "value"})
+        self.assertFalse([p for p in node.proxies
+                          if isinstance(p.widget(), QLineEdit)])
         editor.set_ios([{"id": "1", "type": "something_new"}])
         self.assertEqual([p for p in node.ports if p.isVisible()], [])
         editor.set_ios([])
@@ -240,7 +248,7 @@ class LogicEditorTests(unittest.TestCase):
         below.setPos(0, node.height + 4)
         scene = editor.view.scene_
         APP.processEvents()             # Settle first: focus closes lists.
-        for combo in (node.io_combo, node.mode_combo, node.amount_type_combo):
+        for combo in (node.io_combo, node.mode_combo):
             combo.showPopup()
             popup, = combo.graphicsProxyWidget().childItems()
             area = popup.sceneBoundingRect()

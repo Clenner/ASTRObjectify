@@ -6413,6 +6413,7 @@ PORT_TITLES = {
     "exec": "the white arrow pin",
     "cond": "the 'If this is true' pin",
     "any": "the 'Any' pin",
+    "amount": "its Amount pin. Plug in a Value set to a number",
     "a": "pin A",
     "b": "pin B",
 }
@@ -6736,6 +6737,26 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 "true' pin. Plug a Compare node into it.")
         return condition
 
+    def io_amount(node_id, node):
+        if (node.get("amount_value") is not None and not any(
+                edge["to"] == [node_id, "amount"] for edge in edges)):
+            # Older saves have the amount typed into the node.
+            kind = "int" if node.get("amount_type") == "int" else "float"
+            try:
+                return {"const": _logic_number(
+                    str(node["amount_value"]).strip() or "0", kind),
+                    "type": kind}
+            except ValueError as exc:
+                raise ValueError(
+                    "An IO node has an invalid amount. Type a "
+                    "plain number (for example 5 or 0.5).") from exc
+        amount = input_value(node_id, "amount")
+        if amount["type"] not in ("int", "float"):
+            raise ValueError(
+                "An IO node needs a number on its Amount pin. Plug in a Value "
+                "set to a number, or a Math node.")
+        return amount
+
     def next_exec(node_id):
         port = "any" if nodes[node_id]["kind"] == "if" else "exec"
         for edge in edges:
@@ -6774,22 +6795,9 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return [{"toggle": f"AOYToggle{node_id}"}], False
         if kind in ("io", "output_io"):
             check_io(node)
-            amount_type = str(node.get("amount_type") or "float")
-            raw = str(node.get("amount_value") or "0").strip()
-            try:
-                amount = _logic_number(
-                    raw, "float" if amount_type == "float" else "int")
-            except ValueError as exc:
-                raise ValueError(
-                    "An IO node has an invalid amount. Type a "
-                    "plain number (for example 5 or 0.5).") from exc
             return [{"power_set": {
-                        "mode": ("output" if node.get("io_mode") == "output"
-                                 else "take"),
-                        "amount": {"const": amount,
-                                   "type": ("float" if amount_type == "float"
-                                            else "int")},
-                    }}], False
+                "mode": "output" if node.get("io_mode") == "output" else "take",
+                "amount": io_amount(node_id, node)}}], False
         if kind == "call":
             return [{"call": node.get("value")}], True
         if kind == "event":

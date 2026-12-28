@@ -59,7 +59,7 @@ CATALOG = (
 # which rows of boxes. A new IO type only needs a line here.
 CABLE_PLUG = "cable_plug"
 IO_TYPES = {
-    CABLE_PLUG: {"pins": ("exec", "value"), "rows": 2},
+    CABLE_PLUG: {"pins": ("exec", "amount", "value"), "rows": 1},
 }
 
 # kind -> (title, inputs, outputs, header colour)
@@ -74,7 +74,7 @@ KINDS = {
     "math": ("Math", ["a", "b"], ["value"], "#2f8f5b"),
     "bool": ("Logic", ["a", "b"], ["value"], "#9b59b6"),
     "cmp": ("Compare", ["a", "b"], ["value"], "#b9770e"),
-    "io": ("IO", ["exec"], ["exec", "value"], "#c76b1a"),
+    "io": ("IO", ["exec", "amount"], ["exec", "value"], "#c76b1a"),
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
@@ -103,8 +103,8 @@ PORT_LAYOUT = {
              [("value", "Result (true/false)", "bool")]),
     "cmp": ([("a", "A", "dynamic"), ("b", "B", "dynamic")],
             [("value", "Result (true/false)", "bool")]),
-    "io": ([("exec", "", "exec")],
-           [("exec", "", "exec"), ("value", "Power available", "dynamic")]),
+    "io": ([("exec", "", "exec"), ("amount", "Amount", "number")],
+           [("exec", "", "exec"), ("value", "Power available", "float")]),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -164,7 +164,7 @@ HELP = {
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
         "follow the white arrows to move Amount per second, or read 'Power "
-        "available' without them. All cable plugs on an item share the same "
+        "available' without them. Plug a Value or a Math into Amount. All cable plugs on an item share the same "
         "power."),
     "constant": (
         "Value",
@@ -487,8 +487,6 @@ class NodeItem(QGraphicsObject):
         self.cmp_op = "gt"
         self.io_id = ""
         self.io_mode = "take"
-        self.io_amount_type = "float"
-        self.io_amount = "5"
         self.ports = []
         self.proxies = []
         self.type_combo = None
@@ -498,8 +496,6 @@ class NodeItem(QGraphicsObject):
         self.op_combo = None
         self.io_combo = None
         self.mode_combo = None
-        self.amount_type_combo = None
-        self.amount_edit = None
         self.ios = []
         self.dialog = None
         self._hover = False
@@ -523,7 +519,7 @@ class NodeItem(QGraphicsObject):
         control_rows = {
             None: 0,
             "constant": 2,
-            "io": 3,
+            "io": 2,
             "math": 1,
             "bool": 1,
             "cmp": 1,
@@ -624,20 +620,7 @@ class NodeItem(QGraphicsObject):
             self.mode_combo.setCurrentIndex(max(
                 0, self.mode_combo.findData(self.io_mode)))
             self.mode_combo.currentIndexChanged.connect(self._pins_changed)
-            self.amount_type_combo = NodeCombo()
-            self.amount_type_combo.addItem("Float", "float")
-            self.amount_type_combo.addItem("Int", "int")
-            self.amount_type_combo.setCurrentIndex(max(
-                0, self.amount_type_combo.findData(self.io_amount_type)))
-            self.amount_type_combo.currentIndexChanged.connect(
-                self._pins_changed)
-            self.amount_edit = QLineEdit(self.io_amount)
-            self.amount_edit.setPlaceholderText("Power per second")
             self._add_control(scene, self.mode_combo, 10, self._row_y(1), w)
-            self._add_control(scene, self.amount_type_combo, 10,
-                              self._row_y(2), 72)
-            self._add_control(scene, self.amount_edit, 88,
-                              self._row_y(2), w - 78)
             self._show_io_type()
 
     def _build_io_widget(self, scene, row):
@@ -661,14 +644,12 @@ class NodeItem(QGraphicsObject):
 
     def _show_io_type(self):
         """Only offer the pins and boxes the picked IO's type has."""
-        if self.control != "io" or self.amount_edit is None:
+        if self.control != "io" or self.mode_combo is None:
             return
         offered = self.io_type()
         for port in self.ports:
             port.setVisible(port.name in offered["pins"])
-        for widget in (self.mode_combo, self.amount_type_combo,
-                       self.amount_edit):
-            widget.setVisible(offered["rows"] > 0)
+        self.mode_combo.setVisible(offered["rows"] > 0)
         self.prepareGeometryChange()
         self.height = self._row_y(1 + offered["rows"]) + 4.0
         self._pins_changed()
@@ -770,9 +751,7 @@ class NodeItem(QGraphicsObject):
             return {"op": self.op_combo.currentData()}
         if self.control == "io":
             return {"io_id": self.current_io_id(),
-                    "io_mode": self.mode_combo.currentData(),
-                    "amount_type": self.amount_type_combo.currentData(),
-                    "amount_value": self.amount_edit.text().strip() or "0"}
+                    "io_mode": self.mode_combo.currentData()}
         return {}
 
     def restore_controls(self, data):
@@ -806,18 +785,9 @@ class NodeItem(QGraphicsObject):
                 self._select_io(target)
             if data.get("io_mode") is not None:
                 self.io_mode = str(data.get("io_mode") or "take")
-            if data.get("amount_type") is not None:
-                self.io_amount_type = str(data.get("amount_type") or "float")
-            if data.get("amount_value") is not None:
-                self.io_amount = str(data.get("amount_value"))
             if self.mode_combo is not None:
                 self.mode_combo.setCurrentIndex(max(
                     0, self.mode_combo.findData(self.io_mode)))
-            if self.amount_type_combo is not None:
-                self.amount_type_combo.setCurrentIndex(max(
-                    0, self.amount_type_combo.findData(self.io_amount_type)))
-            if self.amount_edit is not None:
-                self.amount_edit.setText(self.io_amount)
         self._pins_changed()
 
     # ---- pin helpers ------------------------------------------------
@@ -832,8 +802,6 @@ class NodeItem(QGraphicsObject):
             return port.pin_kind
         if self.kind == "constant" and self.type_combo is not None:
             return str(self.type_combo.currentData() or "int")
-        if self.kind == "io" and self.amount_type_combo is not None:
-            return str(self.amount_type_combo.currentData() or "float")
         if self.kind == "cmp":
             return "number" if port.is_input else "bool"
         return "dynamic"
@@ -1405,6 +1373,22 @@ class NodeGraphDialog(QDialog):
             target_port = dst.port(dst_port_name, True)
             if source_port and target_port:
                 connect(source_port, target_port)
+        for data in _iter_nodes(graph):
+            self._wire_typed_amount(data, mapping[int(data["id"])][1])
+
+    def _wire_typed_amount(self, data, node):
+        """IO amounts were typed into the node once; make it a Value."""
+        pin = node.port("amount", True)
+        if (pin is None or pin.edges or data.get("amount_value") is None
+                or not node.port("exec", True).edges):
+            return
+        value = self._add("constant", node.pos().x() - NODE_W - 50,
+                          node.pos().y() + 110)
+        value.restore_controls({
+            "const_type": ("int" if data.get("amount_type") == "int"
+                           else "float"),
+            "const_value": str(data["amount_value"])})
+        connect(value.port("value", False), pin)
 
     def to_graph(self):
         nodes = []
