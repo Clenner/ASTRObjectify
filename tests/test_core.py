@@ -323,6 +323,19 @@ class LogicGraphTests(unittest.TestCase):
                 [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
                  wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
 
+    def test_a_toggle_flips_on_use_and_can_be_read_on_tick(self):
+        body = self.compile(
+            [node(2, "toggle"), node(3, "event", event="tick"), node(4, "if"),
+             node(5, "destroy"), node(6, "toggle"), node(7, "destroy")],
+            [wire(1, "exec", 2, "exec"), wire(2, "exec", 6, "exec"),
+             wire(6, "exec", 7, "exec"), wire(3, "exec", 4, "exec"),
+             wire(2, "value", 4, "cond"), wire(4, "exec", 5, "exec")])
+        first, second, last = body["ops"]
+        self.assertEqual(last, {"destroy": True})
+        self.assertNotEqual(first["toggle"], second["toggle"])
+        self.assertEqual(body["tick_ops"][0]["if"],
+                         {"toggled": first["toggle"], "type": "bool"})
+
     def test_unusable_amounts_are_rejected(self):
         for amount, kind in (("nan", "float"), ("inf", "float"),
                              ("1e39", "float"), ("9999999999", "int")):

@@ -541,6 +541,8 @@ editable.</p>
       it waits for. The <b>IO</b> node uses the IO you pick: a cable plug can
       give or take the chosen amount of power per second, and tells you how
       much is available. All cable plugs on one item share the same power.
+      <b>Toggle</b> is a switch: it flips between on and off each time it
+      runs, and an <b>If</b> can check it.
       <b>If</b>, <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Value</b> and
       <b>Destroy Item</b> are the other friendly nodes. The arrow keys move
       around, and the mouse wheel or <b>-</b> and <b>=</b> zoom.</li>

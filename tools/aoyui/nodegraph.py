@@ -40,6 +40,8 @@ CATALOG = (
     ("Actions — things the item does", (
         {"kind": "if", "label": "If — only continue when something is true"},
         {"kind": "destroy", "label": "Destroy Item — remove this item from the world"},
+        {"kind": "toggle",
+         "label": "Toggle — switch between on and off each time it runs"},
         {"kind": "io",
          "label": "IO — use one of this item's IOs, such as a cable plug"},
     )),
@@ -64,6 +66,7 @@ KINDS = {
     "event": ("Event", [], ["exec"], "#b03a2e"),
     "if": ("If", ["exec", "cond"], ["exec"], "#3d6fa8"),
     "destroy": ("Destroy Item", ["exec"], [], "#a94442"),
+    "toggle": ("Toggle", ["exec"], ["exec", "value"], "#9b59b6"),
     "call": ("Call", ["exec"], [], "#a94442"),
     "constant": ("Value", [], ["value"], "#1f8a70"),
     "int": ("Value", [], ["value"], "#1f8a70"),
@@ -88,6 +91,8 @@ PORT_LAYOUT = {
     "if": ([("exec", "", "exec"), ("cond", "If this is true", "bool")],
            [("exec", "", "exec")]),
     "destroy": ([("exec", "", "exec")], []),
+    "toggle": ([("exec", "", "exec")],
+               [("exec", "", "exec"), ("value", "Is on (true/false)", "bool")]),
     "call": ([("exec", "", "exec")], []),
     "constant": ([], [("value", "Value", "dynamic")]),
     "int": ([], [("value", "Value", "int")]),
@@ -145,6 +150,11 @@ HELP = {
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
         "only disappears when your condition is met."),
+    "toggle": (
+        "Toggle",
+        "A switch. It starts off (false), and each time the white arrow "
+        "reaches it, it flips. Plug 'Is on' into an If to do something only "
+        "while it's on."),
     "io": (
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "

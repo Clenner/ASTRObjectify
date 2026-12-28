@@ -80,7 +80,8 @@
   from **On Use** (when the player uses the item; plug in a **Text** or a **Key**
   to change what the prompt says and which button it waits for) and/or **On Tick** (every
   frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
-  **IO** (pick a cable plug to give, take or read power), **If**, **Compare**,
+  **IO** (pick a cable plug to give, take or read power), **Toggle** (an on/off
+  switch that flips each time it runs), **If**, **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
   true/false) and **Destroy Item**. Arrow keys move around the graph; the mouse
   wheel or `-` and `=` zoom. All sockets on one item share the same power, so any of

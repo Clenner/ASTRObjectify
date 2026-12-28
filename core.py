@@ -6330,6 +6330,7 @@ NODE_TITLES = {
     "event": "On Use / On Tick",
     "if": "If",
     "destroy": "Destroy Item",
+    "toggle": "Toggle",
     "call": "Call",
     "constant": "Value",
     "int": "Value",
@@ -6504,6 +6505,8 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             amount_type = str(node.get("amount_type") or "float")
             return {"io_input": str(node.get("io_id") or ""),
                     "type": "int" if amount_type == "int" else "float"}
+        if kind == "toggle":
+            return {"toggled": f"AOYToggle{node_id}", "type": "bool"}
         if kind == "int":
             return {"const": int(node.get("int_value", 1)), "type": "int"}
         if kind == "math":
@@ -6619,6 +6622,8 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                                          visited)}], True
         if kind == "destroy":
             return [{"destroy": True}], False
+        if kind == "toggle":
+            return [{"toggle": f"AOYToggle{node_id}"}], False
         if kind in ("io", "output_io"):
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")

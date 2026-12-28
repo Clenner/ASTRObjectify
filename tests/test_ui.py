@@ -131,6 +131,19 @@ class LogicEditorTests(unittest.TestCase):
                 max(path.pointAtPercent(i / 50).x() for i in range(51)),
                 pin.x() + 0.01)
 
+    def test_a_toggle_node_saves_with_its_wires(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        toggle = editor.add_node_at("toggle", QPointF(300, 0))
+        check = editor.add_node_at("if", QPointF(600, 0))
+        self.assertTrue(nodegraph.connect(use.port("exec", False),
+                                          toggle.port("exec", True)))
+        self.assertTrue(nodegraph.connect(toggle.port("value", False),
+                                          check.port("cond", True)))
+        again = self.make(editor.to_graph()).to_graph()
+        self.assertIn("toggle", [item["kind"] for item in again["nodes"]])
+        self.assertEqual(len(again["edges"]), 2)
+
     def test_a_key_value_only_plugs_into_the_key_pin(self):
         editor = self.make()
         use = next(iter(editor._nodes.values()))

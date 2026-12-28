@@ -5278,6 +5278,43 @@ if (command == "bp-add-function")
         };
     }
 
+    // A true/false variable on the item itself, saved with the game. It starts
+    // out false.
+    UAssetAPI.Kismet.Bytecode.KismetExpression Switch(string name)
+    {
+        asset.AddNameReference(new FString(name));
+        asset.AddNameReference(new FString("BoolProperty"));
+        var known = classExport.LoadedProperties
+            ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+        if (known.All(p => p.Name.ToString() != name))
+            classExport.LoadedProperties = known.Append(
+                new UAssetAPI.FieldTypes.FBoolProperty
+                {
+                    SerializedType = new FName(asset, "BoolProperty"),
+                    Name = new FName(asset, name),
+                    Flags = EObjectFlags.RF_Public
+                        | EObjectFlags.RF_LoadCompleted,
+                    ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                    ElementSize = 1,
+                    PropertyFlags = EPropertyFlags.CPF_Edit
+                        | EPropertyFlags.CPF_BlueprintVisible
+                        | EPropertyFlags.CPF_DisableEditOnInstance
+                        | EPropertyFlags.CPF_SaveGame,
+                    RepNotifyFunc = new FName(asset, "None"),
+                    BlueprintReplicationCondition =
+                        UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                    FieldSize = 1,
+                    ByteMask = 1,
+                    FieldMask = 255,
+                    NativeBool = true,
+                    Value = true,
+                }).ToArray();
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, name),
+        };
+    }
+
     UAssetAPI.Kismet.Bytecode.KismetExpression LocalPlayer()
         => PureCall("/Script/Astro", "AstroPlayStatics",
             "GetLocalPlayController",
@@ -5359,6 +5396,8 @@ if (command == "bp-add-function")
                 },
             };
         }
+        if (expr.TryGetProperty("toggled", out var toggled))
+            return Switch(toggled.GetString()!);
         if (expr.TryGetProperty("local_player", out _))
             return PureCall("/Script/Engine", "KismetSystemLibrary", "IsValid",
                 LocalPlayer());
@@ -5468,6 +5507,16 @@ if (command == "bp-add-function")
                 {
                     VirtualFunctionName = new FName(asset, "K2_DestroyActor"),
                     Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+                });
+            }
+            else if (op.TryGetProperty("toggle", out var toggle))
+            {
+                string name = toggle.GetString()!;
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                {
+                    VariableExpression = Switch(name),
+                    AssignmentExpression = MathCall("Not_PreBool",
+                        Switch(name)),
                 });
             }
             else if (op.TryGetProperty("power_set", out var powerSet))
