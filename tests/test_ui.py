@@ -230,6 +230,28 @@ class LogicEditorTests(unittest.TestCase):
         self.assertFalse(nodegraph.connect(second.port("any", False),
                                            gone.port("exec", True)))
 
+    def test_an_open_list_is_in_front_of_other_boxes_and_nodes(self):
+        editor = self.make()
+        editor.resize(1000, 700)
+        editor.show()
+        node = editor.add_node_at("io", QPointF(0, 0))
+        node.setPos(0, 0)
+        below = editor.add_node_at("constant", QPointF(0, 0))
+        below.setPos(0, node.height + 4)
+        scene = editor.view.scene_
+        APP.processEvents()             # Settle first: focus closes lists.
+        for combo in (node.io_combo, node.mode_combo, node.amount_type_combo):
+            combo.showPopup()
+            popup, = combo.graphicsProxyWidget().childItems()
+            area = popup.sceneBoundingRect()
+            for part in (0.2, 0.5, 0.8):
+                top = scene.items(QPointF(
+                    area.center().x(), area.top() + area.height() * part))[0]
+                self.assertEqual(top, popup)
+            combo.hidePopup()
+            APP.processEvents()
+        self.assertEqual(node.zValue(), below.zValue())
+
     def test_several_ifs_can_feed_one_pin(self):
         editor = self.make()
         use = next(iter(editor._nodes.values()))

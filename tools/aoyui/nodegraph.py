@@ -27,6 +27,7 @@ PORT_R = 6.5
 ROW_H = 24.0
 TITLE_H = 28.0
 CONTROL_STEP = 26.0
+NODE_Z = 3
 
 # Palette: (group title, [entries]).  ``kind`` is what the compiler expects;
 # ``event`` distinguishes the two event nodes sharing kind "event".
@@ -443,6 +444,24 @@ class EdgeItem(QGraphicsPathItem):
         return super().boundingRect().adjusted(-7, -7, 7, 7)
 
 
+class NodeCombo(QComboBox):
+    """A dropdown on a node, whose open list is in front of everything."""
+
+    def _raise(self, amount: int) -> None:
+        proxy = self.graphicsProxyWidget()
+        if proxy is not None:
+            proxy.setZValue(amount)
+            proxy.parentItem().setZValue(NODE_Z + amount)
+
+    def showPopup(self) -> None:
+        self._raise(1)
+        super().showPopup()
+
+    def hidePopup(self) -> None:
+        super().hidePopup()
+        self._raise(0)
+
+
 class NodeItem(QGraphicsObject):
     CONTROL_STYLE = (
         "QComboBox, QLineEdit { background:#101d38; color:#eef1f7;"
@@ -488,7 +507,7 @@ class NodeItem(QGraphicsObject):
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
         self.setAcceptHoverEvents(True)
-        self.setZValue(3)
+        self.setZValue(NODE_Z)
 
         title, _inputs, _outputs, color = KINDS[kind]
         if kind == "event":
@@ -549,7 +568,7 @@ class NodeItem(QGraphicsObject):
             return
         w = NODE_W - 20.0
         if self.control == "constant":
-            self.type_combo = QComboBox()
+            self.type_combo = NodeCombo()
             for label, value in (("Int (whole number)", "int"),
                                  ("Float (decimal)", "float"),
                                  ("True / False", "bool"),
@@ -571,7 +590,7 @@ class NodeItem(QGraphicsObject):
             self._add_control(scene, self.key_button, 10, self._row_y(1), w)
             self._const_type_changed()
         elif self.control in ("math", "bool", "cmp"):
-            self.op_combo = QComboBox()
+            self.op_combo = NodeCombo()
             if self.control == "math":
                 options = (("Add (+)", "add"), ("Subtract (−)", "subtract"),
                            ("Multiply (×)", "multiply"),
@@ -599,13 +618,13 @@ class NodeItem(QGraphicsObject):
             self._add_control(scene, self.op_combo, 10, self._row_y(0), w)
         elif self.control == "io":
             self._build_io_widget(scene, row=0)
-            self.mode_combo = QComboBox()
+            self.mode_combo = NodeCombo()
             self.mode_combo.addItem("Take power from the network", "take")
             self.mode_combo.addItem("Give power to the network", "output")
             self.mode_combo.setCurrentIndex(max(
                 0, self.mode_combo.findData(self.io_mode)))
             self.mode_combo.currentIndexChanged.connect(self._pins_changed)
-            self.amount_type_combo = QComboBox()
+            self.amount_type_combo = NodeCombo()
             self.amount_type_combo.addItem("Float", "float")
             self.amount_type_combo.addItem("Int", "int")
             self.amount_type_combo.setCurrentIndex(max(
@@ -624,7 +643,7 @@ class NodeItem(QGraphicsObject):
     def _build_io_widget(self, scene, row):
         if self.io_combo is not None:
             return
-        self.io_combo = QComboBox()
+        self.io_combo = NodeCombo()
         self._add_control(scene, self.io_combo, 10, self._row_y(row),
                           NODE_W - 20.0)
         self.io_combo.currentIndexChanged.connect(self._io_picked)
