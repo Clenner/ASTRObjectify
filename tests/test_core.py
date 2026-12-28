@@ -199,6 +199,63 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual(deleted, ["/Game/Mods/AOY/Mod/Lamp_BP.Lamp_BP",
                                    "/Game/Mods/AOY/Mod/LampMesh.LampMesh"])
 
+    LOOK = {"icon_object": "/Game/UI/Star/Star",
+            "mesh_object": "/Game/Models/Rock/Rock",
+            "category": "/Game/Pages/Tools/Tools",
+            "square_icon_background": True, "surface_source": "C:/a.png"}
+
+    def looked(self, spec):
+        """What the helper is asked to put on a freshly built item."""
+        model = self.root / "game" / "Astro/Content/Models/Rock.uasset"
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(b"x")
+        asked = {}
+
+        def helper(command, _asset, data, **_options):
+            asked[command] = json.loads(Path(data).read_text("utf-8"))
+            return {}
+
+        with mock.patch.object(core, "_aoytrade_json", helper), \
+                mock.patch.object(core, "get_extracted_game_path",
+                                  lambda *_args: self.root / "game"):
+            core._apply_item_look(self.root / "Lamp_IT.uasset",
+                                  self.root / "Lamp_BP.uasset",
+                                  "/Game/Mods/AOY/Mod", "Lamp", spec)
+        return asked
+
+    def test_game_icons_and_models_are_put_on_the_built_item(self):
+        asked = self.looked(self.LOOK)
+        self.assertEqual(asked["item-set"], {
+            "icon": "/Game/UI/Star/Star", "crate_icon": True,
+            "catalog_mesh": "/Game/Models/Rock/Rock",
+            "category": "/Game/Pages/Tools/Tools",
+            "square_icon_background": True})
+        self.assertEqual(asked["bp-set-mesh"]["mesh"], "/Game/Models/Rock/Rock")
+        self.assertEqual(asked["bp-set-mesh"]["material"],
+                         "/Game/Mods/AOY/Mod/LampSurfaceMat/LampSurfaceMat")
+
+    def test_the_users_own_files_are_left_to_unreal(self):
+        asked = self.looked({"icon_source": "C:/i.png",
+                             "icon_object": "/Game/UI/Star/Star",
+                             "mesh_source": "C:/m.obj"})
+        self.assertEqual(asked, {})
+
+    def test_a_missing_game_model_is_an_error_instead_of_an_invisible_item(self):
+        with self.assertRaisesRegex(OSError, "Gone"):
+            self.looked({"mesh_object": "/Game/Models/Gone/Gone"})
+
+    def test_the_square_behind_the_icon_reaches_the_build(self):
+        spec = core._kit_spec_from_changes(
+            {"square_icon_background": False}, "Lamp")
+        self.assertIs(spec["square_icon_background"], False)
+
+    def test_unreal_gets_addresses_it_understands(self):
+        script = core._kit_item_script("/Game/Mods/AOY/Mod", "Lamp",
+                                       self.LOOK, "result.json")
+        for path in ("/Game/UI/Star.Star", "/Game/Models/Rock.Rock",
+                     "/Game/Pages/Tools.Tools"):
+            self.assertIn(repr(path), script)
+
     def test_staging_skips_files_of_items_with_a_longer_name(self):
         cooked = [Path(n + ".uasset") for n in (
             "Lamp_BP", "LampMesh", "Lamp_Big_BP", "LampMesh_BP", "Other_BP")]

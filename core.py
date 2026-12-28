@@ -4363,6 +4363,7 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "mesh_object": str(changes.get("catalog_mesh")
                            or changes.get("model") or "").strip(),
         "category": str(changes.get("category") or "").strip(),
+        "square_icon_background": changes.get("square_icon_background"),
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": recipe,
@@ -4463,6 +4464,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
+        "square_icon_background": spec.get("square_icon_background"),
         "recipe": spec.get("recipe"),
         "logic": logic or None,
         "connectors": changes.get("connectors") or [],
@@ -4495,6 +4497,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "catalog_mesh": changes.get("catalog_mesh", entry.get("catalog_mesh")),
         "model": changes.get("model", entry.get("model")),
         "category": changes.get("category", entry.get("category")),
+        "square_icon_background": changes.get(
+            "square_icon_background", entry.get("square_icon_background")),
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": changes.get("recipe") or entry.get("recipe"),
@@ -4553,6 +4557,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "catalog_mesh": spec.get("mesh_object") or "",
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
+        "square_icon_background": spec.get("square_icon_background"),
         "recipe": spec.get("recipe"),
         "logic": merged.get("logic"),
         "connectors": merged.get("connectors") or [],
@@ -5933,6 +5938,14 @@ def _bp_class_object_path(object_path: str) -> str:
     return "/".join(parts) + "." + parts[-1] + "_C"
 
 
+def _kit_object_path(object_path: str) -> str:
+    """Turn ``/Game/Folder/Name/Name`` into Unreal's ``/Game/Folder/Name.Name``."""
+    folder, _slash, name = str(object_path or "").rpartition("/")
+    if folder.rsplit("/", 1)[-1] == name:
+        return f"{folder}.{name}"
+    return str(object_path or "")
+
+
 def _kit_item_script(package: str, class_name: str, spec: dict,
                      result_path: str) -> str:
     """Build the UE Python that creates a PhysicalItem + ItemType in the kit."""
@@ -5968,7 +5981,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    unreal.EditorLoadingAndSavingUtils.save_packages([mesh.get_outermost()], False)",
         ]
     elif mesh_object:
-        lines.append(f"    mesh = unreal.load_asset({q(mesh_object)})")
+        lines.append(f"    mesh = unreal.load_asset({q(_kit_object_path(mesh_object))})")
     else:
         lines.append("    mesh = None")
     if icon_source:
@@ -5980,7 +5993,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    unreal.EditorLoadingAndSavingUtils.save_packages([icon.get_outermost()], False)",
         ]
     elif icon_object:
-        lines.append(f"    icon = unreal.load_asset({q(icon_object)})")
+        lines.append(f"    icon = unreal.load_asset({q(_kit_object_path(icon_object))})")
     else:
         lines.append("    icon = None")
     surface_source = str(spec.get("surface_source") or "").strip()
@@ -6096,6 +6109,11 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "            smc.set_material(0, material)",
         "        except Exception:",
         "            pass",
+    ]
+    # Only a mesh of the user's own is changed; the kit's copies of the game's
+    # models are shared by every item.
+    lines += [] if not mesh_source else [
+        "    if mesh is not None and material is not None:",
         "        try:",
         "            mats = mesh.get_editor_property('static_materials')",
         "            if len(mats):",
@@ -6145,7 +6163,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
     category = str(spec.get("category") or "").strip()
     if category:
         lines += [
-            f"    category = unreal.load_asset({q(category)})",
+            f"    category = unreal.load_asset({q(_kit_object_path(category))})",
             "    if category is not None:",
             "        cat.set_editor_property('Category', category)",
         ]
@@ -6190,6 +6208,48 @@ def _own_cooked_files(cooked: list[Path], class_name: str,
               for suffix in CUSTOM_ITEM_FILE_SUFFIXES}
     return [path for path in cooked
             if own_file.match(path.stem) and path.stem not in others]
+
+
+def _apply_item_look(item_type: Path, blueprint: Path, package: str,
+                     class_name: str, spec: dict,
+                     root: str | Path | None = None) -> None:
+    """Point a cooked item at the game icon, model and page it should use.
+
+    The ModdingKit only has a few of the game's assets, and Unreal leaves out
+    whatever it can't find, so these are filled in on the cooked files.
+    """
+    import tempfile
+    icon = "" if spec.get("icon_source") else str(spec.get("icon_object") or "")
+    mesh = "" if spec.get("mesh_source") else str(spec.get("mesh_object") or "")
+    look: dict = {}
+    if icon:
+        look.update(icon=icon, crate_icon=True)
+    if mesh:
+        look["catalog_mesh"] = mesh
+    if spec.get("category"):
+        look["category"] = spec["category"]
+    if spec.get("square_icon_background") is not None:
+        look["square_icon_background"] = bool(spec["square_icon_background"])
+    if look:
+        _write_item_settings(item_type, look)
+    if not mesh:
+        return
+    model = (get_extracted_game_path(root) / "Astro" / "Content"
+             / (mesh[len("/Game/"):].rpartition("/")[0] + ".uasset"))
+    if not model.is_file():
+        raise OSError(f"The game has no model called {mesh.rsplit('/', 1)[-1]}. "
+                      "Pick another model.")
+    wrapped = f"{class_name}SurfaceMat" if spec.get("surface_source") else ""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as handle:
+        json.dump({"mesh": mesh, "mesh_file": str(model),
+                   "material": wrapped and f"{package}/{wrapped}/{wrapped}"},
+                  handle)
+        data_file = Path(handle.name)
+    try:
+        _aoytrade_json("bp-set-mesh", blueprint, data_file, timeout=300)
+    finally:
+        data_file.unlink(missing_ok=True)
 
 
 def build_kit_item(workspace_path, class_name: str, spec: dict,
@@ -6265,6 +6325,10 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
          for entry in read_item_plan(workspace, root)["items"]])
     if not cooked:
         raise OSError("ModdingKit cooked no files for the custom item.")
+
+    _apply_item_look(cooked_root / f"{class_name}_IT.uasset",
+                     cooked_root / f"{class_name}_BP.uasset",
+                     package, class_name, spec, root)
 
     # Placed connector points become real line slots on the item blueprint so a
     # power cable can physically attach. The cooked blueprint is patched after

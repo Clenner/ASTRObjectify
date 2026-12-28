@@ -4266,6 +4266,8 @@ if (command == "item-set")
         prop.Value = string.IsNullOrWhiteSpace(objectPath)
             ? new FPackageIndex(0)
             : EnsureAssetImport(asset, objectPath, className, classPackage);
+        // The game must have it loaded before it reads this item.
+        AddPreloadDep(target.CreateBeforeSerializationDependencies, prop.Value);
         changed = true;
     }
 
@@ -4289,6 +4291,10 @@ if (command == "item-set")
         SetBool("UseSquareIconBackground", squareEl.GetBoolean());
     if (settings.TryGetProperty("icon", out var iconEl))
         SetObject(itemExport, "WidgetIcon", ReadObjectPath(iconEl),
+                  "Texture2D", "/Script/Engine");
+    if (settings.TryGetProperty("crate_icon", out _)
+        && settings.TryGetProperty("icon", out var crateEl))
+        SetObject(itemExport, "CrateOverlayTexture", ReadObjectPath(crateEl),
                   "Texture2D", "/Script/Engine");
 
     bool needsCatalog = settings.TryGetProperty("category", out _)
@@ -5732,6 +5738,79 @@ if (command == "bp-add-function")
     {
         file = path, function = fnName, statements = body.Count,
         size = totalSize, exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
+// Gives an item's body one of the game's models, optionally with a material of
+// the mod's own on every part of it.
+if (command == "bp-set-mesh")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-set-mesh <item_BP.uasset> <mesh.json>");
+        return 2;
+    }
+    using var meshDoc = System.Text.Json.JsonDocument.Parse(
+        File.ReadAllText(args[2]));
+    string Setting(string name)
+        => meshDoc.RootElement.GetProperty(name).GetString() ?? "";
+    var bodyRef = asset.Exports.OfType<NormalExport>()
+        .First(e => e.ObjectName.ToString().StartsWith("Default__",
+            StringComparison.Ordinal))
+        .Data.OfType<ObjectPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "StaticMeshComponent")?.Value;
+    if (bodyRef == null || !bodyRef.IsExport()
+        || bodyRef.ToExport(asset) is not NormalExport bodyExport)
+    {
+        Console.Error.WriteLine("The item has no body to give a model.");
+        return 4;
+    }
+    foreach (var name in new[]
+             {
+                 "StaticMesh", "OverrideMaterials", "ObjectProperty",
+                 "ArrayProperty",
+             })
+        asset.AddNameReference(new FString(name));
+    bodyExport.Data.RemoveAll(p => p.Name.ToString()
+        is "StaticMesh" or "OverrideMaterials");
+    var meshRef = EnsureAssetImport(asset, Setting("mesh"), "StaticMesh",
+        "/Script/Engine");
+    AddPreloadDep(bodyExport.CreateBeforeSerializationDependencies, meshRef);
+    bodyExport.Data.Add(new ObjectPropertyData(new FName(asset, "StaticMesh"))
+    {
+        Value = meshRef,
+    });
+    int parts = 0;
+    if (Setting("material").Length > 0)
+    {
+        var meshAsset = new UAsset(Setting("mesh_file"),
+            EngineVersion.VER_UE4_27);
+        parts = Math.Max(1, meshAsset.Exports.OfType<NormalExport>()
+            .SelectMany(e => e.Data).OfType<ArrayPropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == "StaticMaterials")
+            ?.Value.Length ?? 1);
+        var materialRef = EnsureAssetImport(asset, Setting("material"),
+            "Material", "/Script/Engine");
+        AddPreloadDep(bodyExport.CreateBeforeSerializationDependencies,
+            materialRef);
+        bodyExport.Data.Add(
+            new ArrayPropertyData(new FName(asset, "OverrideMaterials"))
+            {
+                ArrayType = new FName(asset, "ObjectProperty"),
+                Value = Enumerable.Range(0, parts).Select(i =>
+                    (PropertyData)new ObjectPropertyData(
+                        new FName(asset, i.ToString()))
+                    {
+                        Value = materialRef,
+                    }).ToArray(),
+            });
+    }
+    asset.Write(path);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, parts,
     }));
     return 0;
 }

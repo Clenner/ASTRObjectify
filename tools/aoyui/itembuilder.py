@@ -225,6 +225,17 @@ class Card(QPushButton):
         self.clicked.connect(
             lambda: menu.popup(self.mapToGlobal(QPoint(8, self.height() - 4))))
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self, self._fit)   # Once the words are placed.
+
+    def _fit(self) -> None:
+        """Grow so a long name isn't cut off."""
+        missing = (self.name.heightForWidth(self.name.width())
+                   - self.name.height())
+        if missing > 0:
+            self.setMinimumHeight(self.height() + missing)
+
     def show_choice(self, name: str, picture: QPixmap, game: bool) -> None:
         self.name.setText(name)
         self.picture.setVisible(not picture.isNull())
@@ -233,6 +244,8 @@ class Card(QPushButton):
                 picture = theme.tinted(picture, "on_button")
             self.picture.setPixmap(picture.scaled(
                 56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.setMinimumHeight(92)
+        QTimer.singleShot(0, self, self._fit)
 
 
 class ItemBuilder(QDialog):
@@ -482,7 +495,10 @@ class ItemBuilder(QDialog):
 
     def _fill_from_entry(self, item: dict) -> None:
         entry = self._entry
-        self._fill(item)
+        # What was chosen here still counts if the built item lacks it.
+        self._fill({**item,
+                    "icon_path": item.get("icon_path") or entry.get("icon"),
+                    "category": item.get("category") or entry.get("category")})
         self.name.setText(str(item.get("name_text")
                               or entry.get("display_name") or ""))
         self.internal.setText(str(entry.get("class_name")

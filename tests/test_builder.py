@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui")]
 
 from PySide6.QtCore import QEvent, QSettings, QTimer  # noqa: E402
-from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtGui import QAction, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit,  # noqa: E402
                                QListWidget, QMessageBox, QProgressBar, QWidget)
@@ -203,6 +203,32 @@ class BuilderTests(unittest.TestCase):
                 "logic": entry["logic"], "connectors": entry["connectors"],
                 "paint": entry["paint"]}.items():
             self.assertEqual(changes[key], wanted, key)
+
+    def test_the_saved_choices_show_even_if_the_built_item_lost_them(self):
+        entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                 "display_name": "Lamp", "icon": ICON, "icon_source": "",
+                 "catalog_mesh": MESH, "category": PAGE}
+        window = self.make(entry, {"name_text": "Lamp", "icon_path": "",
+                                   "category": ""})
+        self.assertNotEqual(window.icon_card.name.text(), "None")
+        window.save()
+        changes = self.built[0][1]["changes"]
+        self.assertEqual((changes["icon"], changes["catalog_mesh"],
+                          changes["category"]), (ICON, MESH, PAGE))
+
+    def test_a_long_choice_is_not_cut_off(self):
+        window = self.make()
+        window.resize(820, 560)
+        window.show()
+        card = window.model_card
+        card.setFixedWidth(220)
+        card.show_choice("Button Repeater With Quite A Long Name\nwrapped in "
+                         "a picture that also has a long name.png",
+                         QPixmap(ICON), True)
+        QTest.qWait(60)
+        label = card.name
+        self.assertGreaterEqual(label.height(),
+                                label.heightForWidth(label.width()))
 
     def test_a_failed_build_keeps_the_window_open(self):
         window = self.make()
