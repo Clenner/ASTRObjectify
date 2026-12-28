@@ -416,7 +416,7 @@ class EdgeItem(QGraphicsPathItem):
         b = self.target.scene_center()
         path = QPainterPath(a)
         dx = max(42.0, abs(b.x() - a.x()) * 0.5)
-        path.cubicTo(a + QPointF(dx, 0), b - QPointF(-dx, 0), b)
+        path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
         self.setPath(path)
 
 

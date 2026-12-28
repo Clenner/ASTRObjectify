@@ -114,6 +114,23 @@ class LogicEditorTests(unittest.TestCase):
         editor.set_ios(self.IOS)
         self.assertEqual(len(editor.to_graph()["edges"]), 1)
 
+    def test_a_wire_reaches_its_pin_without_going_behind_the_node(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        use.setPos(0, 0)
+        for x, y in ((400, -120), (400, 200), (260, 0)):
+            node = editor.add_node_at("io", QPointF(0, 0))
+            node.setPos(x, y)
+            target = node.port("exec", True)
+            self.assertTrue(nodegraph.connect(use.port("exec", False), target))
+            edge = target.edges[0]
+            edge.refresh()
+            path, pin = edge.path(), target.scene_center()
+            self.assertEqual(path.pointAtPercent(1), pin)
+            self.assertLessEqual(
+                max(path.pointAtPercent(i / 50).x() for i in range(51)),
+                pin.x() + 0.01)
+
     def test_a_key_value_only_plugs_into_the_key_pin(self):
         editor = self.make()
         use = next(iter(editor._nodes.values()))
