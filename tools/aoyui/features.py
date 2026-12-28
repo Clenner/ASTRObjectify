@@ -173,6 +173,18 @@ class ModelCanvas(QLabel):
                  float(io.rotation[2]), io.id, io.mode, io.io_type]
                 for io in self._ios]
 
+    def io_summaries(self):
+        """Small dicts for the logic editor's IO dropdowns."""
+        return [{"id": str(io.id or "").strip(), "mode": io.mode,
+                 "type": io.io_type} for io in self._ios]
+
+    def next_io_id(self) -> str:
+        used = {str(io.id).strip() for io in self._ios if str(io.id).strip()}
+        number = 1
+        while str(number) in used:
+            number += 1
+        return str(number)
+
     def set_connectors(self, connectors) -> None:
         self._ios = []
         for index, item in enumerate(connectors or []):
@@ -202,14 +214,6 @@ class ModelCanvas(QLabel):
                     io_type=io_type))
             except (TypeError, ValueError, IndexError):
                 continue
-        self._selected = -1
-        if self.has_mesh():
-            self._render()
-
-    def clear_connectors(self) -> None:
-        if not self._ios:
-            return
-        self._ios = []
         self._selected = -1
         if self.has_mesh():
             self._render()
@@ -264,7 +268,6 @@ class ModelCanvas(QLabel):
             return None
         flat = self._tri.reshape(-1, 3)
         m_flat = marker.reshape(-1, 3)
-        model_extent = max(float((flat.max(0) - flat.min(0)).max()), 1e-6)
         marker_extent = max(float((m_flat.max(0) - m_flat.min(0)).max()), 1e-6)
         factor = 1.0  # Native game size: both meshes are in the same units.
         center = (flat.min(0) + flat.max(0)) / 2.0
@@ -591,7 +594,7 @@ class ModelCanvas(QLabel):
             if hit is None:
                 return
             _index, point = hit
-            self._ios.append(IOPoint(point))
+            self._ios.append(IOPoint(point, io_id=self.next_io_id()))
             self._selected = len(self._ios) - 1
             self._render()
             return
@@ -842,33 +845,35 @@ class FeaturesDialog(QDialog):
         model_layout.addWidget(self.canvas, 1)
         self.hint = QLabel(
             "Paint: click a face to colour it (Paint Color / Clear All Paint). "
-            "IO: Spawn IO drops a power-cable connector where you click and "
-            "Edit IO opens its settings. Rotate shows three axis rings; Move "
-            "shows three axis arrows (click an IO first). Hold Shift while "
-            "rotating to snap to 22.5 degrees. Hold the right mouse button and "
-            "drag to orbit; scroll or -/= zooms.")
+            "IO: Spawn IO drops a numbered power-cable socket where you click. "
+            "Click Edit IO, then click a socket to change its number, choose "
+            "Cable Plug or Power IO, or set its default power action. Rotate "
+            "shows three axis rings; Move shows three axis arrows (click an IO "
+            "first). Hold Shift while rotating to snap to 22.5 degrees. Hold "
+            "the right mouse button and drag to orbit; scroll zooms.")
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
-        self.tabs.addTab(model_tab, "Model")
-
-        self.node_editor = NodeGraphDialog(graph, self)
-        self.node_editor.setWindowFlags(Qt.Widget)
-        for box in self.node_editor.findChildren(QDialogButtonBox):
-            box.hide()
-        self.tabs.addTab(self.node_editor, "Logic")
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
         if mesh_source:
             self.canvas.set_mesh(mesh_source)
         self.canvas.set_paint(paint or [])
         self.canvas.set_connectors(connectors or [])
         self._tool_changed()
         self._sync_color_swatch()
+        self.tabs.addTab(model_tab, "Model")
+
+        self.node_editor = NodeGraphDialog(
+            graph, self, ios=self.canvas.io_summaries())
+        self.node_editor.setWindowFlags(Qt.Widget)
+        for box in self.node_editor.findChildren(QDialogButtonBox):
+            box.hide()
+        self.tabs.addTab(self.node_editor, "Logic")
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
 
     def _tool_changed(self, _checked=False):
         if self.paint_tool_btn.isChecked():
@@ -887,8 +892,12 @@ class FeaturesDialog(QDialog):
         if button is not None and button.property("ioMode"):
             self.canvas.set_io_mode(button.property("ioMode"))
 
+    def _tab_changed(self, index):
+        if self.tabs.widget(index) is getattr(self, "node_editor", None):
+            self.node_editor.set_ios(self.canvas.io_summaries())
+
     def _build_edit_io_dialog(self, index: int):
-        io = self._ios[index]
+        io = self.canvas._ios[index]
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit IO")
         dialog.setWindowFlags(
@@ -897,51 +906,91 @@ class FeaturesDialog(QDialog):
             | Qt.WindowSystemMenuHint
             | Qt.WindowCloseButtonHint)
         dialog.setModal(True)
-        dialog.resize(460, 230)
+        dialog.resize(480, 330)
         dialog.setStyleSheet(
             "QDialog { background:#171b24; }"
             " QLabel { color:#eef1f7; background:transparent; }"
+            " QLabel#ioHint { color:#9fb0cc; }"
             " QLineEdit, QComboBox { background:#101d38; color:#eef1f7;"
             " border:1px solid #263b63; border-radius:6px; padding:6px; }"
             " QPushButton { background:#101d38; color:#eef1f7;"
             " border:1px solid #263b63; border-radius:8px; padding:8px 16px; }"
             " QPushButton:hover { background:#1b2e52; }")
         layout = QVBoxLayout(dialog)
+        intro = QLabel(
+            "An IO is a power-cable socket on your item. Logic nodes in the "
+            "Logic tab pick this socket by its ID number.")
+        intro.setObjectName("ioHint")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
         form = QFormLayout()
         id_edit = QLineEdit(io.id)
         id_edit.setValidator(QIntValidator(1, 999999, id_edit))
         id_edit.setPlaceholderText(str(index + 1))
+        id_edit.setToolTip(
+            "A number (1, 2, 3...) that logic nodes use to find this socket.")
         type_combo = QComboBox()
-        type_combo.addItem("Cable Plug", "cable_plug")
-        type_combo.addItem("Power IO", "power_io")
+        type_combo.addItem("Cable Plug (power socket)", "cable_plug")
+        type_combo.addItem("Power IO (socket for logic)", "power_io")
         type_combo.setCurrentIndex(1 if io.io_type == "power_io" else 0)
+        type_combo.setToolTip(
+            "Both types can connect cables and both work with logic nodes. "
+            "Pick Power IO for sockets your item's logic uses.")
         mode_combo = QComboBox()
-        mode_combo.addItem("Take Power", "take")
-        mode_combo.addItem("Output Power", "output")
+        mode_combo.addItem("Take Power (default for logic)", "take")
+        mode_combo.addItem("Output Power (default for logic)", "output")
         mode_combo.setCurrentIndex(1 if io.mode == "output" else 0)
+        mode_combo.setToolTip(
+            "This only sets the starting choice when you drop a new Give / "
+            "Take Power node. You can still change it on the node itself.")
         form.addRow("IO ID", id_edit)
-        form.addRow("IO type", type_combo)
-        form.addRow("Power mode", mode_combo)
+        form.addRow("Socket type", type_combo)
+        form.addRow("Default power action", mode_combo)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
+        delete_button = buttons.addButton("Delete IO",
+                                          QDialogButtonBox.DestructiveRole)
+        delete_button.clicked.connect(lambda: dialog.done(2))
+
+        def save_io():
+            new_id = id_edit.text().strip() or str(index + 1)
+            for other_index, other in enumerate(self.canvas._ios):
+                if other_index != index and str(other.id).strip() == new_id:
+                    QMessageBox.warning(
+                        dialog, "Duplicate IO ID",
+                        f"Another IO already uses number {new_id}. Pick a "
+                        "different number so logic nodes know which one "
+                        "you mean.")
+                    return
+            dialog.accept()
+
+        buttons.accepted.connect(save_io)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         return dialog, id_edit, mode_combo, type_combo
 
     def _open_edit_io(self, index):
-        if not (0 <= index < len(self._ios)):
+        if not (0 <= index < len(self.canvas._ios)):
             return
-        io = self._ios[index]
+        io = self.canvas._ios[index]
         dialog, id_edit, mode_combo, type_combo = (
             self._build_edit_io_dialog(index))
-        if dialog.exec() != QDialog.Accepted:
+        result = dialog.exec()
+        if result == 2:
+            del self.canvas._ios[index]
+            if self.canvas._selected == index:
+                self.canvas._selected = -1
+            self.canvas._render()
+            self.node_editor.set_ios(self.canvas.io_summaries())
+            return
+        if result != QDialog.Accepted:
             return
         io.id = id_edit.text().strip() or str(index + 1)
         io.mode = str(mode_combo.currentData() or "take")
         io.io_type = str(type_combo.currentData() or "cable_plug")
-        self._render()
+        self.canvas._render()
+        self.node_editor.set_ios(self.canvas.io_summaries())
 
     def _sync_color_swatch(self):
         red, green, blue = (
@@ -964,10 +1013,12 @@ class FeaturesDialog(QDialog):
 
     def _accept(self):
         graph = self.node_editor.to_graph()
+        io_types = {str(io["id"]): str(io["type"])
+                    for io in self.canvas.io_summaries() if io["id"]}
         try:
-            compile_graph(graph)
+            compile_graph(graph, io_types)
         except ValueError as exc:
-            QMessageBox.warning(self, "Logic error", str(exc))
+            QMessageBox.warning(self, "Logic needs a fix", str(exc))
             return
         self.graph = graph
         self.accept()

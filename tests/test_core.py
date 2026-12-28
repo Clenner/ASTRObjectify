@@ -1,0 +1,378 @@
+"""Regression tests for core.py. Run: python -m unittest discover -s tests"""
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import core  # noqa: E402
+
+ITEM_SUFFIXES = ("_BP", "_IT", "Mesh", "Icon", "Surface", "SurfaceMat")
+
+
+class WorkspaceCase(unittest.TestCase):
+    """Every test works in its own throwaway project root."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(core.clear_all_undo)
+        self.root = Path(tmp.name).resolve()
+
+    def package(self, workspace):
+        return workspace / core.read_mod_metafile(
+            workspace, self.root)["package_folder"]
+
+    def package_dirs(self, workspace):
+        return [p.name for p in workspace.iterdir() if p.is_dir()]
+
+    def metadata(self, workspace):
+        return json.loads((self.package(workspace) / "metadata.json")
+                          .read_text(encoding="utf-8"))
+
+    def stage_item(self, workspace, name, module):
+        """Write the files a kit build stages; return its build result."""
+        rel = f"Astro/Content/Mods/AOY/{module}"
+        folder = self.package(workspace) / rel
+        folder.mkdir(parents=True, exist_ok=True)
+        for suffix in ITEM_SUFFIXES:
+            for ext in (".uasset", ".uexp"):
+                (folder / f"{name}{suffix}{ext}").write_bytes(b"x")
+        return {
+            "it_rel": f"{rel}/{name}_IT.uasset",
+            "bp_rel": f"{rel}/{name}_BP.uasset",
+            "it_ref": f"/Game/Mods/AOY/{module}/{name}_IT",
+            "bp_ref": f"/Game/Mods/AOY/{module}/{name}_BP",
+        }
+
+    def add_items(self, workspace, module, *names):
+        items = []
+        for name in names:
+            built = self.stage_item(workspace, name, module)
+            items.append({
+                "id": name, "class_name": name, "display_name": name,
+                "asset_rel": built["it_rel"], "actor_rel": built["bp_rel"],
+                "it_ref": built["it_ref"], "bp_ref": built["bp_ref"],
+            })
+        plan = {"items": items}
+        core.sync_custom_item_integrator(workspace, plan, self.root)
+        core.write_item_plan(workspace, plan, self.root)
+
+    def item_files(self, workspace, module):
+        folder = (self.package(workspace) / "Astro/Content/Mods/AOY" / module)
+        return sorted(p.name for p in folder.glob("*"))
+
+
+class DeleteCustomItemTests(WorkspaceCase):
+    def test_keeps_items_that_share_a_name_prefix(self):
+        others = ("LampBig", "Lamp_Big", "LampMesh")
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(workspace, "Mod", "Lamp", *others)
+
+        core.delete_custom_item(workspace, "Lamp", self.root)
+
+        expected = sorted(f"{name}{suffix}{ext}" for name in others
+                          for suffix in ITEM_SUFFIXES
+                          for ext in (".uasset", ".uexp"))
+        self.assertEqual(self.item_files(workspace, "Mod"), expected)
+
+    def test_removes_files_after_the_mod_is_renamed(self):
+        workspace = core.create_mod_workspace("Before", self.root)
+        self.add_items(workspace, "Before", "Lamp")
+        workspace = core.update_mod_metafile(
+            workspace, 0, "After", "0.1.0", self.root)
+
+        removed = core.delete_custom_item(workspace, "Lamp", self.root)
+
+        self.assertEqual(len(removed), 2 * len(ITEM_SUFFIXES))
+        self.assertEqual(self.item_files(workspace, "Before"), [])
+
+    def test_ignores_recorded_paths_outside_the_package(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        outside = workspace / "Lamp_IT.uasset"
+        outside.write_bytes(b"x")
+        core.write_item_plan(workspace, {"items": [
+            {"id": "Lamp", "asset_rel": "../Lamp_IT.uasset"}]}, self.root)
+
+        core.delete_custom_item(workspace, "Lamp", self.root)
+
+        self.assertTrue(outside.is_file())
+
+
+class UpdateRenamedItemTests(WorkspaceCase):
+    def test_rebuild_after_rename_moves_the_item_to_the_new_mod_path(self):
+        workspace = core.create_mod_workspace("Before", self.root)
+        self.add_items(workspace, "Before", "Lamp", "LampBig")
+        workspace = core.update_mod_metafile(
+            workspace, 0, "After", "0.1.0", self.root)
+
+        # The real build needs Unreal and the ModdingKit.
+        def build(ws, name, _spec, _root=None):
+            return self.stage_item(ws, name, "After")
+
+        with mock.patch.object(core, "build_kit_item", build):
+            core.update_custom_item(workspace, "Lamp", {}, self.root)
+
+        old_files = self.item_files(workspace, "Before")
+        self.assertEqual(len(old_files), 2 * len(ITEM_SUFFIXES))
+        self.assertTrue(all(n.startswith("LampBig") for n in old_files))
+        self.assertIn("Lamp_IT.uasset", self.item_files(workspace, "After"))
+        entries = self.metadata(workspace)["integrator"]["item_list_entries"]
+        self.assertEqual(entries[core.MASTER_ITEM_LIST]["ItemTypes"],
+                         ["/Game/Mods/AOY/After/Lamp_IT",
+                          "/Game/Mods/AOY/Before/LampBig_IT"])
+
+
+class UndoTests(WorkspaceCase):
+    def edited_then_changed(self, priority, version):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        asset = self.package(workspace) / "asset.txt"
+        asset.write_text("old")
+        core.backup_workspace(workspace, "save", self.root)
+        asset.write_text("new")
+        return core.update_mod_metafile(
+            workspace, priority, "Mod", version, self.root)
+
+    def test_undo_after_version_change_keeps_one_package(self):
+        workspace = self.edited_then_changed(0, "0.2.0")
+
+        core.restore_workspace_undo(workspace, self.root)
+
+        self.assertEqual(self.package_dirs(workspace), ["000-Mod-0.2.0"])
+        self.assertEqual(
+            (self.package(workspace) / "asset.txt").read_text(), "old")
+        self.assertEqual(self.metadata(workspace)["version"], "0.2.0")
+
+    def test_undo_after_priority_change_keeps_one_package(self):
+        workspace = self.edited_then_changed(7, "0.1.0")
+
+        core.restore_workspace_undo(workspace, self.root)
+
+        self.assertEqual(self.package_dirs(workspace), ["007-Mod-0.1.0"])
+        self.assertEqual(
+            (self.package(workspace) / "asset.txt").read_text(), "old")
+
+
+    def test_undoing_an_item_deletion_restores_its_registration(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(workspace, "Mod", "Lamp")
+        core.backup_workspace(workspace, "Delete Item", self.root)
+        core.delete_custom_item(workspace, "Lamp", self.root)
+
+        core.restore_workspace_undo(workspace, self.root)
+
+        plan = core.read_item_plan(workspace, self.root)
+        self.assertEqual([i["id"] for i in plan["items"]], ["Lamp"])
+
+    def test_undoing_an_item_creation_removes_its_registration(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        core.backup_workspace(workspace, "Create Item", self.root)
+        self.add_items(workspace, "Mod", "Lamp")
+
+        core.restore_workspace_undo(workspace, self.root)
+
+        plan = core.read_item_plan(workspace, self.root)
+        self.assertEqual(plan["items"], [])
+
+
+class KitBuildTests(WorkspaceCase):
+    def test_build_script_only_deletes_the_items_own_kit_assets(self):
+        unreal = mock.MagicMock()
+        library = unreal.EditorAssetLibrary
+        library.list_assets.return_value = [
+            f"/Game/Mods/AOY/Mod/{n}.{n}"
+            for n in ("Lamp_BP", "LampMesh", "LampBig_BP", "Lamp_Big_IT")]
+        script = core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp", {},
+            (self.root / "result.json").as_posix())
+
+        with mock.patch.dict(sys.modules, unreal=unreal), \
+                mock.patch("os._exit"):
+            exec(compile(script, "build_item.py", "exec"), {})
+
+        deleted = [c.args[0] for c in library.delete_asset.call_args_list]
+        self.assertEqual(deleted, ["/Game/Mods/AOY/Mod/Lamp_BP.Lamp_BP",
+                                   "/Game/Mods/AOY/Mod/LampMesh.LampMesh"])
+
+    def test_staging_skips_files_of_items_with_a_longer_name(self):
+        cooked = [Path(n + ".uasset") for n in (
+            "Lamp_BP", "LampMesh", "Lamp_Big_BP", "LampMesh_BP", "Other_BP")]
+
+        own = core._own_cooked_files(
+            cooked, "Lamp", ["Lamp", "Lamp_Big", "LampMesh"])
+
+        self.assertEqual([p.stem for p in own], ["Lamp_BP", "LampMesh"])
+
+
+def node(node_id, kind, **data):
+    return {"id": node_id, "kind": kind, **data}
+
+
+def wire(source, port, target, target_port):
+    return {"from": [source, port], "to": [target, target_port]}
+
+
+class LogicGraphTests(unittest.TestCase):
+    IOS = {"1": "power_io"}
+
+    def compile(self, nodes, edges):
+        return core.compile_logic_graph({
+            "nodes": [node(1, "event", event="use")] + nodes,
+            "edges": edges}, self.IOS)
+
+    def power(self, node_id, amount="5", amount_type="float"):
+        return node(node_id, "output_io", io_id="1", amount_value=amount,
+                    amount_type=amount_type)
+
+    def test_value_loop_is_a_friendly_error(self):
+        with self.assertRaisesRegex(ValueError, "loop"):
+            self.compile(
+                [node(2, "if"), node(3, "bool", op="not"),
+                 node(4, "bool", op="not")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
+                 wire(4, "value", 3, "a"), wire(3, "value", 4, "a")])
+
+    def test_action_loop_is_a_friendly_error(self):
+        with self.assertRaisesRegex(ValueError, "loop"):
+            self.compile(
+                [self.power(2), self.power(3)],
+                [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec"),
+                 wire(3, "exec", 2, "exec")])
+
+    def test_true_false_values_cannot_be_ordered(self):
+        with self.assertRaisesRegex(ValueError, "is the same as"):
+            self.compile(
+                [node(2, "if"), node(3, "cmp", op="gt"),
+                 node(4, "constant", const_type="bool", const_value="true"),
+                 node(5, "constant", const_type="bool", const_value="false")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
+                 wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
+
+    def test_unusable_amounts_are_rejected(self):
+        for amount, kind in (("nan", "float"), ("inf", "float"),
+                             ("1e39", "float"), ("9999999999", "int")):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.compile([self.power(2, amount, kind)],
+                             [wire(1, "exec", 2, "exec")])
+
+    def test_unusable_number_nodes_are_rejected(self):
+        for value, kind in (("nan", "float"), ("9999999999", "int")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.compile(
+                    [node(2, "if"), node(3, "cmp", op="gt"),
+                     node(4, "constant", const_type=kind, const_value=value)],
+                    [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
+                     wire(4, "value", 3, "a"), wire(4, "value", 3, "b")])
+
+    def test_long_action_chains_compile(self):
+        count = 200
+        body = self.compile(
+            [self.power(i) for i in range(2, count + 2)],
+            [wire(i, "exec", i + 1, "exec") for i in range(1, count + 1)])
+        self.assertEqual(len(body["ops"]), count)
+
+
+class ToolLookupTests(WorkspaceCase):
+    def setUp(self):
+        super().setUp()
+        home = mock.patch.object(core.Path, "home", return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
+        local = mock.patch.object(core, "_settings_dir",
+                                  return_value=self.root / "local")
+        local.start()
+        self.addCleanup(local.stop)
+        env = mock.patch.dict(core.os.environ, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def make_game(self, folder):
+        pak = (folder / "Astro/Content/Paks/Astro-WindowsNoEditor.pak")
+        pak.parent.mkdir(parents=True)
+        pak.write_bytes(b"x")
+        return pak
+
+    def test_finds_the_game_in_an_extra_steam_library_on_linux(self):
+        library = self.root / "games"
+        vdf = self.root / ".local/share/Steam/steamapps/libraryfolders.vdf"
+        vdf.parent.mkdir(parents=True)
+        vdf.write_text('"libraryfolders" { "1" { "path" "%s" } }'
+                       % str(library).replace("\\", "\\\\"))
+        self.make_game(library / "steamapps/common/ASTRONEER")
+        self.assertIn(library / "steamapps/common/ASTRONEER",
+                      core._steam_game_dirs())
+
+    def test_saved_game_folder_is_used_first(self):
+        pak = self.make_game(self.root / "My Games/ASTRONEER")
+        core.save_game_folder(self.root / "My Games/ASTRONEER")
+        self.assertEqual(core.find_game_pak(), pak)
+
+    def test_saving_a_folder_without_the_game_is_rejected(self):
+        with self.assertRaises(ValueError):
+            core.save_game_folder(self.root)
+
+    def test_saved_unreal_folder_is_used(self):
+        for rel in ("Win64/UE4Editor-Cmd.exe", "Linux/UE4Editor-Cmd"):
+            exe = self.root / "UE/Engine/Binaries" / rel
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"x")
+        core.save_unreal_folder(self.root / "UE")
+        self.assertEqual(core.find_unreal_cmd().parent.parent,
+                         self.root / "UE/Engine/Binaries")
+
+    def test_dotnet_installed_in_the_home_folder_is_found(self):
+        name = "dotnet.exe" if sys.platform == "win32" else "dotnet"
+        exe = self.root / ".dotnet" / name
+        exe.parent.mkdir()
+        exe.write_bytes(b"x")
+        with mock.patch.object(core.shutil, "which", return_value=None):
+            self.assertEqual(core._dotnet(), str(exe))
+
+    def test_proton_mods_folder_is_found(self):
+        base = self.root / ".local/share/Steam/steamapps"
+        self.make_game(base / "common/ASTRONEER")
+        saved = (base / "compatdata/361420/pfx/drive_c/users/steamuser"
+                 / "AppData/Local/Astro/Saved")
+        saved.mkdir(parents=True)
+        self.assertEqual(core.game_mods_dir(), saved / "Mods")
+
+
+class GameExtractionTests(WorkspaceCase):
+    def extract(self, returncode):
+        """Run extraction with a stand-in for the repak executable."""
+        self.target = self.root / "game"
+        pak = self.root / "game.pak"
+        pak.write_bytes(b"x")
+
+        def repak(command, **_kwargs):
+            (self.target / "file.uasset").write_bytes(b"x")
+            return subprocess.CompletedProcess(command, returncode, b"", b"bad")
+
+        for name, value in (("get_extracted_game_path", self.target),
+                            ("find_game_pak", pak),
+                            ("_find_repak", Path("repak")),
+                            ("get_game_version", "1.0")):
+            patcher = mock.patch.object(core, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with mock.patch.object(core.subprocess, "run", repak), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return core.ensure_game_extracted()
+
+    def test_failed_extraction_is_retried_next_start(self):
+        self.assertIsNone(self.extract(returncode=1))
+        self.assertTrue(core.game_extraction_pending())
+        self.assertFalse((self.target / "file.uasset").exists())
+
+    def test_successful_extraction_is_not_repeated(self):
+        self.assertEqual(self.extract(returncode=0), self.target)
+        self.assertFalse(core.game_extraction_pending())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1844,6 +1844,57 @@ catch (Exception ex)
     return 1;
 }
 
+// Diagnostics for Blueprint function / class metadata.
+if (command == "function-info")
+{
+    var fe = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == args[2]);
+    if (fe == null)
+    {
+        Console.Error.WriteLine("No such function: " + args[2]);
+        return 4;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        name = fe.ObjectName.ToString(),
+        super = fe.SuperStruct?.Index ?? 0,
+        flags = fe.FunctionFlags.ToString(),
+        flagValue = (uint)fe.FunctionFlags,
+        children = fe.Children?.Select(x => x.Index).ToArray(),
+        loadedProps = fe.LoadedProperties?.Select(p => p.GetType().Name).ToArray(),
+        data = fe.Data?.Select(p => p.Name.ToString()).ToArray(),
+        bytes = fe.ScriptBytecode?.Length ?? 0,
+        bytecodeSize = fe.ScriptBytecodeSize,
+    }));
+    return 0;
+}
+
+if (command == "class-info")
+{
+    var ce = asset.Exports.OfType<ClassExport>().FirstOrDefault();
+    if (ce == null)
+    {
+        Console.Error.WriteLine("No class export.");
+        return 4;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        name = ce.ObjectName.ToString(),
+        super = ce.SuperStruct?.Index ?? 0,
+        flags = ce.ClassFlags.ToString(),
+        classWithin = ce.ClassWithin?.Index ?? 0,
+        cdo = ce.ClassDefaultObject?.Index ?? 0,
+        funcMap = ce.FuncMap?.Select(kv => new
+        {
+            name = kv.Key.ToString(), index = kv.Value.Index,
+        }).ToArray(),
+        children = ce.Children?.Select(x => x.Index).ToArray(),
+        loadedProps = ce.LoadedProperties?.Length ?? 0,
+        data = ce.Data?.Select(p => p.Name.ToString()).ToArray(),
+    }));
+    return 0;
+}
+
 // Dump the export table with preload dependency lists (diagnostics).
 if (command == "export-table")
 {
@@ -5074,9 +5125,9 @@ if (command == "bp-add-function")
         bodyJson = File.ReadAllText(bodySpec);
     }
 
-    // Replace a previous build of the same function instead of duplicating it.
-    asset.Exports.RemoveAll(e => e is FunctionExport existing
-        && existing.ObjectName.ToString() == fnName);
+    // Reuse a previous build of the same function instead of duplicating it.
+    var existingFunction = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(existing => existing.ObjectName.ToString() == fnName);
     var classExport = asset.Exports.OfType<ClassExport>()
         .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
     if (classExport == null)
@@ -5258,6 +5309,18 @@ if (command == "bp-add-function")
             return MathCall(name, BuildExpr(expr.GetProperty("a")),
                 BuildExpr(expr.GetProperty("b")));
         }
+        if (expr.TryGetProperty("dt", out _))
+        {
+            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+            {
+                StackNode = new FPackageIndex(EnsureFunctionImport(
+                    "/Script/Engine", "GameplayStatics", "GetWorldDeltaSeconds")),
+                Parameters = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+                {
+                    new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self(),
+                },
+            };
+        }
         if (expr.TryGetProperty("io_input", out _))
         {
             var read = PowerPropertyRead("CurrentAvailablePower");
@@ -5329,11 +5392,9 @@ if (command == "bp-add-function")
             }
             else if (op.TryGetProperty("destroy", out _))
             {
-                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_VirtualFunction
                 {
-                    StackNode = new FPackageIndex(
-                        EnsureFunctionImport("/Script/Engine", "Actor",
-                            "K2_DestroyActor")),
+                    VirtualFunctionName = new FName(asset, "K2_DestroyActor"),
                     Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
                 });
             }
@@ -5394,7 +5455,8 @@ if (command == "bp-add-function")
 
     if (bodyJson != null)
     {
-        using var doc = System.Text.Json.JsonDocument.Parse(bodyJson);
+        using var doc = System.Text.Json.JsonDocument.Parse(bodyJson,
+            new System.Text.Json.JsonDocumentOptions { MaxDepth = 256 });
         EmitOps(doc.RootElement.GetProperty("ops"));
     }
     else if (bodySpec == "gt-destroy")
@@ -5427,31 +5489,100 @@ if (command == "bp-add-function")
         node.CodeOffset = (uint)offsets[Math.Min(target, body.Count)];
     int totalSize = offsets[^1];
 
+    bool isTickEvent = fnName == "ReceiveTick";
+    int superFunctionRef = 0;
+    EFunctionFlags functionFlags = EFunctionFlags.FUNC_Public
+        | EFunctionFlags.FUNC_BlueprintCallable;
+    if (isTickEvent)
+    {
+        superFunctionRef = EnsureFunctionImport("/Script/Engine", "Actor",
+            "ReceiveTick");
+        functionFlags = EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_BlueprintEvent;
+    }
     var defaultFunction = EnsureDefaultObjectImport(asset,
         "Default__Function", "Function", "/Script/CoreUObject",
         "/Script/CoreUObject");
-    var functionExport = new FunctionExport(classExport)
+    var functionExport = existingFunction ?? new FunctionExport(classExport);
+    functionExport.ObjectName = new FName(asset, fnName);
+    functionExport.OuterIndex = new FPackageIndex(classIndex);
+    functionExport.ClassIndex = functionClass;
+    functionExport.TemplateIndex = defaultFunction;
+    functionExport.SuperStruct = superFunctionRef != 0
+        ? new FPackageIndex(superFunctionRef) : new FPackageIndex(0);
+    functionExport.FunctionFlags = functionFlags;
+    functionExport.Data ??= new List<PropertyData>();
+    functionExport.Field ??= new UAssetAPI.FieldTypes.UField
     {
-        ObjectName = new FName(asset, fnName),
-        OuterIndex = new FPackageIndex(classIndex),
-        ClassIndex = functionClass,
-        TemplateIndex = defaultFunction,
-        SuperStruct = new FPackageIndex(0),
-        FunctionFlags = EFunctionFlags.FUNC_Public
-            | EFunctionFlags.FUNC_BlueprintCallable,
-        Data = new List<PropertyData>(),
-        Field = new UAssetAPI.FieldTypes.UField
-        {
-            Next = new FPackageIndex(0),
-        },
-        Children = Array.Empty<FPackageIndex>(),
-        LoadedProperties = Array.Empty<UAssetAPI.FieldTypes.FProperty>(),
-        ScriptBytecode = body.ToArray(),
-        ScriptBytecodeSize = totalSize,
+        Next = new FPackageIndex(0),
     };
+    functionExport.Children ??= Array.Empty<FPackageIndex>();
+    functionExport.LoadedProperties ??= Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+    functionExport.ScriptBytecode = body.ToArray();
+    functionExport.ScriptBytecodeSize = totalSize;
     AddPreloadDep(functionExport.CreateBeforeCreateDependencies,
         new FPackageIndex(classIndex));
-    asset.Exports.Add(functionExport);
+    if (superFunctionRef != 0)
+        AddPreloadDep(functionExport.CreateBeforeCreateDependencies,
+            new FPackageIndex(superFunctionRef));
+    int fnIndex;
+    if (existingFunction == null)
+    {
+        asset.Exports.Add(functionExport);
+        fnIndex = asset.Exports.Count;
+    }
+    else
+    {
+        fnIndex = asset.Exports.IndexOf(existingFunction) + 1;
+    }
+    // UClass::FindFunctionByName looks in FuncMap, so register the function.
+    var fnKey = new FName(asset, fnName);
+    classExport.FuncMap ??= new TMap<FName, FPackageIndex>();
+    classExport.FuncMap[fnKey] = new FPackageIndex(fnIndex);
+    classExport.Children ??= Array.Empty<FPackageIndex>();
+    if (classExport.Children.All(c => c.Index != fnIndex))
+    {
+        classExport.Children = classExport.Children
+            .Append(new FPackageIndex(fnIndex)).ToArray();
+    }
+    AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+        new FPackageIndex(fnIndex));
+    if (isTickEvent)
+    {
+        var cdo = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+            e.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal)
+            && e.ObjectName.ToString().EndsWith("_C", StringComparison.Ordinal));
+        if (cdo != null)
+        {
+            cdo.Data ??= new List<PropertyData>();
+            asset.AddNameReference(new FString("PrimaryActorTick"));
+            asset.AddNameReference(new FString("ActorTickFunction"));
+            asset.AddNameReference(new FString("bCanEverTick"));
+            var tickProp = cdo.Data.OfType<StructPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "PrimaryActorTick");
+            if (tickProp == null)
+            {
+                tickProp = new StructPropertyData(
+                    new FName(asset, "PrimaryActorTick"),
+                    new FName(asset, "ActorTickFunction"));
+                cdo.Data.Add(tickProp);
+            }
+            var canTick = tickProp.Value.OfType<BoolPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "bCanEverTick");
+            if (canTick == null)
+            {
+                tickProp.Value.Add(new BoolPropertyData(
+                    new FName(asset, "bCanEverTick"))
+                {
+                    Value = true,
+                });
+            }
+            else
+            {
+                canTick.Value = true;
+            }
+        }
+    }
     try
     {
         asset.Write(path);
@@ -5487,46 +5618,154 @@ if (command == "bp-bind-signal")
         Console.Error.WriteLine($"No normal export named {componentName}.");
         return 4;
     }
-    int ownerIndex;
-    if (args.Length >= 6)
+    int componentIndex = asset.Exports.IndexOf(component) + 1;
+    var classExport = asset.Exports.OfType<ClassExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
+    if (classExport == null)
     {
-        var owner = asset.Exports.OfType<NormalExport>()
-            .FirstOrDefault(e => e.ObjectName.ToString() == args[5]);
-        if (owner == null)
-        {
-            Console.Error.WriteLine($"No normal export named {args[5]}.");
-            return 4;
-        }
-        ownerIndex = asset.Exports.IndexOf(owner) + 1;
+        Console.Error.WriteLine("No Blueprint class export found.");
+        return 4;
     }
-    else
+    int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    var cdo = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+        e.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal)
+        && e.ObjectName.ToString().EndsWith("_C", StringComparison.Ordinal));
+    // Older builds wrote the delegate straight onto the component template,
+    // where it points at the CDO instead of the spawned actor. Drop that.
+    component.Data ??= new List<PropertyData>();
+    component.Data.RemoveAll(p => p.Name.ToString() == propertyName
+        && p is MulticastInlineDelegatePropertyData);
+    string componentPropertyName = "";
+    if (cdo?.Data != null)
     {
-        var cdo = asset.Exports.OfType<NormalExport>()
-            .FirstOrDefault(e => e.ObjectName.ToString().StartsWith("Default__"));
-        if (cdo == null)
+        foreach (var prop in cdo.Data.OfType<ObjectPropertyData>())
         {
-            Console.Error.WriteLine("No class default object export found.");
-            return 4;
-        }
-        ownerIndex = asset.Exports.IndexOf(cdo) + 1;
-    }
-    var signal = new MulticastInlineDelegatePropertyData(new FName(asset, propertyName))
-    {
-        Value = new[]
-        {
-            new FDelegate
+            if (prop.Value.Index == componentIndex)
             {
-                Object = new FPackageIndex(ownerIndex),
-                Delegate = new FName(asset, fnName),
+                componentPropertyName = prop.Name.ToString();
+                break;
+            }
+        }
+    }
+    if (componentPropertyName.Length == 0)
+        componentPropertyName = componentName;
+
+    // UBlueprintGeneratedClass::BindDynamicDelegates runs a
+    // UComponentDelegateBinding when the actor is built; that is how the
+    // Blueprint compiler binds component events to actor functions.
+    var bindingClass = EnsureAssetImport(asset,
+        "/Script/Engine/ComponentDelegateBinding", "Class",
+        "/Script/CoreUObject");
+    var defaultBinding = EnsureDefaultObjectImport(asset,
+        "Default__ComponentDelegateBinding", "ComponentDelegateBinding",
+        "/Script/Engine", "/Script/Engine");
+    var bindingExport = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+        e.ObjectName.ToString().StartsWith("ComponentDelegateBinding",
+            StringComparison.Ordinal));
+    if (bindingExport == null)
+    {
+        string bindingName = "ComponentDelegateBinding_0";
+        int suffix = 0;
+        while (asset.Exports.Any(e => e.ObjectName.ToString() == bindingName))
+            bindingName = "ComponentDelegateBinding_" + (++suffix);
+        bindingExport = new NormalExport(asset, Array.Empty<byte>())
+        {
+            ObjectName = new FName(asset, bindingName),
+            OuterIndex = new FPackageIndex(classIndex),
+            ClassIndex = bindingClass,
+            SuperIndex = new FPackageIndex(0),
+            TemplateIndex = defaultBinding,
+            ObjectFlags = EObjectFlags.RF_NoFlags,
+            Data = new List<PropertyData>(),
+        };
+        asset.Exports.Add(bindingExport);
+        asset.AddNameReference(new FString(bindingName));
+        AddPreloadDep(bindingExport.SerializationBeforeCreateDependencies,
+            bindingClass);
+        AddPreloadDep(bindingExport.SerializationBeforeCreateDependencies,
+            defaultBinding);
+        AddPreloadDep(bindingExport.CreateBeforeCreateDependencies,
+            new FPackageIndex(classIndex));
+    }
+    int bindingIndex = asset.Exports.IndexOf(bindingExport) + 1;
+    foreach (var nm in new[]
+             {
+                 "ComponentDelegateBindings", "BlueprintComponentDelegateBinding",
+                 "ComponentPropertyName", "DelegatePropertyName",
+                 "FunctionNameToBind", componentPropertyName, propertyName,
+                 fnName, "DynamicBindingObjects",
+             })
+    {
+        asset.AddNameReference(new FString(nm));
+    }
+    bindingExport.Data ??= new List<PropertyData>();
+    var bindingsArray = bindingExport.Data.OfType<ArrayPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "ComponentDelegateBindings");
+    if (bindingsArray == null)
+    {
+        bindingsArray = new ArrayPropertyData(
+            new FName(asset, "ComponentDelegateBindings"))
+        {
+            ArrayType = new FName(asset, "StructProperty"),
+            Value = Array.Empty<PropertyData>(),
+        };
+        bindingExport.Data.Add(bindingsArray);
+    }
+    var kept = bindingsArray.Value.OfType<StructPropertyData>().Where(s =>
+    {
+        var comp = s.Value.OfType<NamePropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == "ComponentPropertyName");
+        var del = s.Value.OfType<NamePropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == "DelegatePropertyName");
+        return !(comp?.Value.ToString() == componentPropertyName
+                 && del?.Value.ToString() == propertyName);
+    }).Cast<PropertyData>();
+    var bindingStruct = new StructPropertyData(
+        new FName(asset, "ComponentDelegateBindings"),
+        new FName(asset, "BlueprintComponentDelegateBinding"))
+    {
+        Value = new List<PropertyData>
+        {
+            new NamePropertyData(new FName(asset, "ComponentPropertyName"))
+            {
+                Value = new FName(asset, componentPropertyName),
+            },
+            new NamePropertyData(new FName(asset, "DelegatePropertyName"))
+            {
+                Value = new FName(asset, propertyName),
+            },
+            new NamePropertyData(new FName(asset, "FunctionNameToBind"))
+            {
+                Value = new FName(asset, fnName),
             },
         },
     };
-    component.Data ??= new List<PropertyData>();
-    component.Data.RemoveAll(p => p.Name.ToString() == propertyName);
-    component.Data.Add(signal);
-    // The serializer refuses to grow the name map, so register the property
-    // type name up front.
-    asset.AddNameReference(new FString("MulticastInlineDelegateProperty"));
+    bindingsArray.Value = kept.Append(bindingStruct).ToArray();
+    classExport.Data ??= new List<PropertyData>();
+    var dynamicBindings = classExport.Data.OfType<ArrayPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "DynamicBindingObjects");
+    if (dynamicBindings == null)
+    {
+        dynamicBindings = new ArrayPropertyData(
+            new FName(asset, "DynamicBindingObjects"))
+        {
+            ArrayType = new FName(asset, "ObjectProperty"),
+            Value = Array.Empty<PropertyData>(),
+        };
+        classExport.Data.Add(dynamicBindings);
+    }
+    if (!dynamicBindings.Value.OfType<ObjectPropertyData>()
+            .Any(p => p.Value.Index == bindingIndex))
+    {
+        dynamicBindings.Value = dynamicBindings.Value
+            .Append(new ObjectPropertyData(new FName(asset, "None"))
+            {
+                Value = new FPackageIndex(bindingIndex),
+            })
+            .ToArray();
+    }
+    AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+        new FPackageIndex(bindingIndex));
     try
     {
         asset.Write(path);
@@ -5538,8 +5777,9 @@ if (command == "bp-bind-signal")
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
-        file = path, component = componentName, prop = propertyName,
-        function = fnName, owner = ownerIndex,
+        file = path, component = componentName,
+        component_property = componentPropertyName, prop = propertyName,
+        function = fnName, binding = bindingIndex,
     }));
     return 0;
 }

@@ -52,9 +52,26 @@ try:
         QVBoxLayout,
         QWidget,
     )
-except:
-    print("FAILED TO IMPORT MODULES. PLEASE RUN THE INSTALLER AND THE README.")
-    sys.exit()
+except ImportError as exc:
+    print(f"AOY could not start: {exc}")
+    print("Run the installer in the Installers folder, then try again. "
+          "The README has the steps.")
+    raise SystemExit(1)
+
+
+def clear_layout(target) -> None:
+    """Remove every widget and nested layout from a layout."""
+    while target.count():
+        item = target.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.deleteLater()
+            continue
+        sub = item.layout()
+        if sub is not None:
+            clear_layout(sub)
+            sub.deleteLater()
 
 
 ACTIONS = ("Create New Mod", "Edit Existing Mod", "Import Mod", "About", "Exit")
@@ -117,10 +134,6 @@ class CompatTile(QPushButton):
     def __init__(self, text: str, sync: str = "both", parent=None):
         super().__init__(text, parent)
         self.sync = sync
-
-    def set_sync(self, sync: str) -> None:
-        self.sync = sync
-        self.update()
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -447,12 +460,19 @@ cloned from a vanilla item (renamed copies do not load in game).</p>
   <li>Open <b>Edit Features...</b> to paint faces, place <b>IO</b> points and
       build the item's <b>Logic</b> graph. Each IO becomes a real power-cable
       socket on the item, and items with any IO get a power component so
-      cables connect them to the power network. In Logic, an <b>Input IO</b>
-      node reads the power available on that network (use its numeric IO ID),
-      and an <b>Output IO</b> node either adds power (<b>Output Power</b>) or
-      drains it (<b>Take Power</b>) by the chosen amount per second when its
-      exec wire runs from <b>On Use</b>. The IO must be a <b>Cable Plug</b> or
-      <b>Power IO</b> with that ID.</li>
+      cables connect them to the power network. Click <b>IO</b> then
+      <b>Edit IO</b> and click a socket to change its number, its type
+      (<b>Cable Plug</b> or <b>Power IO</b>) or its default power action.
+      In <b>Logic</b>, drag from a right-side pin to a left-side pin to
+      connect nodes: white arrow pins are the order actions happen in, and
+      coloured round pins are values. Start from <b>On Use</b> (when the player
+      uses the item) or <b>On Tick</b> (every frame; its <b>dt</b> pin gives
+      seconds since the last frame). <b>Network Power</b> reads the power
+      available on the cable network, and <b>Give / Take Power</b> adds power
+      to or drains it by the chosen amount per second. All sockets on one item
+      share the same power, so any of them gives the same result. <b>If</b>,
+      <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Number</b> and
+      <b>Destroy Item</b> are the other friendly nodes.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
       stage the item (the first run can take a couple of minutes). The item
       is registered in the game's item lists and gets its own workspace tile
@@ -616,28 +636,6 @@ class _MeshCookWorker(QThread):
         try:
             result = core.build_static_mesh(
                 self._workspace, self._mesh_path, self._name)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
-
-
-class _SurfaceCookWorker(QThread):
-    """Builds a custom surface material from a PNG without freezing the UI."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, png_path: str, name: str, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-        self._png_path = png_path
-        self._name = name
-
-    def run(self) -> None:
-        try:
-            result = core.build_surface_material(
-                self._workspace, self._png_path, self._name)
         except Exception as exc:  # surface anything back to the dialog
             self.failed.emit(str(exc))
         else:
@@ -863,8 +861,6 @@ class _PreviewWorker(QThread):
     def run(self) -> None:
         try:
             import core
-            import tempfile
-            from pathlib import Path as _Path
             if self._texture:
                 out = core.preview_texture_path(self._source)
             else:
@@ -1023,6 +1019,12 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogNewFolder)
         add_action(self.advanced_menu, "Edit Item...", self.edit_items,
                    QStyle.SP_FileDialogContentsView)
+
+        self.advanced_menu.addSeparator()
+        add_action(self.advanced_menu, "Locate Game Folder...",
+                   self.locate_game_folder, QStyle.SP_DirOpenIcon)
+        add_action(self.advanced_menu, "Locate Unreal Engine...",
+                   self.locate_unreal_folder, QStyle.SP_DirOpenIcon)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
@@ -1406,11 +1408,6 @@ class AOYWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         layout.addWidget(buttons)
         dialog.exec()
-
-    def open_workspace_folder(self):
-        if self.active_mod is None:
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.active_mod)))
 
     def open_repository(self):
         QDesktopServices.openUrl(
@@ -3989,11 +3986,6 @@ class AOYWindow(QMainWindow):
                     except (ValueError, OSError) as exc:
                         errors.append(f"{Path(game_rel).name}: {exc}")
                 for printer, (groups, desired_refs, add_only) in changed.items():
-                    added = [str(r).rsplit("/", 1)[-1] for r in desired_refs
-                             if r not in (initial_refs.get(printer) or [])]
-                    dropped = [str(r).rsplit("/", 1)[-1]
-                               for r in (initial_refs.get(printer) or [])
-                               if r not in desired_refs]
                     if compat_mode and add_only:
                         vanilla = set(vanilla_refs.get(printer) or [])
                         desired_additions = [ref for ref in desired_refs
@@ -4019,7 +4011,7 @@ class AOYWindow(QMainWindow):
                         continue
                     if desired_refs != initial_refs[printer]:
                         try:
-                            files = core.set_printer_blueprints(
+                            core.set_printer_blueprints(
                                 self.active_mod, printer, desired_refs)
                             owned.add(core.PRINTER_TARGETS[printer]["asset"])
                         except (ValueError, OSError) as exc:
@@ -4704,19 +4696,6 @@ class AOYWindow(QMainWindow):
         detail_layout = QVBoxLayout(detail_host)
         detail_layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(detail_host, 1)
-
-        def clear_layout(target) -> None:
-            while target.count():
-                item = target.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.hide()
-                    widget.deleteLater()
-                    continue
-                sub = item.layout()
-                if sub is not None:
-                    clear_layout(sub)
-                    sub.deleteLater()
 
         def commit_current() -> None:
             generator = current.get("generator")
@@ -5608,6 +5587,28 @@ class AOYWindow(QMainWindow):
         if item_id:
             self._item_builder(str(item_id))
 
+    def _locate_folder(self, title: str, save) -> bool:
+        """Ask for a folder and hand it to one of core's save functions."""
+        folder = QFileDialog.getExistingDirectory(self, title, str(Path.home()))
+        if not folder:
+            return False
+        try:
+            save(folder)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return False
+        QMessageBox.information(self, title, f"Saved:\n{folder}")
+        return True
+
+    def locate_game_folder(self) -> None:
+        if self._locate_folder("Locate the ASTRONEER Folder",
+                               core.save_game_folder):
+            self._prepare_game_files()
+
+    def locate_unreal_folder(self) -> None:
+        self._locate_folder("Locate the UE_4.27 Folder",
+                            core.save_unreal_folder)
+
     def _locate_kit_project(self) -> bool:
         """Help the user point AOY at the ModdingKit's Astro.uproject."""
         if core.kit_available():
@@ -6016,14 +6017,6 @@ class AOYWindow(QMainWindow):
         surface_clear.clicked.connect(
             lambda: (source_state.update(surface=""), surface_edit.clear()))
 
-
-        def show_preview_image(target: str) -> None:
-            pixmap = QPixmap(target)
-            if pixmap.isNull():
-                preview_label.setText("Could not decode that image.")
-                return
-            preview_label.setPixmap(pixmap.scaled(
-                preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
         def preview_surface() -> None:
             kind = preview_kind.currentData()
@@ -6875,7 +6868,7 @@ class AOYWindow(QMainWindow):
             return path
 
         def build_recipe_editor() -> None:
-            outputs = load_outputs(state["station"])
+            load_outputs(state["station"])
             host_layout.addWidget(QLabel("Outputs this station can craft:"))
             output_row = QHBoxLayout()
             output_picker = QComboBox()
@@ -7360,7 +7353,6 @@ class AOYWindow(QMainWindow):
 
         edits: dict[str, dict] = {}
         current = {"plant": None}
-        plants_by_rel = {plant["rel"]: plant for plant in plants}
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
@@ -7387,19 +7379,6 @@ class AOYWindow(QMainWindow):
         detail_layout = QVBoxLayout(detail_host)
         detail_layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(detail_host, 1)
-
-        def clear_layout(target) -> None:
-            while target.count():
-                item = target.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.hide()
-                    widget.deleteLater()
-                    continue
-                sub = item.layout()
-                if sub is not None:
-                    clear_layout(sub)
-                    sub.deleteLater()
 
         def add_drop_row(stage: str, name: str, path: str, chance: float) -> None:
             drops_table = current.get("table")

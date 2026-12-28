@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -8,38 +7,95 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+
+
+GAME_PAK_NAMES = ("Astro-WindowsNoEditor.pak", "pakchunk0-WindowsNoEditor.pak")
+GAME_FOLDER_FILE = "game_folder.txt"
+UNREAL_FOLDER_FILE = "unreal_folder.txt"
+ASTRONEER_STEAM_ID = "361420"
+
+
+def _settings_dir() -> Path:
+    """Folder holding the locations the user picked."""
+    return Path(__file__).resolve().parent / "local"
+
+
+def _saved_folder(filename: str) -> Path | None:
+    try:
+        text = (_settings_dir() / filename).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return Path(text) if text else None
+
+
+def _save_folder(filename: str, folder: Path) -> None:
+    target = _settings_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    (target / filename).write_text(str(folder) + "\n", encoding="utf-8")
+
+
+def _steam_libraries() -> list[Path]:
+    """Every Steam library: the default folders plus those Steam lists."""
+    roots: list[Path] = []
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_name)
+        if base:
+            roots.append(Path(base) / "Steam")
+    if not sys.platform.startswith("win") or not roots:
+        home = Path.home()
+        roots += [
+            home / ".local/share/Steam",
+            home / ".steam/steam",
+            home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ]
+    libraries = list(roots)
+    for steam in roots:
+        try:
+            text = (steam / "steamapps/libraryfolders.vdf").read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for value in re.findall(r'"path"\s+"([^"]+)"', text):
+            library = Path(value.replace("\\\\", "\\"))
+            if library not in libraries:
+                libraries.append(library)
+    return libraries
+
+
+def _steam_game_dirs() -> list[Path]:
+    return [library / "steamapps/common/ASTRONEER"
+            for library in _steam_libraries()]
+
+
+def _game_pak_in(folder: Path) -> Path | None:
+    for pak_name in GAME_PAK_NAMES:
+        candidate = folder / "Astro/Content/Paks" / pak_name
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def save_game_folder(folder: str | Path) -> Path:
+    """Remember where Astroneer is installed."""
+    path = Path(folder).expanduser().resolve()
+    if _game_pak_in(path) is None:
+        raise ValueError(
+            "Astroneer was not found there. Pick the ASTRONEER folder, the "
+            "one that contains the Astro folder.")
+    _save_folder(GAME_FOLDER_FILE, path)
+    return path
 
 
 def find_game_pak() -> Path | None:
     override = os.environ.get("AOY_GAME_PAK")
     if override and Path(override).expanduser().is_file():
         return Path(override).expanduser().resolve()
-
-    pak_names = ("Astro-WindowsNoEditor.pak", "pakchunk0-WindowsNoEditor.pak")
-    search_dirs: list[Path] = []
-
-    steam_env = os.environ.get("ASTRONEER_PATH")
-    if steam_env:
-        search_dirs.append(Path(steam_env).expanduser() / "Astro/Content/Paks")
-
-    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
-        base = os.environ.get(env_name)
-        if base:
-            search_dirs.append(Path(base) / "Steam/steamapps/common/ASTRONEER/Astro/Content/Paks")
-
-    for drive in ("C:/", "D:/", "E:/", "F:/"):
-        search_dirs.append(Path(drive) / "SteamLibrary/steamapps/common/ASTRONEER/Astro/Content/Paks")
-        search_dirs.append(Path(drive) / "Steam/steamapps/common/ASTRONEER/Astro/Content/Paks")
-        search_dirs.append(Path(drive) / "Program Files (x86)/Steam/steamapps/common/ASTRONEER/Astro/Content/Paks")
-
-    for directory in search_dirs:
-        for pak_name in pak_names:
-            candidate = directory / pak_name
-            if candidate.is_file():
-                return candidate.resolve()
+    for folder in _game_roots():
+        pak = _game_pak_in(folder)
+        if pak is not None:
+            return pak
     return None
 
 
@@ -47,7 +103,12 @@ def get_game_version() -> str | None:
     override = os.environ.get("AOY_GAME_VERSION")
     if override and re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+){0,2}", override.strip()):
         return override.strip()
-    for game_root in _game_roots():
+    game_roots = _game_roots()
+    game_pak = find_game_pak()
+    if game_pak is not None:
+        # Read the version next to the pak actually in use.
+        game_roots.insert(0, game_pak.parent.parent.parent.parent)
+    for game_root in game_roots:
         version_file = game_root / "build.version"
         if not version_file.is_file() or version_file.is_symlink():
             continue
@@ -66,21 +127,20 @@ def get_game_version() -> str | None:
 
 
 def _game_roots() -> list[Path]:
+    """Possible ASTRONEER install folders, best match first."""
     roots: list[Path] = []
-    game_pak = find_game_pak()
-    if game_pak is not None:
-        roots.append(game_pak.parent.parent.parent.parent)
     steam_env = os.environ.get("ASTRONEER_PATH")
     if steam_env:
         roots.append(Path(steam_env).expanduser())
-    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
-        base = os.environ.get(env_name)
-        if base:
-            roots.append(Path(base) / "Steam/steamapps/common/ASTRONEER")
-    for drive in ("C:/", "D:/", "E:/", "F:/"):
-        roots.append(Path(drive) / "SteamLibrary/steamapps/common/ASTRONEER")
-        roots.append(Path(drive) / "Steam/steamapps/common/ASTRONEER")
-        roots.append(Path(drive) / "Program Files (x86)/Steam/steamapps/common/ASTRONEER")
+    saved = _saved_folder(GAME_FOLDER_FILE)
+    if saved is not None:
+        roots.append(saved)
+    roots += _steam_game_dirs()
+    if sys.platform.startswith("win"):
+        for drive in ("C:/", "D:/", "E:/", "F:/"):
+            for steam in ("SteamLibrary", "Steam", "Program Files (x86)/Steam"):
+                roots.append(
+                    Path(drive) / steam / "steamapps/common/ASTRONEER")
     return roots
 
 
@@ -206,12 +266,19 @@ def ensure_game_extracted() -> Path | None:
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
         print(f"Extracting Astroneer game files into {target_dir}...")
-        subprocess.run(
+        result = subprocess.run(
             [str(repak), "unpack", str(game_pak), "--output", str(target_dir)],
             capture_output=True,
             check=False,
         )
     except OSError:
+        return None
+    if result.returncode != 0:
+        # Leave no partial files or stamp behind, so the next start retries.
+        detail = (result.stderr or b"").decode("utf-8", "replace").strip()
+        print(f"Game files extraction failed (repak exit code "
+              f"{result.returncode}): {detail[-500:]}")
+        shutil.rmtree(target_dir, ignore_errors=True)
         return None
 
     if target_dir.is_dir() and any(target_dir.iterdir()):
@@ -222,13 +289,6 @@ def ensure_game_extracted() -> Path | None:
             pass
         return target_dir
     return None
-
-
-@dataclass(frozen=True)
-class Check:
-    name: str
-    ready: bool
-    detail: str
 
 
 def _workspace_path(root: str | Path | None = None) -> Path:
@@ -297,21 +357,7 @@ def _package_folder_name(priority: int, mod_id: str, version: str) -> str:
     return f"{priority:03d}-{mod_id}-{version}"
 
 
-METAFILE_CONTROLLED_KEYS = ("name", "mod_id", "version")
-
 SELECT_MARKER = "SELECT.HERE"
-
-
-def _find_package_dir(workspace: Path) -> Path | None:
-    for item in workspace.iterdir():
-        if item.is_dir() and not item.is_symlink():
-            match = re.fullmatch(r"([0-9]{1,3})-(.+)-([0-9]+\.[0-9]+\.[0-9]+)", item.name)
-            if match:
-                return item
-    candidates = [item for item in workspace.iterdir() if item.is_dir() and not item.is_symlink()]
-    if len(candidates) == 1:
-        return candidates[0]
-    return None
 
 
 def pak_filename(priority: int | str, mod_id: str, version: str) -> str:
@@ -545,36 +591,6 @@ def read_mod_metadata(workspace_path: str | Path, root: str | Path | None = None
     }
 
 
-def update_mod_metadata(workspace_path: str | Path,
-                        editable_fields: dict,
-                        root: str | Path | None = None) -> Path:
-    if not isinstance(editable_fields, dict):
-        raise ValueError("Metadata fields must be a mapping.")
-    workspace = _resolve_workspace(workspace_path, root)
-    metafile = read_mod_metafile(workspace, root)
-    package_name = metafile.get("package_folder")
-    if not package_name:
-        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
-    package = workspace / package_name
-    if not package.is_dir():
-        raise FileNotFoundError(f"Package folder not found: {package}")
-    cleaned = {key: value for key, value in editable_fields.items()
-               if key not in METAFILE_CONTROLLED_KEYS}
-    for key in cleaned:
-        if not isinstance(key, str) or not key.strip() or key.strip() != key:
-            raise ValueError(f"Invalid metadata key: {key!r}")
-    new_metadata = dict(cleaned)
-    new_metadata.update({
-        "schema_version": 2,
-        "name": metafile.get("mod_name"),
-        "mod_id": metafile.get("mod_name"),
-        "version": metafile.get("version"),
-    })
-    new_metadata.pop("astro_build", None)
-    _write_json(package / "metadata.json", new_metadata)
-    return package.resolve()
-
-
 MASTER_ITEM_LIST = "/Game/Items/ItemTypes/MasterItemList"
 KNOWN_ITEM_LIST = "/Game/Items/ItemTypes/BaseGameInitialKnownItemList"
 BACKPACK_RAIL = "/Game/Items/BackpackRail"
@@ -663,6 +679,9 @@ def list_mod_parts(package_dir: str | Path) -> dict[str, list[tuple[str, str]]]:
 
 
 WORKSPACE_EDITORS_FILE = ".aoy_editors.json"
+WORKSPACE_EDITORS = (
+    "printers", "trade", "plants", "generators", "missions", "research",
+    "power", "stations", "canisters", "catalog", "items", "gamerules")
 
 
 def _workspace_editors_path(workspace_path: str | Path,
@@ -682,7 +701,7 @@ def read_workspace_editors(workspace_path: str | Path,
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
-    for editor in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
+    for editor in WORKSPACE_EDITORS:
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
@@ -692,7 +711,7 @@ def read_workspace_editors(workspace_path: str | Path,
 def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
                           root: str | Path | None = None) -> None:
     """Remember which assets an editor owns so the workspace can group them."""
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
+    if editor not in WORKSPACE_EDITORS:
         raise ValueError(f"Unknown workspace editor: {editor}")
     incoming = {str(rel).replace("\\", "/") for rel in game_rels if rel}
     if not incoming:
@@ -727,7 +746,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
     ``.uexp``/``.ubulk`` siblings. The marker entry is cleared afterwards so
     the workspace tile disappears. Returns the removed game-relative paths.
     """
-    if editor not in ("printers", "trade", "plants", "generators", "missions", "research", "power", "stations", "canisters", "catalog", "items", "gamerules"):
+    if editor not in WORKSPACE_EDITORS:
         raise ValueError(f"Unknown workspace editor: {editor}")
     workspace = _resolve_workspace(workspace_path, root)
     data = read_workspace_editors(workspace, root)
@@ -901,6 +920,9 @@ def backup_workspace(workspace_path: str | Path, label: str,
         plan = workspace / MISSION_PLAN_FILE
         if plan.is_file():
             shutil.copy2(plan, snapshot / "missions.json")
+        items = workspace / ITEM_PLAN_FILE
+        if items.is_file():
+            shutil.copy2(items, snapshot / "items.json")
     except Exception:
         shutil.rmtree(snapshot, ignore_errors=True)
         raise
@@ -960,7 +982,12 @@ def restore_workspace_undo(workspace_path: str | Path,
     stack = _UNDO_SESSIONS.get(_undo_key(workspace)) or []
     internal = stack[-1]
     snapshot = Path(str(internal.get("_snapshot") or ""))
-    package_name = str(info.get("package_folder") or "")
+    # Changing the version or priority renames the package folder after the
+    # snapshot was taken. Restore into the folder in use now, or the workspace
+    # ends up with two packages.
+    metafile = read_mod_metafile(workspace, root)
+    snapshot_name = str(info.get("package_folder") or "")
+    package_name = str(metafile.get("package_folder") or snapshot_name)
     backup_package = snapshot / "package"
     package = workspace / package_name
     if not backup_package.is_dir():
@@ -976,6 +1003,16 @@ def restore_workspace_undo(workspace_path: str | Path,
         if package.exists():
             shutil.rmtree(package)
         shutil.copytree(backup_package, package)
+        if package_name != snapshot_name:
+            # Keep the current identity in step with the folder name.
+            metadata_path = package / "metadata.json"
+            metadata = _load_package_metadata(metadata_path)
+            metadata.update({
+                "name": metafile["mod_name"],
+                "mod_id": metafile["mod_name"],
+                "version": metafile["version"],
+            })
+            _write_json(metadata_path, metadata)
 
         editors_backup = snapshot / "editors.json"
         editors = _workspace_editors_path(workspace, root)
@@ -989,6 +1026,12 @@ def restore_workspace_undo(workspace_path: str | Path,
             shutil.copy2(plan_backup, plan)
         else:
             plan.unlink(missing_ok=True)
+        items_backup = snapshot / "items.json"
+        items = workspace / ITEM_PLAN_FILE
+        if items_backup.is_file():
+            shutil.copy2(items_backup, items)
+        else:
+            items.unlink(missing_ok=True)
     except Exception:
         if rollback.is_dir():
             shutil.rmtree(package, ignore_errors=True)
@@ -2002,11 +2045,16 @@ ITEM_NAME_OVERRIDES = {
 }
 
 
-def read_trade_values(uasset_path: str | Path) -> list[dict]:
-    sections = read_trade_sections(uasset_path)
-    if not sections:
-        raise ValueError(f"No trade value map found in: {Path(uasset_path).name}")
-    return sections[-1]["rows"]
+def _dotnet() -> str:
+    """The dotnet command, including the copy the Linux installer adds."""
+    windows = sys.platform.startswith("win")
+    local = Path.home() / ".dotnet" / ("dotnet.exe" if windows else "dotnet")
+    if not windows and local.is_file():
+        return str(local)
+    found = shutil.which("dotnet")
+    if found:
+        return found
+    return str(local) if local.is_file() else "dotnet"
 
 
 def _find_aoytrade() -> Path | None:
@@ -2019,32 +2067,6 @@ def _find_aoytrade() -> Path | None:
         if candidate.is_file() and not candidate.is_symlink():
             return candidate
     return None
-
-
-def verify_with_uassetapi(uasset_path: str | Path) -> dict | None:
-    """Load a .uasset through UAssetAPI and report binary equality.
-
-    Returns the tool's JSON summary, or None when the helper is not
-    built/available. Raw-byte code paths never depend on this.
-    """
-    tool = _find_aoytrade()
-    if tool is None:
-        return None
-    asset = Path(uasset_path).expanduser().resolve()
-    try:
-        result = subprocess.run(
-            ["dotnet", str(tool), "verify", str(asset)],
-            capture_output=True, text=True, timeout=180,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode not in (0, 3) or not result.stdout.strip():
-        return None
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def _uassetapi_mutate(op: str, uasset_path: str | Path, *op_args: str | int | float) -> None:
@@ -2060,7 +2082,7 @@ def _uassetapi_mutate(op: str, uasset_path: str | Path, *op_args: str | int | fl
             "to build local/AOYTrade."
         )
     asset = Path(uasset_path).expanduser().resolve()
-    cmd = ["dotnet", str(tool), op, str(asset), *(str(a) for a in op_args)]
+    cmd = [_dotnet(), str(tool), op, str(asset), *(str(a) for a in op_args)]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2094,17 +2116,6 @@ def read_trade_sections(uasset_path: str | Path) -> list[dict]:
     return sections
 
 
-def describe_ref(uasset_path: str | Path, ref: int) -> str:
-    asset = Path(uasset_path).expanduser().resolve()
-    for section in read_trade_sections(asset):
-        if section["key_ref"] == ref:
-            return section["label"]
-        for row in section["rows"]:
-            if row["ref"] == ref:
-                return row["display"]
-    return f"ref {ref}"
-
-
 def trade_section_label(names=None, imports=None, key_ref=None, text=None) -> str:
     if text is None and names is not None and imports is not None and key_ref is not None:
         if -len(imports) <= key_ref <= 1 and key_ref < 0:
@@ -2133,7 +2144,7 @@ def _uassetapi_sections(uasset_path: str | Path) -> list | None:
         return None
     asset = Path(uasset_path).expanduser().resolve()
     try:
-        result = subprocess.run(["dotnet", str(tool), "sections", str(asset)],
+        result = subprocess.run([_dotnet(), str(tool), "sections", str(asset)],
                                 capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2186,7 +2197,7 @@ def _resolve_item_ref(item: str | int, uasset_path: str | Path) -> int:
             "to build local/AOYTrade."
         )
     try:
-        result = subprocess.run(["dotnet", str(tool), "resolve", str(asset), item],
+        result = subprocess.run([_dotnet(), str(tool), "resolve", str(asset), item],
                                 capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"AOYTrade helper failed: {exc}") from exc
@@ -2445,7 +2456,6 @@ def import_trade_preset(uasset_path: str | Path, preset: dict) -> list[dict]:
     sections = read_trade_sections(asset)
     wanted = preset.get("sections") or {}
     changes: dict = {}
-    applied = 0
     for section in sections:
         spec = wanted.get(section["label"])
         if not isinstance(spec, dict):
@@ -2460,7 +2470,6 @@ def import_trade_preset(uasset_path: str | Path, preset: dict) -> list[dict]:
             if not isinstance(val, (int, float)) or not 0 <= float(val) <= 1000000:
                 continue
             changes[row["key"]] = float(val)
-            applied += 1
     if not changes:
         raise ValueError("Preset matched no existing trade values in the current mod.")
     return write_trade_values(asset, changes)
@@ -2657,7 +2666,7 @@ def _aoytrade_json(op: str, *op_args: str | int | float | Path,
             "AOYTrade helper not available - install dotnet and rerun the installer "
             "to build local/AOYTrade."
         )
-    cmd = ["dotnet", str(tool), op, *(str(a) for a in op_args)]
+    cmd = [_dotnet(), str(tool), op, *(str(a) for a in op_args)]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2673,14 +2682,6 @@ def _aoytrade_json(op: str, *op_args: str | int | float | Path,
     except json.JSONDecodeError as exc:
         raise OSError(f"AOYTrade {op} returned invalid JSON.") from exc
     return data if isinstance(data, dict) else {}
-
-
-def printer_game_asset(printer: str, root: str | Path | None = None) -> Path:
-    try:
-        rel = PRINTER_TARGETS[printer]["asset"]
-    except KeyError as exc:
-        raise ValueError(f"Unknown printer: {printer}") from exc
-    return (get_extracted_game_path(root) / Path(rel)).resolve()
 
 
 def read_printer_recipes(printer: str, root: str | Path | None = None) -> list[dict]:
@@ -3602,10 +3603,6 @@ def read_asset_recipe(asset_path: str | Path, export: str) -> list[dict]:
                           export, "get").get("ingredients", [])
 
 
-def set_recipe_count(asset_path: str | Path, export: str, index: int, count: float) -> None:
-    _uassetapi_mutate("recipe", asset_path, export, "set-count", int(index), float(count))
-
-
 MISSION_PLAN_FILE = ".aoy_missions.json"
 
 
@@ -4041,27 +4038,7 @@ def _write_item_settings(staged: str | Path, payload: dict) -> dict:
         settings_file.unlink(missing_ok=True)
 
 
-def set_actor_model(workspace_path, actor_rel: str, mesh_object_path: str,
-                    root: str | Path | None = None) -> dict:
-    """Repoint a physical item actor's StaticMesh components at a mesh."""
-    rel = str(actor_rel or "").replace("\\", "/")
-    if not rel:
-        raise ValueError("No actor asset was given.")
-    mesh = str(mesh_object_path or "").strip()
-    if not mesh:
-        raise ValueError("No model was chosen.")
-    staged = mod_game_asset(workspace_path, rel, root)
-    if not staged.is_file():
-        raise FileNotFoundError(f"Actor asset is missing: {rel}")
-    return _aoytrade_json("mesh-set", staged, mesh, timeout=300)
-
-
 ITEM_PLAN_FILE = ".aoy_items.json"
-NEW_ITEM_TEMPLATE_RECOMMENDED = (
-    "Astro/Content/Items/ItemTypes/Components/Beacon.uasset"
-)
-
-
 def read_item_plan(workspace_path: str | Path,
                    root: str | Path | None = None) -> dict:
     """Read this mod's custom item list, creating an empty plan if absent."""
@@ -4096,19 +4073,6 @@ def _validate_new_item_class(class_name: str) -> str:
     if name.endswith("_C"):
         raise ValueError("Item name must not end with _C.")
     return name
-
-
-def _copy_asset_with_siblings(source: Path, target: Path) -> list[Path]:
-    """Copy an asset and its .uexp/.ubulk siblings to a new location."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    written = []
-    for sibling in source.parent.glob(source.stem + ".*"):
-        if not sibling.is_file():
-            continue
-        destination = target.with_suffix(sibling.suffix)
-        shutil.copy2(sibling, destination)
-        written.append(destination)
-    return written
 
 
 def _game_rel_from_object_path(object_path: str) -> str:
@@ -4375,6 +4339,9 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     if merged.get("logic") or merged.get("connectors"):
         apply_item_logic(workspace, class_name, merged.get("logic") or {}, root,
                          connectors=merged.get("connectors") or [])
+    package = (workspace / str(read_mod_metafile(workspace, root).get(
+        "package_folder") or "")).resolve()
+    old_folders = _custom_item_folders(package, entry)
     entry.update({
         "asset_rel": built["it_rel"],
         "actor_rel": built["bp_rel"],
@@ -4395,8 +4362,57 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "connectors": merged.get("connectors") or [],
         "paint": paint,
     })
+    stale_folders = old_folders - _custom_item_folders(package, entry)
+    if stale_folders:
+        # The mod was renamed since the last build, so the item now lives at a
+        # new path: re-register it there and drop the old copy.
+        sync_custom_item_integrator(workspace, plan, root)
     write_item_plan(workspace, plan, root)
+    _remove_custom_item_files(package, stale_folders, class_name)
     return entry
+
+
+# Everything the kit build names after an item. Matching these exactly keeps
+# "Lamp" from claiming the files of "LampBig" or "Lamp_Big".
+CUSTOM_ITEM_FILE_SUFFIXES = (
+    "_BP", "_IT", "Mesh", "Icon", "Surface", "SurfaceMat")
+
+
+def _custom_item_folders(package: Path, entry: dict) -> set[Path]:
+    """Package folders an item was staged in, from its recorded paths.
+
+    Cooked assets keep the path they were built with, so after a mod rename
+    these differ from the folder the current mod name would give.
+    """
+    folders = set()
+    for key in ("asset_rel", "actor_rel"):
+        rel = str(entry.get(key) or "").replace("\\", "/")
+        if not rel:
+            continue
+        folder = (package / rel).resolve().parent
+        if package in folder.parents:
+            folders.add(folder)
+    return folders
+
+
+def _remove_custom_item_files(package: Path, folders: set[Path],
+                              class_name: str) -> list[str]:
+    """Delete one item's staged files and any folder left empty."""
+    stems = {class_name + suffix for suffix in CUSTOM_ITEM_FILE_SUFFIXES}
+    removed: list[str] = []
+    for folder in sorted(folders):
+        if not folder.is_dir():
+            continue
+        for file in sorted(folder.iterdir()):
+            if (file.stem in stems and file.is_file()
+                    and not file.is_symlink()):
+                removed.append(file.relative_to(package).as_posix())
+                file.unlink()
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+    return removed
 
 
 def delete_custom_item(workspace_path, item_id: str,
@@ -4414,17 +4430,10 @@ def delete_custom_item(workspace_path, item_id: str,
     if package_name:
         package = (workspace / package_name).resolve()
         class_name = str(entry.get("class_name") or item_id)
-        folder = package / "Astro" / "Content" / "Mods" / "AOY" / _kit_module_name(
-            str(metafile.get("mod_name") or ""))
-        if folder.is_dir() and package in folder.parents:
-            for sibling in sorted(folder.glob(class_name + "*")):
-                if sibling.is_file() and not sibling.is_symlink():
-                    removed.append(sibling.relative_to(package).as_posix())
-                    sibling.unlink()
-            try:
-                folder.rmdir()
-            except OSError:
-                pass
+        folders = _custom_item_folders(package, entry)
+        folders.add(package / "Astro" / "Content" / "Mods" / "AOY"
+                    / _kit_module_name(str(metafile.get("mod_name") or "")))
+        removed = _remove_custom_item_files(package, folders, class_name)
     plan["items"] = [item for item in plan["items"]
                      if str(item.get("id")) != item_id]
     try:
@@ -4480,15 +4489,6 @@ def set_mission_trailheads(workspace_path: str | Path, refs, root=None) -> list[
         data.pop("integrator", None)
     _write_json(path, data)
     return cleaned
-
-
-def register_mission_asset(db_path: str | Path, mission_object_path: str,
-                           output_path: str | Path) -> dict:
-    """Register a mission asset in PSActivityDatabase's BaseMissionChain."""
-    return _aoytrade_json("mission-register",
-                          Path(db_path).expanduser().resolve(),
-                          mission_object_path,
-                          Path(output_path).expanduser().resolve())
 
 
 def list_tappable_plants(root: str | Path | None = None) -> list[dict]:
@@ -5082,21 +5082,6 @@ def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:
         payload_file.unlink(missing_ok=True)
 
 
-def ensure_recipe_import(asset_path: str | Path, object_path: str) -> int:
-    """Add an item-type import to a recipe asset and return its reference."""
-    if _is_custom_item_path(object_path):
-        raise ValueError("Modded items cannot be used as recipe ingredients.")
-    asset = Path(asset_path).expanduser().resolve()
-    data = _aoytrade_json("add-import", asset, object_path)
-    try:
-        item_ref = int(data.get("item_ref", 0))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Could not import recipe item: {object_path}") from exc
-    if item_ref == 0:
-        raise ValueError(f"Could not import recipe item: {object_path}")
-    return item_ref
-
-
 def _is_custom_item_path(object_path) -> bool:
     """True when a path points at an item this editor created."""
     text = str(object_path or "").replace("\\", "/")
@@ -5153,15 +5138,6 @@ def apply_catalog_int_ops(ops: list[dict], timeout: int = 300) -> dict:
         ops_file.unlink(missing_ok=True)
 
 
-def add_recipe_ingredient(asset_path: str | Path, export: str, item_ref: int,
-                          count: float) -> None:
-    _uassetapi_mutate("recipe", asset_path, export, "add", int(item_ref), float(count))
-
-
-def remove_recipe_ingredient(asset_path: str | Path, export: str, index: int) -> None:
-    _uassetapi_mutate("recipe", asset_path, export, "remove", int(index))
-
-
 def mod_game_asset(workspace_path: str | Path, game_rel: str | Path,
                    root: str | Path | None = None) -> Path:
     """Return where a game-relative asset lives inside a mod's package folder."""
@@ -5184,19 +5160,55 @@ def stage_game_asset(workspace_path: str | Path, game_rel: str | Path,
     return target
 
 
-def find_unreal_cmd() -> Path | None:
-    override = os.environ.get("AOY_UE_CMD")
-    candidates = [Path(override).expanduser()] if override else []
-    for env_name in ("ProgramFiles", "ProgramFiles(x86)"):
-        base = os.environ.get(env_name)
-        if base:
-            candidates.append(Path(base) / "Epic Games/UE_4.27/Engine/Binaries/Win64/UE4Editor-Cmd.exe")
-    for drive in ("C:/", "D:/", "E:/"):
-        candidates.append(Path(drive) / "Program Files/Epic Games/UE_4.27/Engine/Binaries/Win64/UE4Editor-Cmd.exe")
-        candidates.append(Path(drive) / "Epic Games/UE_4.27/Engine/Binaries/Win64/UE4Editor-Cmd.exe")
-    for candidate in candidates:
+UNREAL_CMD_PATHS = (
+    ("Engine/Binaries/Win64/UE4Editor-Cmd.exe",)
+    if sys.platform.startswith("win")
+    else ("Engine/Binaries/Linux/UE4Editor-Cmd",))
+
+
+def _unreal_cmd_in(folder: Path) -> Path | None:
+    for rel in UNREAL_CMD_PATHS:
+        candidate = folder / rel
         if candidate.is_file():
             return candidate.resolve()
+    return None
+
+
+def save_unreal_folder(folder: str | Path) -> Path:
+    """Remember where Unreal Engine 4.27 is installed."""
+    path = Path(folder).expanduser().resolve()
+    if _unreal_cmd_in(path) is None:
+        raise ValueError(
+            "Unreal Engine 4.27 was not found there. Pick the UE_4.27 folder, "
+            "the one that contains the Engine folder.")
+    _save_folder(UNREAL_FOLDER_FILE, path)
+    return path
+
+
+def find_unreal_cmd() -> Path | None:
+    override = os.environ.get("AOY_UE_CMD")
+    if override and Path(override).expanduser().is_file():
+        return Path(override).expanduser().resolve()
+    folders: list[Path] = []
+    saved = _saved_folder(UNREAL_FOLDER_FILE)
+    if saved is not None:
+        folders.append(saved)
+    if sys.platform.startswith("win"):
+        for env_name in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(env_name)
+            if base:
+                folders.append(Path(base) / "Epic Games/UE_4.27")
+        for drive in ("C:/", "D:/", "E:/", "F:/"):
+            folders.append(Path(drive) / "Program Files/Epic Games/UE_4.27")
+            folders.append(Path(drive) / "Epic Games/UE_4.27")
+    else:
+        home = Path.home()
+        folders += [home / "UnrealEngine", home / "UE_4.27",
+                    Path("/opt/unreal-engine"), Path("/opt/UE_4.27")]
+    for folder in folders:
+        found = _unreal_cmd_in(folder)
+        if found is not None:
+            return found
     return None
 
 
@@ -5205,7 +5217,7 @@ def _resolve_editor(ue_cmd: str | Path | None = None) -> Path:
     if editor is None or not editor.is_file():
         raise FileNotFoundError(
             "UE4Editor-Cmd.exe for Unreal Engine 4.27 was not found. "
-            "Install UE 4.27 or set AOY_UE_CMD to its full path."
+            "Install UE 4.27, or use Advanced > Locate Unreal Engine."
         )
     return editor.resolve()
 
@@ -5223,120 +5235,9 @@ def _resolve_project(project_file: str | Path) -> Path:
     return project
 
 
-def check_setup(root: str | Path | None = None) -> list[Check]:
-    root_path = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
-    local = root_path / "local"
-    python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    pyside_installed = importlib.util.find_spec("PySide6") is not None
-    checks = [
-        Check("Python", True, python_version),
-        Check("PySide6", pyside_installed,
-              "Importable" if pyside_installed else "Not installed for this Python"),
-    ]
-
-    cas_dir = local / "CAS"
-    cas_ready = cas_dir.is_dir() and any(cas_dir.iterdir())
-    checks.append(Check("CAS", cas_ready,
-                        "Release files staged" if cas_ready else "Release files not found in local/CAS"))
-
-    project = local / "AOYAssetProject"
-    project_file = project / "AOYAssetProject.uproject"
-    enabled_plugins: set[str] = set()
-    project_readable = False
-    if project_file.is_file():
-        try:
-            project_data = json.loads(project_file.read_text(encoding="utf-8-sig"))
-            project_readable = isinstance(project_data, dict)
-            enabled_plugins = {
-                item.get("Name", "")
-                for item in project_data.get("Plugins", [])
-                if isinstance(item, dict) and item.get("Enabled")
-            }
-        except (OSError, json.JSONDecodeError):
-            pass
-    checks.append(Check("AOY asset project", project_readable,
-                        str(project_file) if project_readable else "Missing or invalid .uproject in local/AOYAssetProject"))
-
-    for plugin, filename in (("AssetGenerator", "AssetGenerator.uplugin"),
-                             ("AssetDumper", "AssetDumper.uplugin")):
-        plugin_file = project / "Plugins" / plugin / filename
-        enabled = plugin_file.is_file() and plugin in enabled_plugins
-        checks.append(Check(plugin, enabled,
-                            "Copied and enabled in AOYAssetProject" if enabled else "Not copied/enabled in AOYAssetProject"))
-
-    windows = sys.platform.startswith("win")
-    tool_files = (("repak", "repak.exe"), ("unpak", "unpak.bat"), ("repack", "repack.bat")) \
-        if windows else (("repak", "repak"), ("unpak", "unpak.sh"), ("repack", "repack.sh"))
-    for tool, filename in tool_files:
-        tool_file = local / filename
-        checks.append(Check(tool, tool_file.is_file(),
-                            str(tool_file) if tool_file.is_file() else f"Not found in {tool_file}"))
-
-    dotnet = shutil.which("dotnet")
-    runtimes: list[str] = []
-    if dotnet:
-        try:
-            result = subprocess.run([dotnet, "--list-runtimes"], capture_output=True,
-                                    text=True, timeout=10, check=False)
-            runtimes = result.stdout.splitlines()
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    cas_runtime_ok = any(
-        line.startswith("Microsoft.WindowsDesktop.App 6.")
-        or line.startswith("Microsoft.NETCore.App 6.")
-        for line in runtimes)
-    checks.append(Check(".NET 6 Runtime", cas_runtime_ok,
-                        "Detected (CAS)" if cas_runtime_ok else "Not detected on PATH"))
-    trade_runtime_ok = any(line.startswith("Microsoft.NETCore.App 8.")
-                           for line in runtimes)
-    checks.append(Check(".NET 8 Runtime", trade_runtime_ok,
-                        "Detected (AOYTrade)" if trade_runtime_ok
-                        else "Not detected on PATH"))
-    trade_helper = local / "AOYTrade" / "AOYTrade.dll"
-    if not trade_helper.is_file():
-        trade_helper = root_path / "tools" / "AOYTrade" / "bin" / "Release" / "net8.0" / "AOYTrade.dll"
-    checks.append(Check("AOYTrade helper", trade_helper.is_file(),
-                        str(trade_helper) if trade_helper.is_file()
-                        else "Not built; run the installer"))
-
-    game_pak = find_game_pak()
-    checks.append(Check("Astroneer game pak", game_pak is not None,
-                        str(game_pak) if game_pak else "Astro-WindowsNoEditor.pak not found"))
-
-    extracted_dir = local / "Astro-WindowsNoEditor"
-    extracted_ready = extracted_dir.is_dir() and any(extracted_dir.iterdir())
-    checks.append(Check("Extracted game files", extracted_ready,
-                        str(extracted_dir) if extracted_ready else "Not extracted in local/Astro-WindowsNoEditor"))
-
-    ue_cmd = find_unreal_cmd()
-    checks.append(Check("Unreal Engine 4.27", ue_cmd is not None,
-                        str(ue_cmd) if ue_cmd else "UE4Editor-Cmd.exe not found"))
-    icon_ready = False
-    if ue_cmd is not None:
-        python_plugin = (ue_cmd.parent.parent.parent / "Plugins" / "Experimental"
-                         / "PythonScriptPlugin" / "PythonScriptPlugin.uplugin")
-        icon_ready = python_plugin.is_file()
-    checks.append(Check("Custom icon tooling", icon_ready,
-                        "UE 4.27 Python ready" if icon_ready
-                        else "UE 4.27 PythonScriptPlugin not found"))
-    return checks
-
-
 def _run(command: Sequence[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(list(command), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, check=False)
-
-
-def run_asset_generator(project_file: str | Path, dump_directory: str | Path,
-                        ue_cmd: str | Path | None = None,
-                        timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-    project = _resolve_project(project_file)
-    editor = _resolve_editor(ue_cmd)
-    output = Path(dump_directory).expanduser().resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    command = [str(editor), str(project), "-run=AssetGenerator",
-               f"-DumpDirectory={output}", "-stdout", "-unattended", "-NoLogTimes"]
-    return _run(command, timeout)
 
 
 def cook_project(project_file: str | Path,
@@ -5363,10 +5264,6 @@ def cook_project(project_file: str | Path,
 
 
 TEXTURE_ICON_PACKAGE = "/Game/AOYIcons"
-TEXTURE_SURFACE_PACKAGE = "/Game/AOYTextures"
-MATERIAL_PACKAGE = "/Game/AOYMaterials"
-
-
 def aoy_asset_project(root: str | Path | None = None) -> Path:
     """Path to the Unreal 4.27 host project AOY uses to cook custom assets."""
     base = Path(root).expanduser().resolve() if root else Path(__file__).resolve().parent
@@ -5631,117 +5528,6 @@ def _dot_object_path(object_path: str) -> str:
     return text
 
 
-def create_texture_material(texture_object_path: str, name: str,
-                            project_file: str | Path | None = None,
-                            ue_cmd: str | Path | None = None,
-                            timeout: int = 900) -> dict:
-    """Create a simple lit Material using a cooked texture as base colour."""
-    import tempfile
-    project = _resolve_project(project_file or aoy_asset_project())
-    editor = _resolve_editor(ue_cmd)
-    asset_name = _safe_asset_name(f"{name}_Mat")
-    package = MATERIAL_PACKAGE
-    texture_path = _dot_object_path(texture_object_path)
-    python = (
-        "import os\n"
-        "import unreal\n"
-        "unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()\n"
-        "try:\n"
-        f"    texture = unreal.load_asset({texture_path!r})\n"
-        "    if texture is None:\n"
-        f"        raise RuntimeError('Texture not found: {texture_path}')\n"
-        "    tools = unreal.AssetToolsHelpers.get_asset_tools()\n"
-        f"    material_path = {package!r} + '/' + {asset_name!r}\n"
-        "    if unreal.EditorAssetLibrary.does_asset_exist(material_path):\n"
-        "        unreal.EditorAssetLibrary.delete_asset(material_path)\n"
-        f"    material = tools.create_asset({asset_name!r}, {package!r}, "
-        "unreal.Material, unreal.MaterialFactoryNew())\n"
-        "    expression = unreal.MaterialEditingLibrary.create_material_expression(\n"
-        "        material, unreal.MaterialExpressionTextureSample, -400, 0)\n"
-        "    expression.set_editor_property('texture', texture)\n"
-        "    unreal.MaterialEditingLibrary.connect_material_property(\n"
-        "        expression, 'RGB', unreal.MaterialProperty.MP_BASE_COLOR)\n"
-        "    unreal.MaterialEditingLibrary.recompile_material(material)\n"
-        "    unreal.EditorAssetLibrary.save_asset(\n"
-        "        material.get_path_name(), only_if_is_dirty=False)\n"
-        "except Exception as exc:\n"
-        "    print('AOYMaterialError: %r' % (exc,), flush=True)\n"
-        "    os._exit(1)\n"
-        "os._exit(0)\n"
-    )
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
-                                     encoding="utf-8") as handle:
-        handle.write(python)
-        script = Path(handle.name)
-    try:
-        command = [
-            str(editor), str(project),
-            f"-ExecCmds=py {script.as_posix()}",
-            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-            "-DisablePlugins=AssetGenerator,AssetDumper",
-            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-        ]
-        result = _run(command, timeout)
-    finally:
-        script.unlink(missing_ok=True)
-    if result.returncode != 0:
-        detail = (result.stdout or "").strip().splitlines()
-        message = detail[-1] if detail else f"exit code {result.returncode}"
-        raise OSError(f"Unreal material creation failed: {message}")
-    asset = (project.parent / "Content" / "AOYMaterials"
-             / f"{asset_name}.uasset")
-    if not asset.is_file():
-        raise OSError(f"Unreal did not create the material asset: {asset}")
-    return {
-        "project": project,
-        "asset": asset,
-        "name": asset_name,
-        "package": package,
-        "object_path": f"{package}/{asset_name}",
-    }
-
-
-def build_surface_material(workspace_path: str | Path, png_path: str | Path,
-                           name: str,
-                           project_file: str | Path | None = None,
-                           ue_cmd: str | Path | None = None,
-                           timeout: int = 900) -> dict:
-    """Import a PNG, turn it into a material and stage both cooked assets."""
-    workspace = _resolve_workspace(workspace_path)
-    texture = import_png_as_texture(
-        png_path, f"{name}_Tex", project_file=project_file, ue_cmd=ue_cmd,
-        timeout=timeout, package=TEXTURE_SURFACE_PACKAGE, lod_group="world")
-    material = create_texture_material(
-        texture["object_path"], name, project_file=project_file,
-        ue_cmd=ue_cmd, timeout=timeout)
-    cook_texture_project(project_file=project_file, ue_cmd=ue_cmd,
-                         timeout=timeout)
-    staged: list[str] = []
-    groups = (
-        ("AOYTextures", cooked_texture_files(
-            texture["name"], project_file=project_file,
-            package=TEXTURE_SURFACE_PACKAGE)),
-        ("AOYMaterials", cooked_texture_files(
-            material["name"], project_file=project_file,
-            package=MATERIAL_PACKAGE)),
-    )
-    for folder, files in groups:
-        if not files:
-            raise OSError(f"Unreal cooked no files for {folder}.")
-        dest_dir = mod_game_asset(
-            workspace, f"Astro/Content/{folder}/{files[0].stem}.uasset").parent
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        for source in files:
-            target = dest_dir / source.name
-            shutil.copy2(source, target)
-            staged.append(str(target))
-    return {
-        "texture": texture["object_path"],
-        "material": material["object_path"],
-        "files": staged,
-    }
-
-
 MESH_PACKAGE = "/Game/AOYMeshes"
 DEFAULT_MESH_MATERIAL = "/Game/Materials/modules/module_base_01"
 
@@ -5777,7 +5563,6 @@ def import_mesh_as_static_mesh(mesh_path: str | Path, name: str,
     if source.suffix.lower() not in (".fbx", ".obj"):
         raise ValueError("Mesh files must be .fbx or .obj.")
     asset_name = _safe_asset_name(name)
-    package = f"{MESH_PACKAGE}/{asset_name}"
     python = (
         "import os\n"
         "import unreal\n"
@@ -5867,23 +5652,6 @@ def cooked_mesh_files(name: str, project_file: str | Path | None = None,
                 or path.name.startswith(asset_name + "."):
             files.append(path)
     return files
-
-
-def set_mesh_material(workspace_path, mesh_object_path: str,
-                      material_object_path: str,
-                      root: str | Path | None = None) -> dict:
-    """Assign a material to every slot of a cooked mesh."""
-    workspace = _resolve_workspace(workspace_path, root)
-    rel = _game_rel_from_object_path(mesh_object_path)
-    if not rel:
-        raise ValueError("Mesh must be a /Game/... object path.")
-    staged = mod_game_asset(workspace, rel, root)
-    if not staged.is_file():
-        raise FileNotFoundError(f"Mesh asset is missing: {rel}")
-    material = str(material_object_path or "").strip()
-    if not material:
-        raise ValueError("No material was chosen.")
-    return _aoytrade_json("mesh-material-set", staged, material, timeout=300)
 
 
 def build_static_mesh(workspace_path: str | Path, mesh_path: str | Path,
@@ -5981,7 +5749,6 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()",
         "    at = unreal.AssetToolsHelpers.get_asset_tools()",
         f"    PKG = {q(package)}",
-        f"    NAME = {q(class_name)}",
         "    def imp(src, name):",
         "        t = unreal.AssetImportTask()",
         "        t.filename = src; t.destination_path = PKG; t.destination_name = name",
@@ -5991,7 +5758,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    if unreal.EditorAssetLibrary.does_directory_exist(PKG):",
         "        for p in list(unreal.EditorAssetLibrary.list_assets(PKG, True, False)):",
         "            leaf = p.rsplit('/', 1)[-1].split('.')[0]",
-        "            if leaf.startswith(NAME):",
+        f"            if leaf in {[class_name + s for s in CUSTOM_ITEM_FILE_SUFFIXES]!r}:",
         "                unreal.EditorAssetLibrary.delete_asset(p)",
     ]
     mesh_source = str(spec.get("mesh_source") or "").strip()
@@ -6218,6 +5985,17 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
     return "\n".join(lines) + "\n"
 
 
+def _own_cooked_files(cooked: list[Path], class_name: str,
+                      item_names: Sequence[str]) -> list[Path]:
+    """The cooked files of one item, minus those of similarly named items."""
+    own_file = re.compile(r"^" + re.escape(class_name)
+                          + r"(?:_|Mesh|Icon|Surface|Paint)")
+    others = {name + suffix for name in item_names if name != class_name
+              for suffix in CUSTOM_ITEM_FILE_SUFFIXES}
+    return [path for path in cooked
+            if own_file.match(path.stem) and path.stem not in others]
+
+
 def build_kit_item(workspace_path, class_name: str, spec: dict,
                    root: str | Path | None = None,
                    timeout: int = 1800) -> dict:
@@ -6285,9 +6063,10 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     # other item in the mod. Stage only this item's files; otherwise an earlier
     # item's patched blueprint (connectors, power, logic) gets overwritten by
     # its pristine freshly-cooked source.
-    own_file = re.compile(r"^" + re.escape(class_name)
-                          + r"(?:_|Mesh|Icon|Surface|Paint)")
-    cooked = [p for p in cooked if own_file.match(p.stem)]
+    cooked = _own_cooked_files(
+        cooked, class_name,
+        [str(entry.get("class_name") or entry.get("id") or "")
+         for entry in read_item_plan(workspace, root)["items"]])
     if not cooked:
         raise OSError("ModdingKit cooked no files for the custom item.")
 
@@ -6348,11 +6127,64 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
 
 
 LOGIC_FUNCTION = "AOY_OnUse"
+TICK_FUNCTION = "ReceiveTick"
+
+# Breakfast-readable names used in validation messages.
+NODE_TITLES = {
+    "event": "On Use / On Tick",
+    "if": "If",
+    "destroy": "Destroy Item",
+    "call": "Call",
+    "constant": "Number",
+    "int": "Number",
+    "math": "Math",
+    "bool": "Logic",
+    "cmp": "Compare",
+    "input_io": "Network Power",
+    "output_io": "Give / Take Power",
+    "and": "And",
+    "or": "Or",
+    "not": "Not",
+}
+
+PORT_TITLES = {
+    "exec": "the white arrow pin",
+    "cond": "the 'If this is true' pin",
+    "a": "pin A",
+    "b": "pin B",
+}
+
+
+def _logic_event_type(node: dict) -> str:
+    """Which event a kind='event' node starts: 'use' or 'tick'."""
+    value = str(node.get("event") or node.get("event_type") or "use")
+    return "tick" if value.strip().lower() == "tick" else "use"
+
+
+# Limits of the number types Blueprints store.
+MAX_LOGIC_INT = 2 ** 31
+MAX_LOGIC_FLOAT = 3.4e38
+MAX_LOGIC_DEPTH = 32       # nested Ifs
+MAX_VALUE_DEPTH = 64       # chained value nodes
+
+
+def _logic_number(raw: str, kind: str) -> int | float:
+    """Parse a typed number, rejecting ones the game cannot store."""
+    value = float(raw) if kind == "float" else int(raw)
+    if kind == "float":
+        usable = abs(value) <= MAX_LOGIC_FLOAT       # also False for nan
+    else:
+        usable = -MAX_LOGIC_INT <= value < MAX_LOGIC_INT
+    if not usable:
+        raise ValueError(f"{raw} is not a usable number.")
+    return value
 
 
 def compile_logic_graph(graph: dict, io_types=None) -> dict:
     """Compile the node graph into the body JSON AOYTrade understands.
 
+    Returns ``{"ops": [...], "tick_ops": [...]}``: ``ops`` is the bytecode
+    chain for the On Use event and ``tick_ops`` for the On Tick event.
     ``io_types`` maps IO IDs to their type. When supplied, IO logic nodes must
     point at a Cable Plug or Power IO.
     """
@@ -6361,20 +6193,30 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
     validate_io = io_types is not None
     io_types = {str(key): str(value) for key, value in (io_types or {}).items()}
 
+    def title_of(node):
+        return NODE_TITLES.get(str(node.get("kind")), str(node.get("kind")))
+
     def check_io(node):
         if not validate_io:
             return
-        io_id = str(node.get("io_id") or "")
-        if io_types.get(io_id) not in ("cable_plug", "power_io"):
+        io_id = str(node.get("io_id") or "").strip()
+        if not io_id or io_types.get(io_id) not in ("cable_plug", "power_io"):
+            if not io_id:
+                raise ValueError(
+                    f"The {title_of(node)} node needs an IO picked in its box.")
             raise ValueError(
-                f"IO node {node.get('id')} needs the ID of a Cable Plug or "
-                "Power IO.")
+                f"The {title_of(node)} node is set to IO {io_id}, but this "
+                f"item has no IO with that ID. Add one in the Model tab or "
+                "pick a different IO.")
 
     def source_of(node_id, port):
         for edge in edges:
             if edge["to"] == [node_id, port]:
                 return edge["from"]
-        raise ValueError(f"Node {node_id} has no input wired to '{port}'.")
+        node = nodes.get(node_id, {})
+        raise ValueError(
+            f"The {title_of(node)} node has nothing connected to "
+            f"{PORT_TITLES.get(port, port)}.")
 
     def _constant(node):
         kind = str(node.get("const_type") or "int").lower()
@@ -6382,22 +6224,46 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
         text = str(raw).strip()
         try:
             if kind == "int":
-                return {"const": int(text or 0), "type": "int"}
+                return {"const": _logic_number(text or "0", kind), "type": "int"}
             if kind == "float":
-                return {"const": float(text or 0), "type": "float"}
+                return {"const": _logic_number(text or "0", kind),
+                        "type": "float"}
             if kind == "bool":
                 return {"const": text.lower() in ("true", "1", "yes", "on"),
                         "type": "bool"}
             return {"const": str(raw), "type": "str"}
         except ValueError as exc:
             raise ValueError(
-                f"Constant node {node.get('id')} has an invalid {kind} value."
+                f"The Number node ({title_of(node)}) has an invalid {kind} "
+                "value. Type a plain number, or switch its type to Text."
             ) from exc
 
+    open_values: list = []
+
     def value_expr(ref):
+        """Compile a value node, refusing wires that loop back on it."""
+        if ref[0] in open_values:
+            raise ValueError(
+                "Some value nodes are wired in a loop. Remove one of the "
+                "wires between them.")
+        if len(open_values) >= MAX_VALUE_DEPTH:
+            raise ValueError("Too many value nodes are chained together.")
+        open_values.append(ref[0])
+        try:
+            return node_value(ref)
+        finally:
+            open_values.pop()
+
+    def node_value(ref):
         node_id, _port = ref
         node = nodes[node_id]
         kind = node["kind"]
+        if kind == "event":
+            if _logic_event_type(node) == "tick" and str(_port) == "dt":
+                return {"dt": True, "type": "float"}
+            raise ValueError(
+                "The On Tick node only gives a value through its 'Seconds "
+                "since last frame' (dt) pin, and On Use gives no values.")
         if kind == "constant":
             return _constant(node)
         if kind == "input_io":
@@ -6413,11 +6279,12 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
             types = {left["type"], right["type"]}
             if not types <= {"int", "float"}:
                 raise ValueError(
-                    f"Math node {node_id} needs two numbers.")
+                    "A Math node needs two numbers. Check what is plugged "
+                    "into its A and B pins.")
             result_type = "float" if "float" in types else "int"
             op = str(node.get("op") or "add")
             if op not in ("add", "subtract", "multiply", "divide"):
-                raise ValueError(f"Math node {node_id} has an unknown operation.")
+                raise ValueError("A Math node has an unknown operation.")
             return {"math": op, "a": left, "b": right,
                     "type": result_type}
         if kind == "bool":
@@ -6425,23 +6292,29 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
             first = value_expr(source_of(node_id, "a"))
             if first["type"] != "bool":
                 raise ValueError(
-                    f"Boolean node {node_id} needs boolean inputs.")
+                    "A Logic node needs true/false values. Plug a Compare "
+                    "node (or a true/false Number) into its A pin.")
             if op == "not":
                 return {"bool": "not", "a": first, "type": "bool"}
             second = value_expr(source_of(node_id, "b"))
             if second["type"] != "bool":
                 raise ValueError(
-                    f"Boolean node {node_id} needs boolean inputs.")
+                    "A Logic node needs true/false values. Plug a Compare "
+                    "node (or a true/false Number) into its B pin.")
             if op not in ("and", "or", "xor"):
-                raise ValueError(
-                    f"Boolean node {node_id} has an unknown operation.")
+                raise ValueError("A Logic node has an unknown operation.")
             return {"bool": op, "a": first, "b": second, "type": "bool"}
         if kind in ("and", "or"):
             first = value_expr(source_of(node_id, "a"))
             second = value_expr(source_of(node_id, "b"))
+            if first["type"] != "bool" or second["type"] != "bool":
+                raise ValueError(
+                    "The And/Or node needs two true/false inputs.")
             return {"bool": kind, "a": first, "b": second, "type": "bool"}
         if kind == "not":
             first = value_expr(source_of(node_id, "a"))
+            if first["type"] != "bool":
+                raise ValueError("The Not node needs a true/false input.")
             return {"bool": "not", "a": first, "type": "bool"}
         if kind == "cmp":
             left = value_expr(source_of(node_id, "a"))
@@ -6455,17 +6328,25 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
                 operand = "bool"
             else:
                 raise ValueError(
-                    f"Compare node {node_id} needs two numbers, two strings "
-                    "or two booleans.")
+                    "A Compare node needs two values of the same kind: two "
+                    "numbers, two true/false values or two texts.")
             op = str(node.get("op") or "gt")
             if op not in ("gt", "lt", "gte", "lte", "eq", "neq"):
-                raise ValueError(f"Compare node {node_id} has an unknown operation.")
+                raise ValueError("A Compare node has an unknown operation.")
+            if operand == "bool" and op not in ("eq", "neq"):
+                raise ValueError(
+                    "True/false comparisons can only use 'is the same as' "
+                    "(==) or 'is different from' (!=).")
             if operand == "str" and op not in ("eq", "neq"):
                 raise ValueError(
-                    "String comparisons only support == and !=.")
+                    "Text comparisons can only use 'is the same as' (==) or "
+                    "'is different from' (!=).")
             return {"cmp": op, "a": left, "b": right,
                     "type": "bool", "operand": operand}
-        raise ValueError(f"'{kind}' does not produce a value.")
+        raise ValueError(
+            f"The {title_of(node)} node does not give a value, so it can't "
+            "be plugged into a value pin. Use the white arrow pins for "
+            "actions instead.")
 
     def next_exec(node_id):
         for edge in edges:
@@ -6473,55 +6354,93 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
                 return edge["to"]
         return None
 
-    def exec_chain(ref, depth=0):
-        if depth > 32:
-            raise ValueError("Logic graph is nested too deeply or loops.")
-        if ref is None:
-            return []
-        node_id, _port = ref
+    def exec_chain(ref, depth=0, visited=()):
+        """Compile the actions from ``ref`` on; ``depth`` counts nested Ifs."""
+        if depth > MAX_LOGIC_DEPTH:
+            raise ValueError("Too many If nodes are nested inside each other.")
+        ops = []
+        visited = set(visited)
+        while ref is not None:
+            node_id = ref[0]
+            if node_id in visited:
+                raise ValueError(
+                    "The white arrow wires go in a loop. Remove one of them.")
+            visited.add(node_id)
+            step, stop = exec_step(node_id, depth, visited)
+            ops += step
+            ref = None if stop else next_exec(node_id)
+        return ops
+
+    def exec_step(node_id, depth, visited):
+        """One action's ops, and whether the chain ends there."""
         node = nodes[node_id]
         kind = node["kind"]
         if kind == "if":
             condition = value_expr(source_of(node_id, "cond"))
             if condition["type"] != "bool":
-                raise ValueError(f"If node {node_id} needs a boolean condition.")
+                raise ValueError(
+                    "An If node needs a true/false value on its 'If this is "
+                    "true' pin. Plug a Compare node into it.")
             return [{"if": condition,
-                     "then": exec_chain(next_exec(node_id), depth + 1)}]
+                     "then": exec_chain(next_exec(node_id), depth + 1,
+                                         visited)}], True
         if kind == "destroy":
-            return [{"destroy": True}] + exec_chain(
-                next_exec(node_id), depth + 1)
+            return [{"destroy": True}], False
         if kind == "output_io":
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")
             raw = str(node.get("amount_value") or "0").strip()
             try:
-                amount = float(raw) if amount_type == "float" else int(raw)
+                amount = _logic_number(
+                    raw, "float" if amount_type == "float" else "int")
             except ValueError as exc:
                 raise ValueError(
-                    f"Output IO node {node_id} has an invalid amount.") from exc
+                    "A Give / Take Power node has an invalid amount. Type a "
+                    "plain number (for example 5 or 0.5).") from exc
             return [{"power_set": {
                         "mode": ("output" if node.get("io_mode") == "output"
                                  else "take"),
                         "amount": {"const": amount,
                                    "type": ("float" if amount_type == "float"
                                             else "int")},
-                    }}] + exec_chain(next_exec(node_id), depth + 1)
+                    }}], False
         if kind == "call":
-            return [{"call": node.get("value")}]
+            return [{"call": node.get("value")}], True
         if kind == "event":
-            return exec_chain(next_exec(node_id), depth + 1)
-        raise ValueError(f"'{kind}' cannot be in the execution chain.")
+            return [], False
+        raise ValueError(
+            f"The {title_of(node)} node is not an action, so it can't be "
+            "chained after the white arrow pin. Plug value nodes into "
+            "value pins (like an If's condition) instead.")
 
-    event = next((n for n in nodes.values() if n["kind"] == "event"), None)
-    if event is None:
-        raise ValueError("Add an On Use node to start the graph.")
-    return {"ops": exec_chain([event["id"], "exec"])}
+    use_events = [node for node in nodes.values()
+                  if node.get("kind") == "event"
+                  and _logic_event_type(node) == "use"]
+    tick_events = [node for node in nodes.values()
+                   if node.get("kind") == "event"
+                   and _logic_event_type(node) == "tick"]
+    if not use_events and not tick_events:
+        raise ValueError(
+            "Add an On Use or On Tick node so the logic knows when to run.")
+    if len(use_events) > 1:
+        raise ValueError("There can only be one On Use node.")
+    if len(tick_events) > 1:
+        raise ValueError("There can only be one On Tick node.")
+    return {
+        "ops": exec_chain([use_events[0]["id"], "exec"]) if use_events else [],
+        "tick_ops": (exec_chain([tick_events[0]["id"], "exec"])
+                     if tick_events else []),
+    }
 
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
                      root: str | Path | None = None,
                      connectors=None) -> dict:
-    """Compile this item's logic graph into its Blueprint and bind On Use."""
+    """Compile this item's logic graph into its Blueprint.
+
+    The On Use chain is bound to the clickable component's OnLocalUse event;
+    the On Tick chain becomes the actor's ReceiveTick event.
+    """
     import tempfile
     workspace = _resolve_workspace(workspace_path, root)
     metafile = read_mod_metafile(workspace, root)
@@ -6543,7 +6462,10 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                 continue
     graph = graph or {}
     nodes = graph.get("nodes") or []
-    body = compile_logic_graph(graph, io_types) if nodes else {"ops": []}
+    body = (compile_logic_graph(graph, io_types) if nodes
+            else {"ops": [], "tick_ops": []})
+    use_ops = body.get("ops") or []
+    tick_ops = body.get("tick_ops") or []
 
     uses_power = any(str(node.get("kind")) in ("input_io", "output_io")
                      for node in nodes)
@@ -6571,23 +6493,32 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
         finally:
             component_file.unlink(missing_ok=True)
 
-    if not body.get("ops"):
+    if not use_ops and not tick_ops:
         return {"applied": bool(uses_power or connectors),
                 "reason": "no operations"}
 
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as handle:
-        json.dump(body, handle)
-        body_file = Path(handle.name)
-    try:
-        added = _aoytrade_json("bp-add-function", staged, LOGIC_FUNCTION,
-                               body_file, timeout=300)
+    def build_function(name, ops):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump({"ops": ops}, handle)
+            body_file = Path(handle.name)
+        try:
+            return _aoytrade_json("bp-add-function", staged, name,
+                                  body_file, timeout=300)
+        finally:
+            body_file.unlink(missing_ok=True)
+
+    statements = 0
+    if use_ops:
+        added = build_function(LOGIC_FUNCTION, use_ops)
         _aoytrade_json("bp-bind-signal", staged, "ItemClickableComponent",
                        "OnLocalUse", LOGIC_FUNCTION,
                        f"Default__{class_name}_BP_C", timeout=300)
-    finally:
-        body_file.unlink(missing_ok=True)
-    return {"applied": True, "statements": added.get("statements")}
+        statements += int(added.get("statements") or 0)
+    if tick_ops:
+        added_tick = build_function(TICK_FUNCTION, tick_ops)
+        statements += int(added_tick.get("statements") or 0)
+    return {"applied": True, "statements": statements}
 
 
 def _find_aoymesh() -> Path | None:
@@ -6915,7 +6846,7 @@ def export_mesh_pskx(object_path: str, root=None, timeout: int = 600) -> Path:
                "--object", _dot_object_path(object_path),
                "--out", str(out_dir)]
     if tool.suffix.lower() == ".dll":
-        command.insert(0, "dotnet")
+        command.insert(0, _dotnet())
     run = _run(command, timeout)
     produced = sorted(out_dir.rglob("*.pskx"))
     if not produced:
@@ -7262,11 +7193,6 @@ def render_all_previews(workspace_path, root=None, progress=None) -> dict:
             "problems": result["problems"], "stamp": stamp}
 
 
-def render_all_icons(workspace_path, root=None, progress=None) -> dict:
-    """Back-compat alias: icons only."""
-    return render_all_previews(workspace_path, root, progress)
-
-
 def preview_library_lookup(object_path: str, root=None) -> str:
     """Return a cached library thumbnail for an object path, if there is one."""
     path = preview_library_dir(root) / "manifest.json"
@@ -7293,7 +7219,7 @@ def _cooked_texture_bytes(object_path: str, root=None) -> bytes:
         raise FileNotFoundError(f"Game texture not found: {rel}")
     import tempfile
     out = Path(tempfile.mkdtemp(prefix="aoy-tex-")) / "extras.bin"
-    info = _aoytrade_json("tex-extras", file, out, timeout=300)
+    _aoytrade_json("tex-extras", file, out, timeout=300)
     data = out.read_bytes()
     if not data:
         raise OSError(f"No cooked texture data in {rel}")
@@ -7712,7 +7638,8 @@ def game_mods_dir() -> Path | None:
     """Locate the Astroneer Mod Loader's mods folder, when it can be found.
 
     Windows: %LOCALAPPDATA%/Astro/Saved/Mods
-    Any OS:  $AOY_GAME_MODS, when set (e.g. a Proton prefix on Linux).
+    Linux:   the same folder inside Steam's Proton prefix.
+    Any OS:  $AOY_GAME_MODS, when set.
     """
     override = os.environ.get("AOY_GAME_MODS")
     if override:
@@ -7720,6 +7647,11 @@ def game_mods_dir() -> Path | None:
     local = os.environ.get("LOCALAPPDATA")
     if local:
         return Path(local) / "Astro" / "Saved" / "Mods"
+    for library in _steam_libraries():
+        saved = (library / "steamapps/compatdata" / ASTRONEER_STEAM_ID
+                 / "pfx/drive_c/users/steamuser/AppData/Local/Astro/Saved")
+        if saved.is_dir():
+            return saved / "Mods"
     return None
 
 

@@ -53,12 +53,17 @@ A cross-platform mod manager for **Astroneer**.
   Astroneer only spends vanilla materials on crafting costs, so custom items
   cannot be used as recipe ingredients.
 - **Item IO and logic** &mdash; in **Edit Features**, paint faces, place power
-  cable sockets (IO points) with numeric IDs, and build an **On Use** logic
-  graph from If, Compare, Boolean, Math, Constant, Destroy, Call, Input IO and
-  Output IO nodes. Input IO reads the power available on the item's network;
-  Output IO outputs power or takes it from the network (per second) when the
-  logic runs. Items with IO connectors automatically get a power component so
-  cables join them to the power network.
+  cable sockets (IO points) with numeric IDs, and build logic in a
+  Blueprint-style node editor. Click **Edit IO** to change a socket's number,
+  its type (Cable Plug or Power IO) or its default power action. Logic runs
+  from **On Use** (when the player uses the item) and/or **On Tick** (every
+  frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
+  **If**, **Compare**, **Math**, **Logic** (AND/OR/XOR/NOT), **Number**,
+  **Network Power** (reads available power on the item's network),
+  **Give / Take Power** (adds or drains power per second) and
+  **Destroy Item**. All sockets on one item share the same power, so any of
+  them gives the same result. Items with IO connectors automatically get a power
+  component so cables join them to the power network.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package
@@ -106,6 +111,23 @@ Run `py interface.py` from the project folder.
 > WARNING: features will not work if install/setup fails. If something breaks, re-run the installer.
 
 Exported mods land in `Workspaces\NAME\versions\`.
+
+## Settings
+AOY finds the game through Steam, including extra Steam libraries. If it can't,
+use **Advanced &rarr; Locate Game Folder...** or **Locate Unreal Engine...**.
+These environment variables override what AOY finds:
+
+| Variable | Meaning |
+|---|---|
+| `ASTRONEER_PATH` | The ASTRONEER install folder |
+| `AOY_GAME_PAK` | Full path of the game's `.pak` file |
+| `AOY_GAME_VERSION` | Game version, such as `1.2.3` |
+| `AOY_GAME_MODS` | Folder that **Install to Game** copies mods into |
+| `AOY_UE_CMD` | Full path of Unreal 4.27's `UE4Editor-Cmd` |
+| `AOY_KIT_PROJECT` | The ModdingKit's `Astro.uproject` |
+
+## Tests
+`python -m unittest discover -s tests`
 
 ## Issues / support
 Contact **jamee6232** on Discord, or email **clennersupport@gmail.com**.

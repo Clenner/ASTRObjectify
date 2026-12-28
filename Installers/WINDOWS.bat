@@ -76,13 +76,14 @@ exit /b 0
 "%PYTHON_CMD%" -m ensurepip --upgrade >nul 2>&1
 "%PYTHON_CMD%" -m pip install --upgrade pip --quiet
 "%PYTHON_CMD%" -m pip install PySide6
-rem Preview helpers: decode cooked textures, render model previews.
-"%PYTHON_CMD%" -m pip install pillow numpy texture2ddecoder
 if errorlevel 1 (
     echo ERROR: PySide6 installation failed.
     pause
     exit /b 1
 )
+rem Preview helpers: decode cooked textures, render model previews.
+"%PYTHON_CMD%" -m pip install pillow numpy texture2ddecoder
+if errorlevel 1 echo WARNING: Preview helpers failed to install; item and model previews may be limited.
 
 if not exist "%ROOT%Workspaces" mkdir "%ROOT%Workspaces"
 if not exist "%ROOT%local" mkdir "%ROOT%local"
@@ -154,9 +155,10 @@ if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
     )
     echo Building AOYTrade UAssetAPI helper...
     "%DOTNET_CMD%" publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
-    echo Building AOYMesh exporter (CUE4Parse)...
-    if exist "%ROOT%tools\AOYMesh\AOYMesh.csproj" "%DOTNET_CMD%" publish "%ROOT%tools\AOYMesh\AOYMesh.csproj" -c Release -o "%ROOT%local\AOYMesh" --nologo -v q
     if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
+    echo Building AOYMesh exporter ^(CUE4Parse^)...
+    "%DOTNET_CMD%" publish "%ROOT%tools\AOYMesh\AOYMesh.csproj" -c Release -o "%ROOT%local\AOYMesh" --nologo -v q
+    if errorlevel 1 echo WARNING: AOYMesh build failed; model previews may be limited.
 )
 
 if not exist "%ROOT%local\UEAssetToolkit-Fixes" (
