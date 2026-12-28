@@ -4263,13 +4263,13 @@ if (command == "item-set")
         changed = true;
     }
 
-    void SetBool(string propName, bool value)
+    void SetBool(NormalExport target, string propName, bool value)
     {
-        var prop = FindItemProp(itemExport, propName) as BoolPropertyData;
+        var prop = FindItemProp(target, propName) as BoolPropertyData;
         if (prop == null)
         {
             prop = new BoolPropertyData(new FName(asset, propName));
-            itemExport.Data.Add(prop);
+            target.Data.Add(prop);
         }
         prop.Value = value;
         changed = true;
@@ -4321,7 +4321,7 @@ if (command == "item-set")
     if (settings.TryGetProperty("square_icon_background", out var squareEl)
         && (squareEl.ValueKind == System.Text.Json.JsonValueKind.True
             || squareEl.ValueKind == System.Text.Json.JsonValueKind.False))
-        SetBool("UseSquareIconBackground", squareEl.GetBoolean());
+        SetBool(itemExport, "UseSquareIconBackground", squareEl.GetBoolean());
     if (settings.TryGetProperty("icon", out var iconEl))
         SetObject(itemExport, "WidgetIcon", ReadObjectPath(iconEl),
                   "Texture2D", "/Script/Engine");
@@ -4334,6 +4334,7 @@ if (command == "item-set")
                         || settings.TryGetProperty("category_sequence", out _)
                         || settings.TryGetProperty("variation_sequence", out _)
                         || settings.TryGetProperty("catalog_mesh", out _)
+                        || settings.TryGetProperty("base_item", out _)
                         || settings.TryGetProperty("standalone", out _);
     if (needsCatalog && catalogExport?.Data == null)
     {
@@ -4345,6 +4346,22 @@ if (command == "item-set")
         if (settings.TryGetProperty("category", out var categoryEl))
             SetObject(catalogExport, "Category", ReadObjectPath(categoryEl),
                       "ItemCatalogCategoryDefinition", "/Script/Astro");
+        if (settings.TryGetProperty("base_item", out var baseEl))
+        {
+            // The item whose catalog row this one is in; null leads its own.
+            string? baseItem = ReadObjectPath(baseEl);
+            if (FindItemProp(catalogExport, "BaseItemType")
+                is not ObjectPropertyData baseProp)
+            {
+                baseProp = new ObjectPropertyData(
+                    new FName(asset, "BaseItemType"));
+                catalogExport.Data.Add(baseProp);
+            }
+            baseProp.Value = baseItem == null
+                ? new FPackageIndex(0)
+                : EnsureBlueprintClassImport(asset, baseItem);
+            SetBool(catalogExport, "bIsBaseItem", baseItem == null);
+        }
         if (settings.TryGetProperty("category_sequence", out var categorySeqEl)
             && categorySeqEl.TryGetInt32(out int categorySeq))
             SetInt(catalogExport, "CategorySequenceNumber", categorySeq);

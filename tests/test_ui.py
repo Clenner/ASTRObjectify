@@ -565,6 +565,71 @@ class WindowTests(unittest.TestCase):
         # The game's own printer file has no reason to change.
         asset.assert_not_called()
 
+    def printer_window(self, drive):
+        """Open a printer with rows a (A1 A2), Other (O) and x (X1)."""
+        def item(name, row, category="/Game/Cat", variation=0):
+            return {"display_name": name, "blueprint_path": "/Game/" + name,
+                    "item_path": f"/Game/{name}/{name}", "item_name": name,
+                    "ingredients": [], "catalog_row": row,
+                    "catalog_label": row or "Other",
+                    "catalog_category": category if row else "",
+                    "catalog_sequence": {"a": 1, "x": 2}.get(row, 10 ** 9),
+                    "catalog_variation": variation,
+                    "catalog_base_package": f"/Game/{row}"}
+        items = [item("A1", "a"), item("A2", "a", variation=1),
+                 item("O", None), item("X1", "x", "/Game/Zed")]
+        refs = [i["blueprint_path"] for i in items]
+        prep = {"vanilla_refs": {"One": refs}, "additions": {"One": []},
+                "catalog": {i["blueprint_path"]: i for i in items},
+                "compat_mode": False, "custom_refs": set(),
+                "ingredient_names": {}, "open_state": {"One": items},
+                "initial_refs": {"One": refs}}
+        self.window.open_mod_workspace(self.workspace)
+
+        def run(window):
+            drive(window)
+            return QDialog.Rejected
+
+        with mock.patch.object(QDialog, "exec", run):
+            self.window._show_printer_editor(prep, ["One"])
+        return items
+
+    def move_button(self, window, text):
+        return next(b for b in reversed(window.findChildren(QAbstractButton))
+                    if b.text() == text)
+
+    def test_move_buttons_move_a_printer_item(self):
+        def state(window):
+            return {t: self.move_button(window, "Move " + t).isEnabled()
+                    for t in ("Up", "Down", "Left", "Right")}
+
+        def drive(window):
+            self.assertEqual(state(window), {"Up": False, "Down": True,
+                                             "Left": False, "Right": True})
+            self.move_button(window, "Move Right").click()
+            self.assertEqual(state(window), {"Up": False, "Down": True,
+                                             "Left": True, "Right": False})
+            # "Other" isn't a real category, so Down skips it.
+            self.move_button(window, "Move Down").click()
+            self.assertEqual(state(window), {"Up": True, "Down": False,
+                                             "Left": True, "Right": False})
+
+        items = self.printer_window(drive)
+        self.assertEqual([(i["display_name"], i["catalog_row"])
+                          for i in items if i["catalog_row"] == "x"],
+                         [("X1", "x"), ("A1", "x")])
+        self.assertEqual((items[-1]["catalog_variation"],
+                          items[-1]["catalog_base_package"],
+                          items[-1]["catalog_moved"]), (1, "/Game/x", True))
+
+    def test_recipes_are_not_dragged(self):
+        def drive(window):
+            dots = [b for b in window.findChildren(interface.ReorderButton)
+                    if b.toolTip() in ("A1", "A2")]
+            self.assertEqual(dots, [])
+
+        self.printer_window(drive)
+
     def test_title_and_status_sit_at_the_right_of_the_top_bar(self):
         window = self.window
         window.resize(900, 600)

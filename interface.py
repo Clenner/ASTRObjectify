@@ -390,10 +390,14 @@ dot to move it to that page.</p>
       remove every recipe in the selected category.</li>
   <li>Click <b>Save</b> when you are done.</li>
 </ol>
-<p><b>Moving things:</b> drag a category dot up or down to reorder categories.
-Drag a recipe dot left or right to reorder recipes inside its category.
-Printer categories come from the game's item catalog, so they only move within
-their own catalog group.</p>
+<p><b>Moving things:</b> pick a recipe, then use <b>Move Left</b> and
+<b>Move Right</b> to reorder it inside its category. <b>Move Up</b> and
+<b>Move Down</b> put it at the end of the category above or below. An item has
+one category in the whole game, so it moves in every printer that makes it.
+Drag a category dot up or down to reorder categories. They come from the
+game's item catalog, so they only move within their own catalog group. Items
+under <b>Other</b> have no category in the game: only your own items can move
+out of it.</p>
 
 <h3>Crafting stations, step by step</h3>
 <ol>
@@ -563,7 +567,8 @@ editable.</p>
 <p><b>Note:</b> a new item is visible in the creative catalog and starts in the
 Backpack Printer. To print it somewhere else, use <b>+ Add Item</b> in the
 printer editor. To trade for it, use <b>+ Add Trade</b> in the Trade Platform
-editor. Its recipe and category are set in the item itself. Astroneer only
+editor. Its recipe is set in the item itself, and the printer editor's Move
+buttons can put it in another category. Astroneer only
 consumes vanilla materials for crafting costs, so custom items cannot be used
 as recipe <b>ingredients</b> &mdash; the printer and station recipe editors
 only offer vanilla items as ingredients. Custom items are added to the game's
@@ -3075,7 +3080,7 @@ class AOYWindow(QMainWindow):
         layout.addWidget(screen, 1)
 
         state = {"printer": printers[0], "index": 0, "row_order": {},
-                 "extra_rows": {}, "row_select": {}, "order_changed": set()}
+                 "extra_rows": {}, "row_select": {}, "order_changed": set(), "moved": set()}
 
         def clear(layout) -> None:
             while layout.count():
@@ -3165,6 +3170,7 @@ class AOYWindow(QMainWindow):
             keys.insert(target, keys.pop(source))
             state["row_order"][printer] = keys
             state["order_changed"].add(printer)
+            state["moved"].add(printer)
             refresh()
 
         def selected_position(groups: list[dict]) -> tuple[int, int]:
@@ -3210,17 +3216,73 @@ class AOYWindow(QMainWindow):
             state["index"] = index
             refresh()
 
-        def move_recipe(source: int, target: int) -> None:
+        def real_row(group: dict) -> bool:
+            """Whether the game has this category ("Other" is only AOY's)."""
+            return bool(group["category"]
+                        or str(group["key"]).startswith("__blank"))
+
+        def side_target(groups: list, gp: int, col: int, step: int):
+            """The recipe a Move Left or Right swaps with, or None."""
+            if not groups or not real_row(groups[gp]):
+                return None
+            entries = groups[gp]["entries"]
+            if 0 <= col + step < len(entries):
+                return entries[col + step][0]
+            return None
+
+        def row_target(groups: list, gp: int, item: dict | None, step: int):
+            """The category a Move Up or Down goes to, or None."""
+            if item is None or not (real_row(groups[gp])
+                                    or item.get("custom")):
+                return None
+            row = gp + step
+            while 0 <= row < len(groups):
+                if real_row(groups[row]):
+                    return groups[row]
+                row += step
+            return None
+
+        def put_in_row(entry: dict, group: dict) -> None:
+            """Give a recipe the values of the last place in a category."""
+            others = [other for _flat, other in group["entries"]]
+            sample = others[0] if others else {
+                "catalog_row": group["key"], "catalog_label": "New Category",
+                "catalog_sequence": 10 ** 9}
+            for key in ("catalog_row", "catalog_label", "catalog_category",
+                        "catalog_base_package"):
+                entry[key] = sample.get(key) or ""
+            entry["catalog_sequence"] = sample.get("catalog_sequence") or 0
+            entry["catalog_variation"] = max(
+                [int(other.get("catalog_variation") or 0)
+                 for other in others] or [-1]) + 1
+            entry["catalog_moved"] = True
+
+        def move_side(source: int, target: int) -> None:
             items = open_state[state["printer"]]
-            if not (0 <= source < len(items) and 0 <= target < len(items)) \
-                    or source == target:
-                return
-            # Rows are fixed by the catalog; only reorder within a row.
-            if items[source].get("catalog_row") != items[target].get("catalog_row"):
-                return
-            items.insert(target, items.pop(source))
+            items[source], items[target] = items[target], items[source]
             state["index"] = target
             state["order_changed"].add(state["printer"])
+            state["moved"].add(state["printer"])
+            refresh()
+
+        def move_to_row(item: dict, group: dict) -> None:
+            put_in_row(item, group)
+            # The game keeps one category per item, so every printer that
+            # makes it shows it in the new one.
+            for name in printers:
+                items = open_state[name]
+                for index, entry in enumerate(items):
+                    if entry.get("item_path") != item.get("item_path"):
+                        continue
+                    entry.update({key: value for key, value in item.items()
+                                  if key.startswith("catalog_")})
+                    items.append(items.pop(index))
+                    break
+            printer = state["printer"]
+            state["index"] = len(open_state[printer]) - 1
+            state["row_select"][printer] = group["key"]
+            state["order_changed"].add(printer)
+            state["moved"].add(printer)
             refresh()
 
         def move_printer(source: int, target: int) -> None:
@@ -3276,7 +3338,7 @@ class AOYWindow(QMainWindow):
                     tip = (item.get("display_name") or item.get("item_name") or "?")
                     if item.get("mod"):
                         tip += "\n(added by this mod)"
-                    marker = ReorderButton(flat, move_recipe)
+                    marker = QPushButton()
                     marker.setCheckable(True)
                     marker.setFixedSize(18, 18)
                     marker.setObjectName("pip")
@@ -3299,8 +3361,8 @@ class AOYWindow(QMainWindow):
             detail_col.addWidget(header_label)
             if groups:
                 row_hint = QLabel(
-                    "Drag the left dots to move a category; "
-                    "drag the bottom dots to reorder items in a row.")
+                    "Drag the left dots to move a category. Use the Move "
+                    "buttons to move the selected item.")
                 row_hint.setObjectName("detailHint")
                 row_hint.setWordWrap(True)
                 detail_col.addWidget(row_hint)
@@ -3382,6 +3444,30 @@ class AOYWindow(QMainWindow):
             help_btn.clicked.connect(lambda: self.show_help(dialog))
             button_row.addWidget(help_btn)
             detail_col.addLayout(button_row)
+            if item is not None:
+                move_row_box = QHBoxLayout()
+                for text, step in (("Up", -1), ("Down", 1)):
+                    button = QPushButton(f"Move {text}")
+                    group = row_target(groups, gp, item, step)
+                    button.setEnabled(group is not None)
+                    if group is not None:
+                        button.setToolTip(
+                            f"Moves it to the end of {group['label']}, in "
+                            "every printer that makes it.")
+                    button.clicked.connect(
+                        lambda _c=False, it=item, g=group: move_to_row(it, g))
+                    move_row_box.addWidget(button)
+                for text, step in (("Left", -1), ("Right", 1)):
+                    button = QPushButton(f"Move {text}")
+                    other = side_target(groups, gp, col, step)
+                    button.setEnabled(other is not None)
+                    button.clicked.connect(
+                        lambda _c=False, a=groups[gp]["entries"][col][0],
+                        b=other:
+                        move_side(a, b))
+                    move_row_box.addWidget(button)
+                move_row_box.addStretch(1)
+                detail_col.addLayout(move_row_box)
             detail_col.addStretch(1)
 
         def effective_ingredients(item: dict) -> list:
@@ -3612,10 +3698,11 @@ class AOYWindow(QMainWindow):
             existing = state["extra_rows"].setdefault(printer, [])
             counters = state.setdefault("blank_counter", {})
             counters[printer] = counters.get(printer, 0) + 1
-            key = f"__blank{counters[printer]}"
+            # The printer's name keeps two printers' new categories apart.
+            key = f"__blank {printer} {counters[printer]}"
             while key in existing:
                 counters[printer] += 1
-                key = f"__blank{counters[printer]}"
+                key = f"__blank {printer} {counters[printer]}"
             existing.append(key)
             # Put the empty category at the end and select it.
             order = state["row_order"].get(printer)
@@ -3694,39 +3781,18 @@ class AOYWindow(QMainWindow):
             # of that row; a blank category receives it as its first entry.
             groups = grouped_recipes(printer)
             gp, _col = selected_position(groups)
-            blank_key = None
-            row_key = ""
-            # Your own items keep the category picked in the item editor.
-            if not custom and groups and 0 <= gp < len(groups):
-                if groups[gp].get("blank"):
-                    blank_key = groups[gp]["key"]
-                else:
-                    row_key = str(groups[gp].get("key") or "")
-            if row_key and not blank_key:
-                # Copy the row's real values from an existing entry: the
-                # exporter keys rows off those, not off the UI group key.
-                row_entries = [other for _flat, other in groups[gp]["entries"]]
-                sample = row_entries[0] if row_entries else {}
-                entry["catalog_row"] = sample.get("catalog_row") or ""
-                entry["catalog_category"] = sample.get("catalog_category") or ""
-                entry["catalog_label"] = sample.get("catalog_label") or ""
-                entry["catalog_base_package"] = (
-                    sample.get("catalog_base_package") or "")
-                entry["catalog_sequence"] = max(
-                    [int(other.get("catalog_sequence") or 0)
-                     for other in row_entries] or [0]) + 1
-            if blank_key:
-                entry["catalog_row"] = blank_key
-                entry["catalog_label"] = "New Category"
-                entry["catalog_category"] = ""
-                entry["catalog_sequence"] = 10 ** 9
-                entry["catalog_variation"] = 0
-                entry["catalog_base_package"] = ""
+            row_key = None
+            if groups and 0 <= gp < len(groups) and real_row(groups[gp]) \
+                    and (not custom or groups[gp].get("blank")):
+                # Your own items keep the category picked in the item editor.
+                row_key = groups[gp]["key"]
+                if entry.get("catalog_row") != row_key:
+                    put_in_row(entry, groups[gp])
             open_state[printer].append(entry)
             state["index"] = len(open_state[printer]) - 1
-            if blank_key:
-                state["row_select"][printer] = blank_key
-            if custom:
+            if row_key:
+                state["row_select"][printer] = row_key
+            else:
                 state["row_select"].pop(printer, None)
             state["order_changed"].add(printer)
             refresh()
@@ -3828,8 +3894,13 @@ class AOYWindow(QMainWindow):
                                != custom_refs & set(initial_refs[printer]))
                 before = [ref for ref in initial_refs[printer]
                           if ref not in custom_refs]
-                if desired_refs == before and (
-                        own_changed or printer not in state["order_changed"]):
+                if printer not in state["order_changed"]:
+                    # An item moved in another printer can shift this list,
+                    # but nothing was added or removed here.
+                    if set(desired_refs) == set(before):
+                        continue
+                elif (desired_refs == before and own_changed
+                        and printer not in state["moved"]):
                     continue
                 vanilla = set(vanilla_refs.get(printer) or [])
                 filtered = [ref for ref in desired_refs if ref in vanilla]
@@ -3934,7 +4005,7 @@ class AOYWindow(QMainWindow):
             own_moved = any(
                 set(custom_picks[name]) != custom_refs & set(initial_refs[name])
                 for name in printers)
-            if (compatible or own_moved) and not owned:
+            if (compatible or own_moved or state["moved"]) and not owned:
                 owned.add(PRINTER_METADATA_MARKER)
             try:
                 core.mark_workspace_editor(self.active_mod, "printers", owned)

@@ -908,6 +908,11 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
         if plan["items"]:
             for item in plan["items"]:
                 item.pop("printers", None)
+                if item.pop("spot", None):
+                    _write_spot(workspace, item, {
+                        "base_item": None,
+                        "category": item.get("category") or None,
+                        "category_sequence": 0, "variation_sequence": 0}, root)
             sync_custom_item_integrator(workspace, plan, root)
             write_item_plan(workspace, plan, root)
     # The mission plan lives beside the workspace, not in the package, so it
@@ -3262,25 +3267,28 @@ def printer_catalog_rows(entries, root: str | Path | None = None,
 
     # Variants point at a base item; that base may not be printable by this
     # printer, so pull its catalog data in too.
+    # The cache also remembers other mods' files, so only these count.
+    wanted = {str(path.resolve()) for path in item_files.values()}
     for _ in range(4):
         missing: list[Path] = []
-        for cached in list(cache.values()):
-            entry = cached.get("entry")
+        for name in list(wanted):
+            entry = (cache.get(name) or {}).get("entry")
             if not isinstance(entry, dict):
                 continue
             base = entry.get("base_item") or ""
             if not base:
                 continue
             path = _catalog_file_for_package(base, extracted, workspace_path)
-            if path is not None and str(path) not in cache:
+            if path is not None and str(path) not in wanted:
+                wanted.add(str(path))
                 missing.append(path)
         if not missing:
             break
         _catalog_scan(missing, cache)
 
     by_package: dict[str, dict] = {}
-    for cached in cache.values():
-        entry = cached.get("entry")
+    for name in wanted:
+        entry = (cache.get(name) or {}).get("entry")
         if isinstance(entry, dict) and entry.get("package"):
             by_package[entry["package"]] = entry
 
@@ -3334,6 +3342,31 @@ def printer_catalog_rows(entries, root: str | Path | None = None,
         result[item_path] = info
     _save_printer_catalog_cache(cache_file, cache)
     return result
+
+
+def _catalog_packages(workspace_path, root: str | Path | None = None,
+                      item_paths: Sequence = ()) -> dict[str, dict]:
+    """Catalog data of every item, as this mod has it, by package."""
+    extracted = get_extracted_game_path(root)
+    base = extracted / "Astro" / "Content" / "Items" / "ItemTypes"
+    packages = {_package_for_asset(path, extracted)
+                for path in base.rglob("*.uasset")}
+    packages.update(str(path).rsplit("/", 1)[0] for path in item_paths if path)
+    packages.update(item["it_ref"] for item
+                    in custom_item_outputs(workspace_path, root))
+    files = {package: _catalog_file_for_package(package, extracted,
+                                                workspace_path)
+             for package in packages if package}
+    cache_file = _printer_catalog_cache_file(root)
+    cache = _load_printer_catalog_cache(cache_file)
+    _catalog_scan([path for path in files.values() if path], cache)
+    _save_printer_catalog_cache(cache_file, cache)
+    found = {}
+    for package, path in files.items():
+        entry = (cache.get(str(path)) or {}).get("entry") if path else None
+        if isinstance(entry, dict):
+            found[package] = entry
+    return found
 
 
 def _game_rel_for_package(package: str) -> str | None:
@@ -3545,7 +3578,8 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
 
     The printer panel sorts rows by ``CategorySequenceNumber`` and items by
     ``VariationSequenceNumber``; the ``Blueprints`` array alone does not change
-    the on-screen order. ``groups`` is the editor's row list, each with
+    the on-screen order. Which row an item is in comes from its
+    ``BaseItemType``. ``groups`` is the editor's row list, each with
     ``category``, ``base_package``, ``base_sequence`` and ``entries``
     (``(flat_index, item)`` pairs). Returns the staged game-relative assets.
     """
@@ -3553,26 +3587,48 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
         PRINTER_TARGETS[printer]
     except KeyError as exc:
         raise ValueError(f"Unknown printer: {printer}") from exc
-    staged_rel: set[str] = set()
-    touched: list[str] = []
-    ops: list[dict] = []
-    moves: list[dict] = []
+    groups = [dict(group) for group in groups]
+    # Everything that has to change rows: the editor's moves, plus items that
+    # were added to a row of another catalog category.
+    moved: set[str] = set()
+    for group in groups:
+        for _flat, entry in group.get("entries") or []:
+            item_path = str(entry.get("item_path") or "")
+            category = group.get("category") or ""
+            if item_path and (entry.get("catalog_moved") or (
+                    current_categories is not None and category
+                    and current_categories.get(item_path) != category)):
+                moved.add(item_path.rsplit("/", 1)[0])
+    known = _catalog_packages(
+        workspace_path, root,
+        [entry.get("item_path") for group in groups
+         for _flat, entry in group.get("entries") or []]) if moved else {}
 
-    def write(package: str, export: str, prop: str, value: int) -> None:
-        rel = _game_rel_for_package(package)
-        if rel is None:
-            return
-        if rel not in staged_rel:
-            stage_game_asset(workspace_path, rel, root)
-            staged_rel.add(rel)
-        staged = mod_game_asset(workspace_path, rel, root)
-        ops.append({
-            "file": str(staged),
-            "export": export or "*",
-            "prop": prop,
-            "value": int(value),
-        })
-        touched.append(rel)
+    settings: dict[str, dict] = {}      # package -> item settings
+    ops: list[tuple[str, str, str, int]] = []
+
+    def object_path(package: str) -> str:
+        return f"{package}/{package.rsplit('/', 1)[-1]}"
+
+    def real_base(package: str) -> str:
+        entry = known.get(package) or {}
+        return entry.get("base_item") or (
+            package if entry.get("category") else "")
+
+    # A category made with + New Category becomes a real row after the others.
+    used = [group["category"] for group in groups if group.get("category")]
+    for group in groups:
+        if not str(group.get("key") or "").startswith("__blank") \
+                or group.get("category") or not group.get("entries") \
+                or not used:
+            continue
+        category = max(used, key=used.count)
+        highest = max(
+            [int(e.get("category_sequence") or 0) for e in known.values()
+             if e.get("category") == category]
+            + [int(g.get("sequence") or 0) for g in groups
+               if g.get("category") == category])
+        group.update(category=category, sequence=highest + 1)
 
     counters: dict[str, int] = {}
     pools: dict[str, list[int]] = {}
@@ -3590,6 +3646,9 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
                 unique.append(next_value)
                 next_value += 1
         pools[category] = unique
+
+    new_base: dict[str, str] = {}       # old row base -> the one after it
+    row_bases: set[str] = set()
     for group in groups:
         category = group.get("category") or ""
         if not category:
@@ -3598,66 +3657,124 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
         counters[category] = index + 1
         pool = pools.get(category) or [0]
         sequence = pool[min(index, len(pool) - 1)]
-        base_package = group.get("base_package") or ""
-        if base_package and not _is_custom_item_path(base_package) \
-                and sequence != group.get("base_sequence", group.get("sequence")):
-            write(base_package, "*", "CategorySequenceNumber", sequence)
+        entries = [entry for _flat, entry in group.get("entries") or []
+                   if entry.get("item_path")]
+        members = [str(entry["item_path"]).rsplit("/", 1)[0]
+                   for entry in entries]
+        # The row's base is the item every other one points at.
+        old = str(group.get("base_package") or "")
+        base = next((real_base(p) for p in members
+                     if p not in moved and real_base(p)), old)
+        own = [p for p in members if not _is_custom_item_path(p)]
+        changed = members and (
+            not base or (base in moved and base not in members)
+            # Deleting your own item must not strand the game's items.
+            or (_is_custom_item_path(base) and bool(own)))
+        if changed:
+            old = base or old
+            base = next((p for p in own if p not in moved),
+                        own[0] if own else members[0])
+            if old:
+                new_base[old] = base
+        row_bases.add(base)
+
         variations = sorted(int(entry.get("catalog_variation") or 0)
-                            for _flat, entry in group.get("entries") or [])
+                            for entry in entries)
         if len(set(variations)) != len(variations):
             # Duplicate variation numbers make the game's tie-break arbitrary;
             # give the row unique numbers in the editor's order.
             variations = list(range(len(variations)))
-        for column, (_flat, entry) in enumerate(group.get("entries") or []):
-            item_path = entry.get("item_path") or ""
-            # A custom item's place is set in its own editor. Writing it here
-            # would also make Revert Changes delete the item's file.
-            if not item_path or _is_custom_item_path(item_path):
-                continue
-            new_variation = variations[column] if column < len(variations) else column
-            package = item_path.rsplit("/", 1)[0]
-            if new_variation != entry.get("catalog_variation"):
-                write(package, entry.get("catalog_export") or "*",
-                      "VariationSequenceNumber", new_variation)
-            # An item the user placed in this row may belong to another catalog
-            # category (e.g. a vanilla item added to a different row). Rewrite its
-            # Category so the game and the editor actually group it here.
-            if current_categories is not None and category:
-                current = current_categories.get(item_path)
-                rel = _game_rel_for_package(package)
-                # A newly added item has no catalog row yet (None), so it always
-                # needs its category written; existing items only when moved.
-                if (current is None or current != category) and rel is not None:
-                    if rel not in staged_rel:
-                        stage_game_asset(workspace_path, rel, root)
-                        staged_rel.add(rel)
-                    moves.append({
-                        "rel": rel,
-                        "settings": {
-                            # EnsureAssetImport (AOYTrade) splits the last
-                            # segment off as the object name, so pass the
-                            # canonical Package/Name/Name form to keep the
-                            # package equal to the category path.
-                            "category": category + "/" + category.rsplit("/", 1)[-1],
-                            "category_sequence": int(sequence),
-                            "variation_sequence": int(new_variation),
-                        },
-                    })
-    if ops:
-        apply_catalog_int_ops(ops)
-    for move in moves:
-        staged = mod_game_asset(workspace_path, move["rel"], root)
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                         encoding="utf-8") as fh:
-            json.dump(move["settings"], fh)
-            settings_file = Path(fh.name)
-        try:
-            _aoytrade_json("item-set", staged, settings_file)
-        finally:
-            settings_file.unlink(missing_ok=True)
-        if move["rel"] not in touched:
-            touched.append(move["rel"])
+        for entry, package, variation in zip(entries, members, variations):
+            if known and package not in known:
+                continue                # Not in the game's catalog at all.
+            if package in moved or changed:
+                settings[package] = {
+                    "base_item": (None if package == base
+                                  else object_path(base)),
+                    "category": (object_path(category) if package == base
+                                 else None),
+                    "category_sequence": int(sequence),
+                    "variation_sequence": int(variation),
+                }
+            elif variation != entry.get("catalog_variation"):
+                ops.append((package, entry.get("catalog_export") or "*",
+                            "VariationSequenceNumber", variation))
+        if base and base not in settings \
+                and sequence != group.get("base_sequence",
+                                          group.get("sequence")):
+            ops.append((base, "*", "CategorySequenceNumber", sequence))
+
+    # Items other printers (or no printer) show in a row whose base left.
+    for package in moved:
+        left = [p for p, entry in known.items()
+                if entry.get("base_item") == package
+                and p not in moved and p not in settings]
+        if package in row_bases or not left:
+            continue
+        base = new_base.get(package)
+        if base is None:
+            base = min(left, key=lambda p: (
+                _is_custom_item_path(p),
+                int(known[p].get("variation_sequence") or 0)))
+            settings[base] = {
+                "base_item": None,
+                "category": object_path(known[package]["category"]),
+                "category_sequence": int(
+                    known[package].get("category_sequence") or 0),
+            }
+        for other in left:
+            if other != base:
+                settings[other] = {"base_item": object_path(base),
+                                   "category": None}
+    for package, base in new_base.items():
+        if package in moved:
+            continue
+        for other, entry in known.items():
+            if entry.get("base_item") == package and other not in settings:
+                settings[other] = {"base_item": object_path(base),
+                                   "category": None}
+
+    touched: list[str] = []
+    spots: dict[str, dict] = {}         # your own items: settings to keep
+    batch: list[dict] = []
+
+    def stage(package: str) -> Path | None:
+        rel = _game_rel_for_package(package)
+        if rel is None:
+            return None
+        if _is_custom_item_path(package):
+            # Listing it would make Revert Changes delete the item's file.
+            spots.setdefault(package, {})
+        elif rel not in touched:
+            stage_game_asset(workspace_path, rel, root)
+            touched.append(rel)
+        return mod_game_asset(workspace_path, rel, root)
+
+    for package, export, prop, value in ops:
+        staged = stage(package)
+        if staged is None:
+            continue
+        batch.append({"file": str(staged), "export": export, "prop": prop,
+                      "value": int(value)})
+        if package in spots:
+            spots[package]["category_sequence" if prop.startswith("Category")
+                           else "variation_sequence"] = int(value)
+    if batch:
+        apply_catalog_int_ops(batch)
+    for package, payload in settings.items():
+        staged = stage(package)
+        if staged is None:
+            continue
+        _write_item_settings(staged, payload)
+        if package in spots:
+            spots[package].update(payload)
+    if spots:
+        plan = read_item_plan(workspace_path, root)
+        for item in plan["items"]:
+            if item.get("it_ref") in spots:
+                item["spot"] = {**(item.get("spot") or {}),
+                                **spots[item["it_ref"]]}
+        write_item_plan(workspace_path, plan, root)
     return touched
 
 
@@ -3987,6 +4104,28 @@ def move_item_trades(workspace_path, old_ref: str, new_ref: str = "",
                     "name": name, "path": f"{new_ref}/{name}",
                     "value": row["value"]}])
             remove_trade_row(table, index, row["ref"])
+
+
+def _repoint_spots(workspace_path, plan: dict, old_ref: str, new_ref: str,
+                   fallback: dict, root: str | Path | None = None) -> None:
+    """Fix your own items that share a printer row led by a changed item."""
+    for item in plan["items"]:
+        spot = item.get("spot") or {}
+        if not old_ref or str(spot.get("base_item") or "").rsplit(
+                "/", 1)[0] != old_ref:
+            continue
+        if new_ref:
+            spot["base_item"] = f"{new_ref}/{new_ref.rsplit('/', 1)[-1]}"
+        else:
+            spot.update(base_item=None, category=fallback.get("category"))
+        _write_spot(workspace_path, item, spot, root)
+
+
+def _write_spot(workspace_path, item: dict, spot: dict,
+                root: str | Path | None = None) -> None:
+    """Put one of your own items at its place in the printers' categories."""
+    _write_item_settings(
+        mod_game_asset(workspace_path, item["asset_rel"], root), spot)
 
 
 ITEM_EDITOR_FIELDS = (
@@ -4617,6 +4756,10 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "package_folder") or "")).resolve()
     old_folders = _custom_item_folders(package, entry)
     old_ref = str(entry.get("it_ref") or "")
+    # The place picked in the printer editor stays, unless this save picks one.
+    if (spec.get("category") or "") != (entry.get("category") or "") \
+            or spec.get("category_sequence") or spec.get("variation_sequence"):
+        entry.pop("spot", None)
     entry.update({
         "asset_rel": built["it_rel"],
         "actor_rel": built["bp_rel"],
@@ -4638,9 +4781,12 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "connectors": merged.get("connectors") or [],
         "paint": paint,
     })
+    if entry.get("spot"):
+        _write_spot(workspace, entry, entry["spot"], root)
     stale_folders = old_folders - _custom_item_folders(package, entry)
     if stale_folders:
         move_item_trades(workspace, old_ref, built["it_ref"], root)
+        _repoint_spots(workspace, plan, old_ref, built["it_ref"], {}, root)
         # The mod was renamed since the last build, so the item now lives at a
         # new path: re-register it there and drop the old copy.
         sync_custom_item_integrator(workspace, plan, root)
@@ -4714,6 +4860,9 @@ def delete_custom_item(workspace_path, item_id: str,
         removed = _remove_custom_item_files(package, folders, class_name)
     plan["items"] = [item for item in plan["items"]
                      if str(item.get("id")) != item_id]
+    _repoint_spots(workspace, plan, str(entry.get("it_ref") or ""), "", {
+        "category": (entry.get("spot") or {}).get("category")
+        or entry.get("category") or None}, root)
     try:
         sync_custom_item_integrator(workspace, plan, root)
     except (ValueError, OSError):

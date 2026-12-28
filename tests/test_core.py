@@ -227,6 +227,119 @@ class CustomItemOutputTests(WorkspaceCase):
                 {"item_path": listed[0]["path"], "count": 1}])
 
 
+class MovePrinterItemTests(WorkspaceCase):
+    """Moving items between a printer's categories has to survive a save."""
+    CAT = "/Game/Cat"
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(self.workspace, "Mod", "Lamp")
+        self.lamp = "/Game/Mods/AOY/Mod/Lamp_IT"
+        # Two rows: A (A, B, and C that no printer makes) and X (X, Y).
+        self.known = {}
+        for name, base, seq, var in (("A", "", 1, 0), ("B", "A", 0, 1),
+                                     ("C", "A", 0, 2), ("X", "", 2, 0),
+                                     ("Y", "X", 0, 1), ("Lamp", "", 0, 0)):
+            package = self.lamp if name == "Lamp" else "/Game/" + name
+            self.known[package] = {
+                "package": package, "base_item": base and "/Game/" + base,
+                "category": "" if base or name == "Lamp" else self.CAT,
+                "category_sequence": seq, "variation_sequence": var}
+
+    def item(self, package, variation, base, moved=False):
+        return (0, {"item_path": f"{package}/{package.rsplit('/', 1)[-1]}",
+                    "catalog_variation": variation, "catalog_moved": moved,
+                    "catalog_base_package": base})
+
+    def row(self, key, base, sequence, *entries, category=CAT):
+        return {"key": key, "category": category, "sequence": sequence,
+                "base_package": base, "entries": list(entries)}
+
+    def save(self, *rows):
+        """Save the rows and give the settings written for each item."""
+        written = {}
+
+        def write(path, settings):
+            written.setdefault(Path(path).stem, {}).update(settings)
+
+        with mock.patch.object(core, "_catalog_packages",
+                               return_value=self.known), \
+                mock.patch.object(core, "stage_game_asset"), \
+                mock.patch.object(core, "apply_catalog_int_ops"), \
+                mock.patch.object(core, "_write_item_settings", write):
+            self.touched = core.apply_printer_catalog_order(
+                self.workspace, "Small Printer (T1)", rows, self.root)
+        return written
+
+    def test_a_moved_item_joins_the_other_category(self):
+        written = self.save(
+            self.row("a", "/Game/A", 1, self.item("/Game/A", 0, "/Game/A")),
+            self.row("x", "/Game/X", 2, self.item("/Game/X", 0, "/Game/X"),
+                     self.item("/Game/Y", 1, "/Game/X"),
+                     self.item("/Game/B", 2, "/Game/X", True)))
+        self.assertEqual(written, {"B": {
+            "base_item": "/Game/X/X", "category": None,
+            "category_sequence": 2, "variation_sequence": 2}})
+        self.assertEqual(self.touched, ["Astro/Content/B.uasset"])
+
+    def test_the_rest_stay_when_the_first_item_moves_away(self):
+        written = self.save(
+            self.row("a", "/Game/A", 1, self.item("/Game/B", 1, "/Game/A")),
+            self.row("x", "/Game/X", 2, self.item("/Game/X", 0, "/Game/X"),
+                     self.item("/Game/A", 1, "/Game/X", True)))
+        self.assertEqual(written["A"]["base_item"], "/Game/X/X")
+        self.assertEqual((written["B"]["base_item"], written["B"]["category"],
+                          written["B"]["category_sequence"]),
+                         (None, "/Game/Cat/Cat", 1))
+        self.assertEqual(written["C"], {"base_item": "/Game/B/B",
+                                        "category": None})
+        self.assertEqual(set(written), {"A", "B", "C"})
+
+    def test_a_new_category_is_saved(self):
+        written = self.save(
+            self.row("a", "/Game/A", 1, self.item("/Game/A", 0, "/Game/A")),
+            self.row("__blank1", "", 10 ** 9, category="", *[
+                self.item("/Game/B", 0, "", True),
+                self.item("/Game/Y", 1, "", True)]))
+        self.assertEqual((written["B"]["category"],
+                          written["B"]["category_sequence"]),
+                         ("/Game/Cat/Cat", 3))
+        self.assertEqual(written["Y"]["base_item"], "/Game/B/B")
+
+    def test_your_own_item_keeps_its_new_place(self):
+        written = self.save(self.row(
+            "x", "/Game/X", 2, self.item("/Game/X", 0, "/Game/X"),
+            self.item(self.lamp, 1, "/Game/X", True)))
+        self.assertEqual(written["Lamp_IT"]["base_item"], "/Game/X/X")
+        # Not listed, so Revert Changes can't delete the item's file.
+        self.assertEqual(self.touched, [])
+
+        def build(ws, name, _spec, _root=None):
+            return self.stage_item(ws, name, "Mod")
+
+        with mock.patch.object(core, "build_kit_item", build), \
+                mock.patch.object(core, "_write_item_settings") as write:
+            core.update_custom_item(self.workspace, "Lamp", {}, self.root)
+            self.assertEqual(write.call_args.args[1], written["Lamp_IT"])
+            write.reset_mock()
+            core.mark_workspace_editor(self.workspace, "printers", {"x"},
+                                       self.root)
+            core.revert_workspace_editor(self.workspace, "printers", self.root)
+            self.assertIsNone(write.call_args.args[1]["base_item"])
+            write.reset_mock()
+            core.update_custom_item(self.workspace, "Lamp", {}, self.root)
+            write.assert_not_called()
+
+    def test_vanilla_items_never_hang_on_your_own_item(self):
+        self.known[self.lamp]["category"] = self.CAT
+        written = self.save(self.row(
+            "l", self.lamp, 0, self.item(self.lamp, 0, self.lamp),
+            self.item("/Game/B", 1, self.lamp, True)))
+        self.assertIsNone(written["B"]["base_item"])
+        self.assertEqual(written["Lamp_IT"]["base_item"], "/Game/B/B")
+
+
 class UpdateRenamedItemTests(WorkspaceCase):
     def test_rebuild_after_rename_moves_the_item_to_the_new_mod_path(self):
         workspace = core.create_mod_workspace("Before", self.root)
