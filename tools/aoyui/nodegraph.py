@@ -8,10 +8,12 @@ White arrow pins carry "do this next" order; coloured round pins carry values
 Only Astroneer item logic is offered: two events (On Use / On Tick) and a
 handful of friendly action and value nodes.
 """
+import sys
+
 import core
 import theme
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
                            QPainterPath, QPen)
 from PySide6.QtWidgets import (
@@ -38,20 +40,24 @@ CATALOG = (
     ("Actions — things the item does", (
         {"kind": "if", "label": "If — only continue when something is true"},
         {"kind": "destroy", "label": "Destroy Item — remove this item from the world"},
-        {"kind": "output_io",
-         "label": "Give / Take Power — add or drain power on the network"},
+        {"kind": "io",
+         "label": "IO — use one of this item's IOs, such as a cable plug"},
     )),
-    ("Power", (
-        {"kind": "input_io",
-         "label": "Network Power — read how much power is on the network"},
-    )),
-    ("Values — numbers and true/false", (
-        {"kind": "constant", "label": "Number — a value you type in"},
+    ("Values — numbers, text, keys and true/false", (
+        {"kind": "constant",
+         "label": "Value — a number, text, key or true/false"},
         {"kind": "math", "label": "Math — add, subtract, multiply, divide"},
         {"kind": "cmp", "label": "Compare — bigger / smaller / equal?"},
         {"kind": "bool", "label": "Logic — AND / OR / XOR / NOT"},
     )),
 )
+
+# What an IO node offers, by the type of the IO picked on it: which pins and
+# which rows of boxes. A new IO type only needs a line here.
+CABLE_PLUG = "cable_plug"
+IO_TYPES = {
+    CABLE_PLUG: {"pins": ("exec", "value"), "rows": 2},
+}
 
 # kind -> (title, inputs, outputs, header colour)
 KINDS = {
@@ -59,13 +65,12 @@ KINDS = {
     "if": ("If", ["exec", "cond"], ["exec"], "#3d6fa8"),
     "destroy": ("Destroy Item", ["exec"], [], "#a94442"),
     "call": ("Call", ["exec"], [], "#a94442"),
-    "constant": ("Number", [], ["value"], "#1f8a70"),
-    "int": ("Number", [], ["value"], "#1f8a70"),
+    "constant": ("Value", [], ["value"], "#1f8a70"),
+    "int": ("Value", [], ["value"], "#1f8a70"),
     "math": ("Math", ["a", "b"], ["value"], "#2f8f5b"),
     "bool": ("Logic", ["a", "b"], ["value"], "#9b59b6"),
     "cmp": ("Compare", ["a", "b"], ["value"], "#b9770e"),
-    "input_io": ("Network Power", [], ["value"], "#6c4fc0"),
-    "output_io": ("Give / Take Power", ["exec"], [], "#c76b1a"),
+    "io": ("IO", ["exec"], ["exec", "value"], "#c76b1a"),
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
@@ -73,7 +78,9 @@ KINDS = {
 
 # Port definitions per kind: (name, label, pin_kind).
 EVENT_PORTS = {
-    "use": ([], [("exec", "", "exec")]),
+    "use": ([("text", "Text (instead of USE)", "str"),
+             ("key", "Key to press (instead of F)", "key")],
+            [("exec", "", "exec")]),
     "tick": ([], [("exec", "", "exec"),
                   ("dt", "Seconds since last frame", "float")]),
 }
@@ -90,8 +97,8 @@ PORT_LAYOUT = {
              [("value", "Result (true/false)", "bool")]),
     "cmp": ([("a", "A", "dynamic"), ("b", "B", "dynamic")],
             [("value", "Result (true/false)", "bool")]),
-    "input_io": ([], [("value", "Power available", "dynamic")]),
-    "output_io": ([("exec", "", "exec")], [("exec", "", "exec")]),
+    "io": ([("exec", "", "exec")],
+           [("exec", "", "exec"), ("value", "Power available", "dynamic")]),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -105,8 +112,7 @@ CONTROLS = {
     "math": "math",
     "bool": "bool",
     "cmp": "cmp",
-    "input_io": "input_io",
-    "output_io": "output_io",
+    "io": "io",
 }
 
 PIN_COLORS = {
@@ -116,15 +122,16 @@ PIN_COLORS = {
     "number": "#8ac926",
     "bool": "#ef5350",
     "str": "#ff6bd6",
+    "key": "#ffd166",
     "dynamic": "#c2c7d4",
 }
 
 HELP = {
     ("event", "use"): (
         "On Use",
-        "Runs once every time the player presses USE on this item (the F "
-        "prompt / mouth button). Connect its white arrow pin to the first "
-        "action you want to happen."),
+        "Runs once every time the player uses this item. Plug in a Text to "
+        "change the word USE, and a Key to change which button they press. "
+        "Leave both empty for the normal USE."),
     ("event", "tick"): (
         "On Tick",
         "Runs on every single frame while the item is in the world. The dt "
@@ -133,25 +140,22 @@ HELP = {
     "if": (
         "If",
         "Only continues along its white arrow pin when 'If this is true' is "
-        "true. Plug a Compare (like 'Network Power > 0') into that pin."),
+        "true. Plug a Compare (like 'Power available > 0') into that pin."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
         "only disappears when your condition is met."),
-    "output_io": (
-        "Give / Take Power",
-        "While this runs, adds power to (or takes power from) the cable "
-        "network. Amount is power per second. All sockets on this item "
-        "share the same power, so any IO works the same."),
-    "input_io": (
-        "Network Power",
-        "Reads how much power is currently available on the cable network "
-        "this item is plugged into. All its sockets share the same power, "
-        "so any IO works the same. Plug it into Compare or Math."),
+    "io": (
+        "IO",
+        "Uses the IO you pick. A cable plug can both give and take power: "
+        "follow the white arrows to move Amount per second, or read 'Power "
+        "available' without them. All cable plugs on an item share the same "
+        "power."),
     "constant": (
-        "Number",
-        "A fixed value you type in. Choose Int (whole number), Float "
-        "(decimal), Bool (true/false) or Text."),
+        "Value",
+        "A fixed value. Choose a whole number, a decimal, true/false, Text, "
+        "or a Key. For a Key, click its button and press any key or mouse "
+        "button."),
     "math": (
         "Math",
         "Does arithmetic with the two numbers plugged into A and B. The "
@@ -169,7 +173,7 @@ HELP = {
         "Old engine call node kept for compatibility. It is hidden from the "
         "palette; use Destroy Item instead."),
     "int": (
-        "Number",
+        "Value",
         "Old whole-number node kept for compatibility."),
     "and": (
         "And",
@@ -198,6 +202,121 @@ def help_for(kind, event=None):
     if kind == "event":
         return HELP[("event", "tick" if event == "tick" else "use")]
     return HELP.get(kind, (KINDS.get(kind, ("Node",))[0], ""))
+
+
+# ---- Picking a key by pressing it ------------------------------------------
+QT_KEYS = {
+    **{getattr(Qt, f"Key_{letter}"): letter
+       for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+    **{getattr(Qt, f"Key_F{number}"): f"F{number}" for number in range(1, 13)},
+    **{getattr(Qt, f"Key_{number}"): name for number, name in enumerate((
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven",
+        "Eight", "Nine"))},
+    Qt.Key_Space: "SpaceBar", Qt.Key_Return: "Enter", Qt.Key_Enter: "Enter",
+    Qt.Key_Escape: "Escape", Qt.Key_Tab: "Tab", Qt.Key_Backtab: "Tab",
+    Qt.Key_Backspace: "BackSpace", Qt.Key_CapsLock: "CapsLock",
+    Qt.Key_Shift: "LeftShift", Qt.Key_Control: "LeftControl",
+    Qt.Key_Alt: "LeftAlt", Qt.Key_AltGr: "RightAlt",
+    Qt.Key_Up: "Up", Qt.Key_Down: "Down", Qt.Key_Left: "Left",
+    Qt.Key_Right: "Right", Qt.Key_Home: "Home", Qt.Key_End: "End",
+    Qt.Key_PageUp: "PageUp", Qt.Key_PageDown: "PageDown",
+    Qt.Key_Insert: "Insert", Qt.Key_Delete: "Delete", Qt.Key_Pause: "Pause",
+    Qt.Key_ScrollLock: "ScrollLock", Qt.Key_NumLock: "NumLock",
+    Qt.Key_Semicolon: "Semicolon", Qt.Key_Colon: "Semicolon",
+    Qt.Key_Equal: "Equals", Qt.Key_Plus: "Equals", Qt.Key_Comma: "Comma",
+    Qt.Key_Less: "Comma", Qt.Key_Minus: "Hyphen", Qt.Key_Underscore: "Hyphen",
+    Qt.Key_Period: "Period", Qt.Key_Greater: "Period", Qt.Key_Slash: "Slash",
+    Qt.Key_Question: "Slash", Qt.Key_QuoteLeft: "Tilde",
+    Qt.Key_AsciiTilde: "Tilde", Qt.Key_BracketLeft: "LeftBracket",
+    Qt.Key_BraceLeft: "LeftBracket", Qt.Key_Backslash: "Backslash",
+    Qt.Key_Bar: "Backslash", Qt.Key_BracketRight: "RightBracket",
+    Qt.Key_BraceRight: "RightBracket", Qt.Key_Apostrophe: "Apostrophe",
+    Qt.Key_QuoteDbl: "Apostrophe",
+}
+NUMPAD_KEYS = {
+    Qt.Key_Asterisk: "Multiply", Qt.Key_Plus: "Add",
+    Qt.Key_Minus: "Subtract", Qt.Key_Period: "Decimal",
+    Qt.Key_Comma: "Decimal", Qt.Key_Slash: "Divide",
+}
+MOUSE_KEYS = {
+    Qt.LeftButton: "LeftMouseButton", Qt.RightButton: "RightMouseButton",
+    Qt.MiddleButton: "MiddleMouseButton", Qt.BackButton: "ThumbMouseButton",
+    Qt.ForwardButton: "ThumbMouseButton2",
+}
+
+
+def key_name(event) -> str:
+    """The game's name for a pressed key, or an empty string."""
+    key = Qt.Key(event.key())
+    if event.modifiers() & Qt.KeypadModifier:
+        if key in NUMPAD_KEYS:
+            return NUMPAD_KEYS[key]
+        if Qt.Key_0 <= key <= Qt.Key_9:
+            return "NumPad" + QT_KEYS[key]
+    name = QT_KEYS.get(key, "")
+    if sys.platform == "win32":
+        code = event.nativeScanCode()
+        if name == "LeftShift" and code & 0xFF == 0x36:
+            return "RightShift"
+        if name in ("LeftControl", "LeftAlt") and code & 0x100:
+            return name.replace("Left", "Right")
+    return name
+
+
+class KeyButton(QPushButton):
+    """Click it, then press the key, mouse button or wheel you want."""
+
+    changed = Signal()
+
+    def __init__(self, key: str = "", parent=None):
+        super().__init__(parent)
+        self._key = key
+        self._listening = False
+        self.clicked.connect(self._listen)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._refresh()
+
+    def key(self) -> str:
+        return self._key
+
+    def set_key(self, key: str) -> None:
+        self._key = key if key in core.LOGIC_KEYS else ""
+        self._listening = False
+        self._refresh()
+        self.changed.emit()
+
+    def _refresh(self) -> None:
+        self.setText("Press any key or button..." if self._listening
+                     else core.LOGIC_KEYS.get(self._key, "Click to choose"))
+
+    def _listen(self) -> None:
+        self._listening = True
+        self.setFocus()
+        self._refresh()
+
+    def event(self, event) -> bool:
+        if self._listening:
+            kind = event.type()
+            if kind == QEvent.ShortcutOverride:
+                event.accept()          # Keep Esc and Tab from the window.
+                return True
+            if kind == QEvent.KeyPress:
+                name = key_name(event)
+                if name:
+                    self.set_key(name)
+                return True
+            if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+                if event.button() in MOUSE_KEYS:
+                    self.set_key(MOUSE_KEYS[event.button()])
+                return True
+            if kind == QEvent.Wheel and event.angleDelta().y():
+                self.set_key("MouseScrollUp" if event.angleDelta().y() > 0
+                             else "MouseScrollDown")
+                return True
+            if kind == QEvent.FocusOut:
+                self._listening = False
+                self._refresh()
+        return super().event(event)
 
 
 class PortItem(QGraphicsItem):
@@ -286,6 +405,8 @@ class EdgeItem(QGraphicsPathItem):
         self.refresh()
 
     def refresh(self):
+        # An IO node hides the pins its IO doesn't have.
+        self.setVisible(self.source.isVisible() and self.target.isVisible())
         color = self.source.color()
         pen = QPen(color, 3.0, Qt.SolidLine, Qt.RoundCap)
         if self.source.is_exec:
@@ -304,6 +425,9 @@ class NodeItem(QGraphicsObject):
         "QComboBox, QLineEdit { background:#101d38; color:#eef1f7;"
         " border:1px solid #2b3f68; border-radius:5px; padding:2px 4px;"
         " font-size:12px; }"
+        " QPushButton { background:#101d38; color:#ffd166;"
+        " border:1px solid #2b3f68; border-radius:5px; padding:2px 4px;"
+        " font-size:12px; min-height:0; }"
         " QComboBox::drop-down { border:none; width:18px; }"
         " QCheckBox { color:#eef1f7; background:transparent; font-size:12px; }")
 
@@ -328,6 +452,7 @@ class NodeItem(QGraphicsObject):
         self.type_combo = None
         self.value_edit = None
         self.bool_check = None
+        self.key_button = None
         self.op_combo = None
         self.io_combo = None
         self.mode_combo = None
@@ -356,8 +481,7 @@ class NodeItem(QGraphicsObject):
         control_rows = {
             None: 0,
             "constant": 2,
-            "input_io": 2,
-            "output_io": 3,
+            "io": 3,
             "math": 1,
             "bool": 1,
             "cmp": 1,
@@ -406,7 +530,7 @@ class NodeItem(QGraphicsObject):
             for label, value in (("Int (whole number)", "int"),
                                  ("Float (decimal)", "float"),
                                  ("True / False", "bool"),
-                                 ("Text", "str")):
+                                 ("Text", "str"), ("Key", "key")):
                 self.type_combo.addItem(label, value)
             self.type_combo.setCurrentIndex(
                 max(0, self.type_combo.findData(self.const_type)))
@@ -415,11 +539,13 @@ class NodeItem(QGraphicsObject):
             self.bool_check = QCheckBox("True")
             self.bool_check.setChecked(
                 str(self.const_value).lower() in ("true", "1"))
+            self.key_button = KeyButton(self.const_value)
             self.type_combo.currentIndexChanged.connect(
                 self._const_type_changed)
             self._add_control(scene, self.type_combo, 10, self._row_y(0), w)
             self._add_control(scene, self.value_edit, 10, self._row_y(1), w)
             self._add_control(scene, self.bool_check, 12, self._row_y(1), w)
+            self._add_control(scene, self.key_button, 10, self._row_y(1), w)
             self._const_type_changed()
         elif self.control in ("math", "bool", "cmp"):
             self.op_combo = QComboBox()
@@ -448,41 +574,29 @@ class NodeItem(QGraphicsObject):
                 max(0, self.op_combo.findData(current)))
             self.op_combo.currentIndexChanged.connect(self._op_changed)
             self._add_control(scene, self.op_combo, 10, self._row_y(0), w)
-        elif self.control in ("input_io", "output_io"):
+        elif self.control == "io":
             self._build_io_widget(scene, row=0)
-            if self.control == "input_io":
-                self.amount_type_combo = QComboBox()
-                self.amount_type_combo.addItem("Float (decimal)", "float")
-                self.amount_type_combo.addItem("Int (whole number)", "int")
-                self.amount_type_combo.setCurrentIndex(max(
-                    0, self.amount_type_combo.findData(self.io_amount_type)))
-                self.amount_type_combo.currentIndexChanged.connect(
-                    self._pins_changed)
-                self._add_control(scene, self.amount_type_combo, 10,
-                                  self._row_y(1), w)
-            else:
-                self.mode_combo = QComboBox()
-                self.mode_combo.addItem("Take power from the network", "take")
-                self.mode_combo.addItem("Add power to the network", "output")
-                self.mode_combo.setCurrentIndex(max(
-                    0, self.mode_combo.findData(self.io_mode)))
-                self.mode_combo.currentIndexChanged.connect(
-                    lambda *_: self._pins_changed())
-                self._add_control(scene, self.mode_combo, 10,
-                                  self._row_y(1), w)
-                self.amount_type_combo = QComboBox()
-                self.amount_type_combo.addItem("Float", "float")
-                self.amount_type_combo.addItem("Int", "int")
-                self.amount_type_combo.setCurrentIndex(max(
-                    0, self.amount_type_combo.findData(self.io_amount_type)))
-                self.amount_type_combo.currentIndexChanged.connect(
-                    self._pins_changed)
-                self.amount_edit = QLineEdit(self.io_amount)
-                self.amount_edit.setPlaceholderText("Power per second")
-                self._add_control(scene, self.amount_type_combo, 10,
-                                  self._row_y(2), 72)
-                self._add_control(scene, self.amount_edit, 88,
-                                  self._row_y(2), w - 78)
+            self.mode_combo = QComboBox()
+            self.mode_combo.addItem("Take power from the network", "take")
+            self.mode_combo.addItem("Give power to the network", "output")
+            self.mode_combo.setCurrentIndex(max(
+                0, self.mode_combo.findData(self.io_mode)))
+            self.mode_combo.currentIndexChanged.connect(self._pins_changed)
+            self.amount_type_combo = QComboBox()
+            self.amount_type_combo.addItem("Float", "float")
+            self.amount_type_combo.addItem("Int", "int")
+            self.amount_type_combo.setCurrentIndex(max(
+                0, self.amount_type_combo.findData(self.io_amount_type)))
+            self.amount_type_combo.currentIndexChanged.connect(
+                self._pins_changed)
+            self.amount_edit = QLineEdit(self.io_amount)
+            self.amount_edit.setPlaceholderText("Power per second")
+            self._add_control(scene, self.mode_combo, 10, self._row_y(1), w)
+            self._add_control(scene, self.amount_type_combo, 10,
+                              self._row_y(2), 72)
+            self._add_control(scene, self.amount_edit, 88,
+                              self._row_y(2), w - 78)
+            self._show_io_type()
 
     def _build_io_widget(self, scene, row):
         if self.io_combo is not None:
@@ -499,23 +613,29 @@ class NodeItem(QGraphicsObject):
                 return io
         return None
 
-    def _apply_io_mode_default(self, io):
-        if self.kind != "output_io" or io is None:
+    def io_type(self):
+        io = self._io_entry(self.current_io_id()) or {}
+        return IO_TYPES.get(io.get("type"), {"pins": (), "rows": 0})
+
+    def _show_io_type(self):
+        """Only offer the pins and boxes the picked IO's type has."""
+        if self.control != "io" or self.amount_edit is None:
             return
-        self.io_mode = ("output" if io.get("mode") == "output" else "take")
-        if self.mode_combo is not None:
-            self.mode_combo.blockSignals(True)
-            self.mode_combo.setCurrentIndex(max(
-                0, self.mode_combo.findData(self.io_mode)))
-            self.mode_combo.blockSignals(False)
+        offered = self.io_type()
+        for port in self.ports:
+            port.setVisible(port.name in offered["pins"])
+        for widget in (self.mode_combo, self.amount_type_combo,
+                       self.amount_edit):
+            widget.setVisible(offered["rows"] > 0)
+        self.prepareGeometryChange()
+        self.height = self._row_y(1 + offered["rows"]) + 4.0
+        self._pins_changed()
 
     def _io_picked(self, *_args):
         if self.io_combo is None:
             return
         self.io_id = str(self.io_combo.currentData() or "")
-        if self.io_id:
-            self._apply_io_mode_default(self._io_entry(self.io_id))
-        self._pins_changed()
+        self._show_io_type()
 
     def _pins_changed(self, *_args):
         if self.scene() is not None:
@@ -535,8 +655,9 @@ class NodeItem(QGraphicsObject):
             return
         kind = self.type_combo.currentData()
         is_bool = kind == "bool"
-        self.value_edit.setVisible(not is_bool)
+        self.value_edit.setVisible(kind not in ("bool", "key"))
         self.bool_check.setVisible(is_bool)
+        self.key_button.setVisible(kind == "key")
         self._pins_changed()
 
     def set_ios(self, ios):
@@ -545,7 +666,6 @@ class NodeItem(QGraphicsObject):
         if self.io_combo is None:
             return
         current = str(self.io_combo.currentData() or "").strip()
-        had_choice = bool(current)
         if not current:
             current = str(self.io_id or "").strip()
         self.io_combo.blockSignals(True)
@@ -571,8 +691,7 @@ class NodeItem(QGraphicsObject):
         self.io_combo.setCurrentIndex(index)
         self.io_combo.blockSignals(False)
         self.io_id = str(self.io_combo.currentData() or "")
-        if not had_choice and self.io_id:
-            self._apply_io_mode_default(self._io_entry(self.io_id))
+        self._show_io_type()
 
     def _select_io(self, io_id):
         self.io_id = io_id
@@ -589,22 +708,7 @@ class NodeItem(QGraphicsObject):
                 index = 0
         self.io_combo.setCurrentIndex(index)
         self.io_combo.blockSignals(False)
-
-    def apply_io_default(self, io):
-        """Use the IO chosen in Edit IO as this new node's starting value."""
-        if not io:
-            return
-        io_id = str(io.get("id") or "").strip()
-        if not io_id:
-            return
-        self.io_id = io_id
-        if self.kind == "output_io":
-            self.io_mode = ("output" if io.get("mode") == "output"
-                            else "take")
-        self.restore_controls({
-            "io_id": self.io_id,
-            "io_mode": self.io_mode,
-        })
+        self._show_io_type()
 
     def current_io_id(self):
         if self.io_combo is not None:
@@ -615,16 +719,15 @@ class NodeItem(QGraphicsObject):
         if self.control == "constant":
             if self.type_combo.currentData() == "bool":
                 value = "true" if self.bool_check.isChecked() else "false"
+            elif self.type_combo.currentData() == "key":
+                value = self.key_button.key()
             else:
                 value = self.value_edit.text()
             return {"const_type": self.type_combo.currentData(),
                     "const_value": value}
         if self.control in ("math", "bool", "cmp"):
             return {"op": self.op_combo.currentData()}
-        if self.control == "input_io":
-            return {"io_id": self.current_io_id(),
-                    "amount_type": self.amount_type_combo.currentData()}
-        if self.control == "output_io":
+        if self.control == "io":
             return {"io_id": self.current_io_id(),
                     "io_mode": self.mode_combo.currentData(),
                     "amount_type": self.amount_type_combo.currentData(),
@@ -641,6 +744,7 @@ class NodeItem(QGraphicsObject):
                 self.type_combo.setCurrentIndex(
                     max(0, self.type_combo.findData(self.const_type)))
                 self.value_edit.setText(self.const_value)
+                self.key_button.set_key(self.const_value)
                 self.bool_check.setChecked(
                     self.const_value.lower() in ("true", "1"))
                 self._const_type_changed()
@@ -655,16 +759,7 @@ class NodeItem(QGraphicsObject):
                     self.op_combo.addItem(value, value)
                     index = self.op_combo.count() - 1
                 self.op_combo.setCurrentIndex(index)
-        elif self.control == "input_io":
-            if "io_id" in data:
-                target = str(data.get("io_id") or "").strip()
-                self._select_io(target)
-            if data.get("amount_type") is not None:
-                self.io_amount_type = str(data.get("amount_type") or "float")
-            if self.amount_type_combo is not None:
-                self.amount_type_combo.setCurrentIndex(max(
-                    0, self.amount_type_combo.findData(self.io_amount_type)))
-        elif self.control == "output_io":
+        elif self.control == "io":
             if "io_id" in data:
                 target = str(data.get("io_id") or "").strip()
                 self._select_io(target)
@@ -690,7 +785,7 @@ class NodeItem(QGraphicsObject):
             return port.pin_kind
         if self.kind == "constant" and self.type_combo is not None:
             return str(self.type_combo.currentData() or "int")
-        if self.kind == "input_io" and self.amount_type_combo is not None:
+        if self.kind == "io" and self.amount_type_combo is not None:
             return str(self.amount_type_combo.currentData() or "float")
         if self.kind == "cmp":
             return "number" if port.is_input else "bool"
@@ -747,7 +842,7 @@ class NodeItem(QGraphicsObject):
         font.setPointSizeF(8.4)
         painter.setFont(font)
         for port in self.ports:
-            if port.is_exec or not port.label:
+            if port.is_exec or not port.label or not port.isVisible():
                 continue
             y = self.port_top + port.index * ROW_H
             label_rect = QRectF(14 if port.is_input else NODE_W - 190,
@@ -782,6 +877,11 @@ class NodeItem(QGraphicsObject):
         super().hoverLeaveEvent(event)
 
 
+MOVES = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+         Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+MOVE_STEP = 60
+
+
 class NodeView(QGraphicsView):
     def __init__(self, owner, parent=None):
         super().__init__(parent)
@@ -811,12 +911,38 @@ class NodeView(QGraphicsView):
             painter.drawLine(int(rect.left()), int(y), int(rect.right()), int(y))
             y += step
 
+    def zoom(self, factor):
+        """Scale the graph, keeping it readable and findable."""
+        now = self.transform().m11()
+        factor = max(0.25, min(2.5, now * factor)) / now
+        self.scale(factor, factor)
+
     def wheelEvent(self, event):
-        if event.modifiers() & Qt.ControlModifier:
-            factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-            self.scale(factor, factor)
+        if event.angleDelta().y():
+            self.zoom(1.15 ** (event.angleDelta().y() / 120))
+        event.accept()
+
+    def keyPressEvent(self, event):
+        """Arrow keys move around; - and = zoom on the middle."""
+        if self.scene_.focusItem() is not None:     # Typing in a node.
+            super().keyPressEvent(event)
             return
-        super().wheelEvent(event)
+        key = event.key()
+        if key in MOVES:
+            across, down = MOVES[key]
+            for bar, way in ((self.horizontalScrollBar(), across),
+                             (self.verticalScrollBar(), down)):
+                bar.setValue(bar.value() + way * MOVE_STEP)
+        elif key in (Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Minus,
+                     Qt.Key_Underscore):
+            self.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
+            self.zoom(1 / 1.15 if key in (Qt.Key_Minus, Qt.Key_Underscore)
+                      else 1.15)
+            self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -857,9 +983,9 @@ class NodeView(QGraphicsView):
                     and item.node is not source.node:
                 if not connect(source, item):
                     self.owner.show_status(
-                        "White arrow pins only connect to white arrow pins; "
-                        "coloured value pins only connect to coloured value "
-                        "pins.")
+                        "Those two pins don't fit together. White arrow pins "
+                        "go to white arrow pins, Key pins to Key pins, and "
+                        "other values to values.")
                 else:
                     self.owner.show_status("")
             return
@@ -905,6 +1031,9 @@ class NodeView(QGraphicsView):
 def connect(source, target):
     if source.is_exec != target.is_exec:
         return False
+    kinds = {source.node.pin_kind(source), target.node.pin_kind(target)}
+    if kinds & {"key"} and len(kinds) > 1:      # A key is only ever a key.
+        return False
     if source.is_exec:
         for edge in list(source.edges):
             disconnect(edge)
@@ -948,7 +1077,9 @@ class NodeGraphDialog(QDialog):
             "connect nodes. <b>White arrow pins</b> are the order things "
             "happen in; <b>coloured round pins</b> are values (green = "
             "decimal number, blue = whole number, red = true/false, pink = "
-            "text). Right-click the canvas to add a node.")
+            "text, yellow = key). Right-click to add a node. <b>Arrow keys</b> "
+            "move around; the <b>mouse wheel</b> or <b>-</b> and <b>=</b> "
+            "zoom.")
         hint.setWordWrap(True)
         hint.setObjectName("detailHint")
         layout.addWidget(hint)
@@ -1059,18 +1190,12 @@ class NodeGraphDialog(QDialog):
 
     def add_node_at(self, kind, scene_pos, event=None):
         node = self._add(kind, scene_pos.x(), scene_pos.y(), event=event)
-        if kind in ("input_io", "output_io"):
-            first = next((io for io in self.ios
-                          if str(io.get("id") or "").strip()), None)
-            if first is not None:
-                node.apply_io_default(first)
-            else:
-                node.restore_controls({"io_id": ""})
         if kind == "call":
             node.value = "/Script/Engine/Actor/K2_DestroyActor"
         self.view.scene_.clearSelection()
         node.setSelected(True)
         self.show_help_for(node)
+        self.view.setFocus()
         return node
 
     def add_node(self):
@@ -1131,6 +1256,8 @@ class NodeGraphDialog(QDialog):
                 kind = "constant"
                 item_data["const_type"] = "int"
                 item_data["const_value"] = str(data.get("int_value", 1))
+            elif kind in ("input_io", "output_io"):
+                kind = "io"             # They were two nodes once.
             elif kind in ("and", "or", "not"):
                 item_data["op"] = kind
                 kind = "bool"

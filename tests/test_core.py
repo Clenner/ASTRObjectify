@@ -253,6 +253,76 @@ class LogicGraphTests(unittest.TestCase):
                 [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
                  wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
 
+    def test_one_io_node_both_moves_power_and_reads_it(self):
+        body = self.compile(
+            [node(2, "io", io_id="1", io_mode="output", amount_value="3",
+                  amount_type="float"),
+             node(3, "if"), node(4, "cmp", op="gt"),
+             node(5, "constant", const_type="int", const_value="0"),
+             node(6, "destroy")],
+            [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec"),
+             wire(2, "value", 4, "a"), wire(5, "value", 4, "b"),
+             wire(4, "value", 3, "cond"), wire(3, "exec", 6, "exec")])
+        self.assertEqual(body["ops"][0]["power_set"]["mode"], "output")
+        self.assertEqual(body["ops"][1]["if"]["a"],
+                         {"io_input": "1", "type": "float"})
+
+    def use(self, *inputs):
+        """Compile On Use -> Destroy with (pin, type, value) plugged in."""
+        nodes, wires = [node(2, "destroy")], [wire(1, "exec", 2, "exec")]
+        for number, (pin, kind, value) in enumerate(inputs, 3):
+            nodes.append(node(number, "constant", const_type=kind,
+                              const_value=value))
+            wires.append(wire(number, "value", 1, pin))
+        return self.compile(nodes, wires)
+
+    def test_on_use_runs_as_before_with_nothing_plugged_in(self):
+        body = self.use()
+        self.assertEqual(body["ops"], [{"destroy": True}])
+        self.assertEqual(body["tick_ops"], [])
+        self.assertIsNone(body["prompt"])
+
+    def test_on_use_takes_a_text(self):
+        body = self.use(("text", "str", "Open"))
+        self.assertEqual(body["prompt"], {"text": "Open", "action": "Use"})
+        self.assertEqual(body["ops"], [{"destroy": True}])
+
+    def test_on_use_takes_a_key(self):
+        body = self.use(("text", "str", "Open"), ("key", "key", "G"))
+        self.assertEqual(body["ops"], [])
+        step = body["tick_ops"][-1]
+        self.assertEqual(step["if"], {"local_player": True, "type": "bool"})
+        step = step["then"][0]
+        self.assertEqual(step["if"], {"looked_at": True, "type": "bool"})
+        step = step["then"][0]
+        self.assertEqual(step["if"], {"key_pressed": "G", "type": "bool"})
+        self.assertEqual(step["then"], [{"destroy": True}])
+        self.assertEqual(body["prompt"]["text"], "[G] Open")
+        self.assertNotEqual(body["prompt"]["action"], "Use")
+        self.assertEqual(self.use(("key", "key", "ThumbMouseButton"))
+                         ["prompt"]["text"], "[Mouse 4] Use")
+
+    def test_choosing_the_games_own_key_changes_nothing(self):
+        body = self.use(("key", "key", "F"))
+        self.assertEqual(body["ops"], [{"destroy": True}])
+        self.assertIsNone(body["prompt"])
+
+    def test_on_use_inputs_only_take_their_own_kind(self):
+        for pin, kind, value in (("text", "int", "1"), ("key", "str", "G"),
+                                 ("key", "key", ""), ("key", "key", "Nope")):
+            with self.subTest(pin=pin, kind=kind), \
+                    self.assertRaisesRegex(ValueError, "On Use"):
+                self.use((pin, kind, value))
+
+    def test_a_key_is_only_for_on_use(self):
+        with self.assertRaises(ValueError):
+            self.compile(
+                [node(2, "if"), node(3, "cmp", op="eq"),
+                 node(4, "constant", const_type="key", const_value="G"),
+                 node(5, "constant", const_type="key", const_value="H")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
+                 wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
+
     def test_unusable_amounts_are_rejected(self):
         for amount, kind in (("nan", "float"), ("inf", "float"),
                              ("1e39", "float"), ("9999999999", "int")):

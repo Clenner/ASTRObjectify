@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
-from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
-                               QComboBox, QDialog, QLabel)
+                               QComboBox, QDialog, QLabel, QLineEdit)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
@@ -53,13 +53,132 @@ class FeatureEditorTests(unittest.TestCase):
             [1, 2, 3, 0, 0, 0, "1", "take", "power_io"],
             [1, 2, 3, 0, 0, 0, "2", "output", "cable_plug"]])
         window = dialog._build_edit_io_dialog(0)[0]
-        self.assertEqual(len(window.findChildren(QComboBox)), 1)
+        # The ID is the only setting: a cable plug can both take and give.
+        self.assertEqual(window.findChildren(QComboBox), [])
+        self.assertEqual(len(window.findChildren(QLineEdit)), 1)
         saved = dialog.canvas.connectors()
         self.assertEqual([item[6:] for item in saved],
-                         [["1", "take"], ["2", "output"]])
+                         [["1", "cable_plug"], ["2", "cable_plug"]])
         self.assertEqual(dialog.canvas.io_summaries(),
-                         [{"id": "1", "mode": "take"},
-                          {"id": "2", "mode": "output"}])
+                         [{"id": "1", "type": "cable_plug"},
+                          {"id": "2", "type": "cable_plug"}])
+
+
+class LogicEditorTests(unittest.TestCase):
+    IOS = [{"id": "1", "type": "cable_plug"}, {"id": "2", "type": "cable_plug"}]
+
+    def make(self, graph=None, ios=IOS):
+        editor = nodegraph.NodeGraphDialog(graph, ios=ios)
+        self.addCleanup(editor.deleteLater)
+        return editor
+
+    def test_the_old_power_nodes_become_io_nodes(self):
+        editor = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "tick"},
+            {"id": 2, "kind": "output_io", "io_id": "2", "io_mode": "output",
+             "amount_type": "int", "amount_value": "7"},
+            {"id": 3, "kind": "input_io", "io_id": "1", "amount_type": "int"},
+            {"id": 4, "kind": "if"}, {"id": 5, "kind": "cmp"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [2, "exec"], "to": [4, "exec"]},
+                      {"from": [3, "value"], "to": [5, "a"]}]})
+        saved = editor.to_graph()
+        nodes = {item["id"]: item for item in saved["nodes"]}
+        self.assertEqual(nodes[2]["kind"], "io")
+        self.assertEqual((nodes[2]["io_id"], nodes[2]["io_mode"],
+                          nodes[2]["amount_type"], nodes[2]["amount_value"]),
+                         ("2", "output", "int", "7"))
+        self.assertEqual((nodes[3]["kind"], nodes[3]["io_id"]), ("io", "1"))
+        self.assertEqual(len(saved["edges"]), 3)
+        kinds = [e["kind"] for _g, group in nodegraph.CATALOG for e in group]
+        self.assertEqual(kinds.count("io"), 1)
+        self.assertFalse({"input_io", "output_io"} & set(kinds))
+
+    def test_an_io_node_only_shows_what_its_io_type_offers(self):
+        editor = self.make()
+        node = editor.add_node_at("io", QPointF(0, 0))
+        self.assertEqual({p.name for p in node.ports if p.isVisible()},
+                         {"exec", "value"})
+        editor.set_ios([{"id": "1", "type": "something_new"}])
+        self.assertEqual([p for p in node.ports if p.isVisible()], [])
+        editor.set_ios([])
+        self.assertEqual([p for p in node.ports if p.isVisible()], [])
+        editor.set_ios(self.IOS)
+        self.assertTrue(node.port("value", False).isVisible())
+
+    def test_wires_survive_opening_an_io_node_before_its_ios_are_known(self):
+        editor = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "tick"},
+            {"id": 2, "kind": "io", "io_id": "1"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]}]}, ios=[])
+        editor.set_ios(self.IOS)
+        self.assertEqual(len(editor.to_graph()["edges"]), 1)
+
+    def test_a_key_value_only_plugs_into_the_key_pin(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        value = editor.add_node_at("constant", QPointF(0, 0))
+        value.restore_controls({"const_type": "key", "const_value": "G"})
+        out = value.port("value", False)
+        self.assertFalse(nodegraph.connect(out, use.port("text", True)))
+        self.assertTrue(nodegraph.connect(out, use.port("key", True)))
+        self.assertEqual(value.control_data(),
+                         {"const_type": "key", "const_value": "G"})
+
+    def test_any_key_or_mouse_button_can_be_chosen_by_pressing_it(self):
+        button = nodegraph.KeyButton()
+        self.addCleanup(button.deleteLater)
+        button.show()
+        for key, name in ((Qt.Key_G, "G"), (Qt.Key_5, "Five"),
+                          (Qt.Key_Space, "SpaceBar"), (Qt.Key_Tab, "Tab"),
+                          (Qt.Key_F7, "F7"), (Qt.Key_Left, "Left"),
+                          (Qt.Key_Escape, "Escape")):
+            button.click()
+            QTest.keyClick(button, key)
+            self.assertEqual(button.key(), name)
+        for mouse, name in ((Qt.RightButton, "RightMouseButton"),
+                            (Qt.MiddleButton, "MiddleMouseButton"),
+                            (Qt.LeftButton, "LeftMouseButton")):
+            button.click()
+            QTest.mouseClick(button, mouse)
+            self.assertEqual(button.key(), name)
+        for name in nodegraph.QT_KEYS.values():
+            self.assertIn(name, core.LOGIC_KEYS)
+
+    def test_arrows_move_and_minus_and_equals_zoom(self):
+        editor = self.make()
+        editor.resize(900, 600)
+        editor.show()
+        view = editor.view
+        view.setFocus()
+        middle = lambda: view.mapToScene(view.viewport().rect().center())
+        for key, axis, sign in ((Qt.Key_Right, "x", 1), (Qt.Key_Left, "x", -1),
+                                (Qt.Key_Down, "y", 1), (Qt.Key_Up, "y", -1)):
+            before = getattr(middle(), axis)()
+            QTest.keyClick(view, key)
+            self.assertGreater(sign * (getattr(middle(), axis)() - before), 5)
+        start, spot = view.transform().m11(), middle()
+        QTest.keyClick(view, Qt.Key_Equal)
+        self.assertGreater(view.transform().m11(), start)
+        self.assertLess((middle() - spot).manhattanLength(), 4)
+        QTest.keyClick(view, Qt.Key_Minus)
+        self.assertAlmostEqual(view.transform().m11(), start)
+        for _ in range(60):
+            QTest.keyClick(view, Qt.Key_Minus)
+        self.assertGreater(view.transform().m11(), 0.1)
+
+    def test_typing_in_a_node_does_not_move_or_zoom(self):
+        editor = self.make()
+        editor.show()
+        node = editor.add_node_at("constant", QPointF(0, 0))
+        node.restore_controls({"const_type": "str", "const_value": "a"})
+        view = editor.view
+        view.setFocus()
+        node.value_edit.setFocus()
+        start = view.transform().m11()
+        QTest.keyClick(view.viewport(), Qt.Key_Minus)
+        self.assertEqual(view.transform().m11(), start)
+        self.assertEqual(node.value_edit.text(), "a-")
 
 
 class ModelCanvasTests(unittest.TestCase):

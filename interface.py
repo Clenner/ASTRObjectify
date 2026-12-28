@@ -531,18 +531,19 @@ editable.</p>
       build the item's <b>Logic</b> graph. Each IO becomes a real power-cable
       socket on the item, and items with any IO get a power component so
       cables connect them to the power network. Click <b>IO</b> then
-      <b>Edit IO</b> and click a socket to change its number or its
-      default power action.
+      <b>Edit IO</b> and click a socket to change its number.
       In <b>Logic</b>, drag from a right-side pin to a left-side pin to
       connect nodes: white arrow pins are the order actions happen in, and
       coloured round pins are values. Start from <b>On Use</b> (when the player
       uses the item) or <b>On Tick</b> (every frame; its <b>dt</b> pin gives
-      seconds since the last frame). <b>Network Power</b> reads the power
-      available on the cable network, and <b>Give / Take Power</b> adds power
-      to or drains it by the chosen amount per second. All sockets on one item
-      share the same power, so any of them gives the same result. <b>If</b>,
-      <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Number</b> and
-      <b>Destroy Item</b> are the other friendly nodes.</li>
+      seconds since the last frame). Plug a <b>Text</b> into <b>On Use</b> to
+      change the word USE, and a <b>Key</b> to change which key or mouse button
+      it waits for. The <b>IO</b> node uses the IO you pick: a cable plug can
+      give or take the chosen amount of power per second, and tells you how
+      much is available. All cable plugs on one item share the same power.
+      <b>If</b>, <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Value</b> and
+      <b>Destroy Item</b> are the other friendly nodes. The arrow keys move
+      around, and the mouse wheel or <b>-</b> and <b>=</b> zoom.</li>
   <li><b>More Options</b> has the catalog page, the place on that page and the
       internal name, which is made from the name for you.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and

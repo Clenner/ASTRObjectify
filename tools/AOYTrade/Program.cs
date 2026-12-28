@@ -3604,7 +3604,7 @@ if (command == "mission-build")
     {
         prop.HistoryType = TextHistoryType.None;
         prop.Value = null;
-        prop.CultureInvariantString = new FString(text, System.Text.Encoding.UTF8);
+        prop.CultureInvariantString = StoredText(text);
     }
 
     var nextMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -5183,7 +5183,11 @@ if (command == "bp-add-function")
         => new UAssetAPI.Kismet.Bytecode.Expressions.EX_FloatConst { Value = value };
 
     UAssetAPI.Kismet.Bytecode.KismetExpression StringConst(string value)
-        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_StringConst { Value = value };
+        => value.All(char.IsAscii)
+            ? new UAssetAPI.Kismet.Bytecode.Expressions.EX_StringConst
+                { Value = value }
+            : new UAssetAPI.Kismet.Bytecode.Expressions.EX_UnicodeStringConst
+                { Value = value };
 
     UAssetAPI.Kismet.Bytecode.KismetExpression MathCall(string func,
         params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
@@ -5244,6 +5248,40 @@ if (command == "bp-add-function")
             ContextExpression = read,
         };
     }
+
+    KismetPropertyPointer Pointer(int owner, string name)
+    {
+        asset.AddNameReference(new FString(name));
+        return new KismetPropertyPointer(new FFieldPath(
+            new[] { new FName(asset, name) }, new FPackageIndex(owner),
+            asset.Exports.Count));
+    }
+
+    // target->function(parameters), for a function that returns a value.
+    UAssetAPI.Kismet.Bytecode.KismetExpression CallOn(
+        UAssetAPI.Kismet.Bytecode.KismetExpression target, string classPath,
+        string className, string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+    {
+        int function = EnsureFunctionImport(classPath, className, func);
+        var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        {
+            StackNode = new FPackageIndex(function),
+            Parameters = parameters,
+        };
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = target,
+            Offset = (uint)SizeOf(asset, call),
+            RValuePointer = Pointer(function, "ReturnValue"),
+            ContextExpression = call,
+        };
+    }
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression LocalPlayer()
+        => PureCall("/Script/Astro", "AstroPlayStatics",
+            "GetLocalPlayController",
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
 
     var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
     var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
@@ -5320,6 +5358,40 @@ if (command == "bp-add-function")
                     new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self(),
                 },
             };
+        }
+        if (expr.TryGetProperty("local_player", out _))
+            return PureCall("/Script/Engine", "KismetSystemLibrary", "IsValid",
+                LocalPlayer());
+        if (expr.TryGetProperty("looked_at", out _))
+        {
+            int item = EnsureAssetImport(asset, "/Script/Astro/PhysicalItem",
+                "Class", "/Script/CoreUObject").Index;
+            return CallOn(
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                {
+                    Variable = Pointer(item, "TooltipComponent"),
+                },
+                "/Script/Astro", "TooltipComponent", "GetHasFocus");
+        }
+        if (expr.TryGetProperty("key_pressed", out var pressed))
+        {
+            string keyName = pressed.GetString() ?? "";
+            asset.AddNameReference(new FString(keyName));
+            return CallOn(LocalPlayer(), "/Script/Engine", "PlayerController",
+                "WasInputKeyJustPressed",
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_StructConst
+                {
+                    Struct = EnsureAssetImport(asset, "/Script/InputCore/Key",
+                        "ScriptStruct", "/Script/CoreUObject"),
+                    StructSize = 32,
+                    Value = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+                    {
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+                        {
+                            Value = new FName(asset, keyName),
+                        },
+                    },
+                });
         }
         if (expr.TryGetProperty("io_input", out _))
         {
@@ -5596,6 +5668,139 @@ if (command == "bp-add-function")
     {
         file = path, function = fnName, statements = body.Count,
         size = totalSize, exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
+// Replaces an item's USE prompt. The tooltip's other texts and its picture are
+// copied from the item type next to the blueprint, because an override hides
+// everything the tooltip normally shows.
+if (command == "bp-set-prompt")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-set-prompt <item_BP.uasset> <prompt.json>");
+        return 2;
+    }
+    using var promptDoc = System.Text.Json.JsonDocument.Parse(
+        File.ReadAllText(args[2]));
+    string promptText = promptDoc.RootElement.GetProperty("text").GetString() ?? "";
+    string promptAction = promptDoc.RootElement.GetProperty("action").GetString() ?? "";
+    var tooltip = asset.Exports.OfType<NormalExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == "TooltipComponent");
+    if (tooltip == null)
+    {
+        Console.Error.WriteLine("The item has no tooltip to change.");
+        return 4;
+    }
+    string typePath = System.Text.RegularExpressions.Regex.Replace(
+        path, "_BP\\.uasset$", "_IT.uasset");
+    var typeAsset = new UAsset(typePath, EngineVersion.VER_UE4_27);
+    var typeData = typeAsset.Exports.OfType<NormalExport>()
+        .First(e => e.ObjectName.ToString().StartsWith("Default__",
+            StringComparison.Ordinal)).Data;
+
+    FName Named(string name)
+    {
+        asset.AddNameReference(new FString(name));
+        return new FName(asset, name);
+    }
+    PropertyData Text(string name, string value)
+    {
+        var prop = new TextPropertyData(Named(name));
+        SetTextLiteral(prop, value);
+        return prop;
+    }
+    PropertyData CopiedText(string name, string from)
+        => Text(name, typeData.OfType<TextPropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == from)
+            ?.CultureInvariantString?.Value ?? "");
+    PropertyData Choice(string name, string type, string value)
+        => new EnumPropertyData(Named(name))
+        {
+            EnumType = Named(type), Value = Named(type + "::" + value),
+        };
+    StructPropertyData Struct(string name, string type,
+                              params PropertyData[] values)
+        => new(Named(name), Named(type)) { Value = values.ToList() };
+
+    var shown = new List<PropertyData>
+    {
+        new ArrayPropertyData(Named("InteractionPrompts"))
+        {
+            ArrayType = Named("StructProperty"),
+            Value = new PropertyData[]
+            {
+                Struct("InteractionPrompts", "InteractionPromptEntryData",
+                    new NamePropertyData(Named("ActionName"))
+                    {
+                        Value = Named(promptAction),
+                    },
+                    Text("DisplayName", promptText),
+                    Choice("InteractionType", "EInputKeyInteractionType",
+                        "Press")),
+            },
+        },
+        CopiedText("Description", "Description"),
+        CopiedText("Title", "Name"),
+        CopiedText("SubTitle", "TooltipSubtitle"),
+    };
+    var iconRef = typeData.OfType<ObjectPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "WidgetIcon")?.Value;
+    if (iconRef != null && iconRef.IsImport())
+    {
+        var icon = iconRef.ToImport(typeAsset);
+        var iconPackage = icon.OuterIndex.ToImport(typeAsset);
+        var iconHere = EnsureAssetImport(asset,
+            iconPackage.ObjectName + "/" + icon.ObjectName,
+            icon.ClassName.ToString(), icon.ClassPackage.ToString());
+        shown.Add(new ObjectPropertyData(Named("ResourceObjectBadge"))
+        {
+            Value = iconHere,
+        });
+        AddPreloadDep(tooltip.CreateBeforeSerializationDependencies, iconHere);
+    }
+    tooltip.Data ??= new List<PropertyData>();
+    tooltip.Data.RemoveAll(p => p.Name.ToString() == "WidgetOverrideStack");
+    tooltip.Data.Add(new ArrayPropertyData(Named("WidgetOverrideStack"))
+    {
+        ArrayType = Named("StructProperty"),
+        Value = new PropertyData[]
+        {
+            Struct("WidgetOverrideStack", "TooltipWidgetOverride",
+                new NamePropertyData(Named("Name")) { Value = Named("AOY_Prompt") },
+                Choice("VisibilityControlOverride", "ETooltipVisibilityControl",
+                    "ShowOnFocus"),
+                new BoolPropertyData(Named("bOverrideUseAndExaminePrompts"))
+                {
+                    Value = true,
+                },
+                Struct("ProximityVisibilityDataOverride",
+                    "TooltipProximityBadgeVisibilityData",
+                    new FloatPropertyData(Named("BadgeProximityRadius"))
+                    {
+                        Value = 1000f,
+                    },
+                    new FloatPropertyData(Named("DetailsProximityRadius"))
+                    {
+                        Value = 500f,
+                    }),
+                Struct("DisplayDataOverride", "TooltipWidgetDisplayData",
+                    shown.ToArray())),
+        },
+    });
+    foreach (var name in new[]
+             {
+                 "ArrayProperty", "StructProperty", "NameProperty",
+                 "EnumProperty", "BoolProperty", "FloatProperty",
+                 "TextProperty", "ObjectProperty", "ByteProperty",
+             })
+        asset.AddNameReference(new FString(name));
+    asset.Write(path);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, prompt = promptText,
     }));
     return 0;
 }
@@ -6480,11 +6685,17 @@ string ResolveDisplayName(UAsset itemAsset, string contentRoot,
                           Dictionary<string, FStringTable?> tableCache)
     => ResolveItemTexts(itemAsset, contentRoot, tableCache).name;
 
+// Unreal reads one-byte strings as plain ASCII, so anything else must be stored
+// as UTF-16.
+static FString StoredText(string text)
+    => new(text, text.All(char.IsAscii)
+        ? System.Text.Encoding.ASCII : System.Text.Encoding.Unicode);
+
 string SetTextLiteral(TextPropertyData prop, string text)
 {
     prop.HistoryType = TextHistoryType.None;
     prop.Value = null;
-    prop.CultureInvariantString = new FString(text, System.Text.Encoding.UTF8);
+    prop.CultureInvariantString = StoredText(text);
     return text;
 }
 

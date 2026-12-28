@@ -76,13 +76,14 @@
 - **Item IO and logic** &mdash; in **Paint, Power and Logic**, paint faces (hold and drag
   to paint many, Ctrl+Z to undo a stroke), place power cable sockets (IOs)
   with numeric IDs, and build logic in a Blueprint-style node editor. Click
-  **Edit IO** to change a socket's number or its default power action. Logic runs
-  from **On Use** (when the player uses the item) and/or **On Tick** (every
+  **Edit IO** to change a socket's number. Logic runs
+  from **On Use** (when the player uses the item; plug in a **Text** or a **Key**
+  to change what the prompt says and which button it waits for) and/or **On Tick** (every
   frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
-  **If**, **Compare**, **Math**, **Logic** (AND/OR/XOR/NOT), **Number**,
-  **Network Power** (reads available power on the item's network),
-  **Give / Take Power** (adds or drains power per second) and
-  **Destroy Item**. All sockets on one item share the same power, so any of
+  **IO** (pick a cable plug to give, take or read power), **If**, **Compare**,
+  **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
+  true/false) and **Destroy Item**. Arrow keys move around the graph; the mouse
+  wheel or `-` and `=` zoom. All sockets on one item share the same power, so any of
   them gives the same result. Items with IO connectors automatically get a power
   component so cables join them to the power network.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while

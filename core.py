@@ -6331,13 +6331,14 @@ NODE_TITLES = {
     "if": "If",
     "destroy": "Destroy Item",
     "call": "Call",
-    "constant": "Number",
-    "int": "Number",
+    "constant": "Value",
+    "int": "Value",
     "math": "Math",
     "bool": "Logic",
     "cmp": "Compare",
-    "input_io": "Network Power",
-    "output_io": "Give / Take Power",
+    "io": "IO",
+    "input_io": "IO",       # The two nodes that became one, in older saves.
+    "output_io": "IO",
     "and": "And",
     "or": "Or",
     "not": "Not",
@@ -6349,6 +6350,38 @@ PORT_TITLES = {
     "a": "pin A",
     "b": "pin B",
 }
+
+
+# Every key On Use can wait for: the game's name for it, and what to call it.
+LOGIC_KEYS = {
+    **{letter: letter for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+    **{f"F{number}": f"F{number}" for number in range(1, 13)},
+    **{name: str(number) for number, name in enumerate((
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven",
+        "Eight", "Nine"))},
+    **{f"NumPad{name}": f"Num {number}" for number, name in enumerate((
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven",
+        "Eight", "Nine"))},
+    "Multiply": "Num *", "Add": "Num +", "Subtract": "Num -",
+    "Decimal": "Num .", "Divide": "Num /",
+    "SpaceBar": "Space", "Enter": "Enter", "Escape": "Esc", "Tab": "Tab",
+    "BackSpace": "Backspace", "CapsLock": "Caps Lock",
+    "LeftShift": "Left Shift", "RightShift": "Right Shift",
+    "LeftControl": "Left Ctrl", "RightControl": "Right Ctrl",
+    "LeftAlt": "Left Alt", "RightAlt": "Right Alt",
+    "Up": "Up", "Down": "Down", "Left": "Left", "Right": "Right",
+    "Home": "Home", "End": "End", "PageUp": "Page Up",
+    "PageDown": "Page Down", "Insert": "Insert", "Delete": "Delete",
+    "Pause": "Pause", "ScrollLock": "Scroll Lock", "NumLock": "Num Lock",
+    "Semicolon": ";", "Equals": "=", "Comma": ",", "Hyphen": "-",
+    "Period": ".", "Slash": "/", "Tilde": "~", "LeftBracket": "[",
+    "Backslash": "\\", "RightBracket": "]", "Apostrophe": "'",
+    "LeftMouseButton": "Left Mouse", "RightMouseButton": "Right Mouse",
+    "MiddleMouseButton": "Middle Mouse", "ThumbMouseButton": "Mouse 4",
+    "ThumbMouseButton2": "Mouse 5", "MouseScrollUp": "Scroll Up",
+    "MouseScrollDown": "Scroll Down",
+}
+USE_KEY = "F"               # What the game uses for USE.
 
 
 def _logic_event_type(node: dict) -> str:
@@ -6379,8 +6412,10 @@ def _logic_number(raw: str, kind: str) -> int | float:
 def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     """Compile the node graph into the body JSON AOYTrade understands.
 
-    Returns ``{"ops": [...], "tick_ops": [...]}``: ``ops`` is the bytecode
-    chain for the On Use event and ``tick_ops`` for the On Tick event.
+    Returns ``{"ops": [...], "tick_ops": [...], "prompt": ...}``: ``ops`` is
+    the bytecode chain for the On Use event and ``tick_ops`` for the On Tick
+    event. ``prompt`` replaces the game's USE prompt, or is None to keep it.
+    An On Use with its own key is checked for on every tick instead.
     ``io_ids`` lists the item's IO numbers. When supplied, IO logic nodes must
     point at one of them.
     """
@@ -6427,10 +6462,12 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             if kind == "bool":
                 return {"const": text.lower() in ("true", "1", "yes", "on"),
                         "type": "bool"}
+            if kind == "key":
+                return {"const": text, "type": "key"}
             return {"const": str(raw), "type": "str"}
         except ValueError as exc:
             raise ValueError(
-                f"The Number node ({title_of(node)}) has an invalid {kind} "
+                f"A Value node has an invalid {kind} "
                 "value. Type a plain number, or switch its type to Text."
             ) from exc
 
@@ -6462,7 +6499,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 "since last frame' (dt) pin, and On Use gives no values.")
         if kind == "constant":
             return _constant(node)
-        if kind == "input_io":
+        if kind in ("io", "input_io"):
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")
             return {"io_input": str(node.get("io_id") or ""),
@@ -6489,14 +6526,14 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             if first["type"] != "bool":
                 raise ValueError(
                     "A Logic node needs true/false values. Plug a Compare "
-                    "node (or a true/false Number) into its A pin.")
+                    "node (or a true/false Value) into its A pin.")
             if op == "not":
                 return {"bool": "not", "a": first, "type": "bool"}
             second = value_expr(source_of(node_id, "b"))
             if second["type"] != "bool":
                 raise ValueError(
                     "A Logic node needs true/false values. Plug a Compare "
-                    "node (or a true/false Number) into its B pin.")
+                    "node (or a true/false Value) into its B pin.")
             if op not in ("and", "or", "xor"):
                 raise ValueError("A Logic node has an unknown operation.")
             return {"bool": op, "a": first, "b": second, "type": "bool"}
@@ -6582,7 +6619,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                                          visited)}], True
         if kind == "destroy":
             return [{"destroy": True}], False
-        if kind == "output_io":
+        if kind in ("io", "output_io"):
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")
             raw = str(node.get("amount_value") or "0").strip()
@@ -6591,7 +6628,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                     raw, "float" if amount_type == "float" else "int")
             except ValueError as exc:
                 raise ValueError(
-                    "A Give / Take Power node has an invalid amount. Type a "
+                    "An IO node has an invalid amount. Type a "
                     "plain number (for example 5 or 0.5).") from exc
             return [{"power_set": {
                         "mode": ("output" if node.get("io_mode") == "output"
@@ -6622,11 +6659,41 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         raise ValueError("There can only be one On Use node.")
     if len(tick_events) > 1:
         raise ValueError("There can only be one On Tick node.")
-    return {
-        "ops": exec_chain([use_events[0]["id"], "exec"]) if use_events else [],
-        "tick_ops": (exec_chain([tick_events[0]["id"], "exec"])
-                     if tick_events else []),
-    }
+    ops = exec_chain([use_events[0]["id"], "exec"]) if use_events else []
+    tick_ops = (exec_chain([tick_events[0]["id"], "exec"])
+                if tick_events else [])
+
+    def use_input(pin, wanted, title):
+        """What is plugged into On Use, or an empty string."""
+        for edge in edges:
+            if use_events and edge["to"] == [use_events[0]["id"], pin]:
+                value = value_expr(edge["from"])
+                if value["type"] != wanted or "const" not in value:
+                    raise ValueError(
+                        f"On Use needs a {title} on its '{title}' pin. Plug a "
+                        f"Value node set to {title} into it.")
+                return str(value["const"]).strip()
+        return None
+
+    text = use_input("text", "str", "Text") or ""
+    key = use_input("key", "key", "Key")
+    if key is not None and key not in LOGIC_KEYS:
+        raise ValueError(
+            "On Use has a Key plugged in, but no key was chosen. Click the "
+            "button on that node, then press the key you want.")
+    prompt = None
+    if key and key != USE_KEY:
+        # The game has no picture for keys it doesn't use, so say it in words.
+        prompt = {"text": f"[{LOGIC_KEYS[key]}] {text or 'Use'}",
+                  "action": "AOY_Use"}
+        if ops:
+            for test in ({"key_pressed": key}, {"looked_at": True},
+                         {"local_player": True}):
+                ops = [{"if": {**test, "type": "bool"}, "then": ops}]
+            tick_ops, ops = tick_ops + ops, []
+    elif text:
+        prompt = {"text": text, "action": "Use"}
+    return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt}
 
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
@@ -6659,11 +6726,11 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     graph = graph or {}
     nodes = graph.get("nodes") or []
     body = (compile_logic_graph(graph, io_ids) if nodes
-            else {"ops": [], "tick_ops": []})
+            else {"ops": [], "tick_ops": [], "prompt": None})
     use_ops = body.get("ops") or []
     tick_ops = body.get("tick_ops") or []
 
-    uses_power = any(str(node.get("kind")) in ("input_io", "output_io")
+    uses_power = any(str(node.get("kind")) in ("io", "input_io", "output_io")
                      for node in nodes)
     # A cable socket only joins the power network when its item has a power
     # component, so add one for any item with IOs, even without power logic.
@@ -6689,20 +6756,27 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
         finally:
             component_file.unlink(missing_ok=True)
 
-    if not use_ops and not tick_ops:
-        return {"applied": bool(uses_power or connectors),
-                "reason": "no operations"}
+    prompt = body.get("prompt")
 
-    def build_function(name, ops):
+    def with_file(data, command, *names):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                          encoding="utf-8") as handle:
-            json.dump({"ops": ops}, handle)
-            body_file = Path(handle.name)
+            json.dump(data, handle)
+            data_file = Path(handle.name)
         try:
-            return _aoytrade_json("bp-add-function", staged, name,
-                                  body_file, timeout=300)
+            return _aoytrade_json(command, staged, *names, data_file,
+                                  timeout=300)
         finally:
-            body_file.unlink(missing_ok=True)
+            data_file.unlink(missing_ok=True)
+
+    def build_function(name, ops):
+        return with_file({"ops": ops}, "bp-add-function", name)
+
+    if prompt:
+        with_file(prompt, "bp-set-prompt")
+    if not use_ops and not tick_ops:
+        return {"applied": bool(uses_power or connectors or prompt),
+                "reason": "no operations"}
 
     statements = 0
     if use_ops:

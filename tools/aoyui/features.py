@@ -12,13 +12,13 @@ import numpy as np
 import core
 import effects
 from modelview import RENDER_SIZE, ModelView
-from nodegraph import NodeGraphDialog, compile_graph
+from nodegraph import CABLE_PLUG, IO_TYPES, NodeGraphDialog, compile_graph
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QIntValidator, QKeySequence, QPainter,
                            QPainterPath, QPen, QPolygonF)
 from PySide6.QtWidgets import (
-    QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+    QButtonGroup, QColorDialog, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
@@ -86,14 +86,15 @@ def _segment_distance(point, start, end) -> float:
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "matrix", "id", "mode")
+    __slots__ = ("point", "matrix", "id", "type")
 
     def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None,
-                 io_id="", mode="take"):
+                 io_id="", io_type=CABLE_PLUG):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
-        self.mode = "output" if str(mode or "").lower() == "output" else "take"
+        # Older saves have a power direction here; those were all cable plugs.
+        self.type = io_type if io_type in IO_TYPES else CABLE_PLUG
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -155,15 +156,15 @@ class ModelCanvas(ModelView):
         return self._tri is not None and len(self._tri) > 0
 
     def connectors(self):
-        """Saved form: [x, y, z, pitch, yaw, roll, id, mode]."""
+        """Saved form: [x, y, z, pitch, yaw, roll, id, type]."""
         return [[float(io.point[0]), float(io.point[1]), float(io.point[2]),
                  float(io.rotation[0]), float(io.rotation[1]),
-                 float(io.rotation[2]), io.id, io.mode]
+                 float(io.rotation[2]), io.id, io.type]
                 for io in self._ios]
 
     def io_summaries(self):
         """Small dicts for the logic editor's IO dropdowns."""
-        return [{"id": str(io.id or "").strip(), "mode": io.mode}
+        return [{"id": str(io.id or "").strip(), "type": io.type}
                 for io in self._ios]
 
     def next_io_id(self) -> str:
@@ -177,12 +178,12 @@ class ModelCanvas(ModelView):
         self._ios = []
         for index, item in enumerate(connectors or []):
             io_id = str(index + 1)
-            mode = "take"
+            io_type = CABLE_PLUG
             if isinstance(item, dict):
                 point = item.get("point") or item.get("location") or (0, 0, 0)
                 rotation = item.get("rotation") or (0, 0, 0)
                 io_id = str(item.get("id") or io_id)
-                mode = str(item.get("mode") or "take")
+                io_type = str(item.get("type") or CABLE_PLUG)
             else:
                 values = list(item or [])
                 point = values[:3]
@@ -190,10 +191,10 @@ class ModelCanvas(ModelView):
                 if len(values) > 6 and str(values[6]).strip():
                     io_id = str(values[6])
                 if len(values) > 7 and isinstance(values[7], str):
-                    mode = values[7]
+                    io_type = values[7]
             try:
                 self._ios.append(IOPoint(
-                    point, rotation, io_id=io_id, mode=mode))
+                    point, rotation, io_id=io_id, io_type=io_type))
             except (TypeError, ValueError, IndexError):
                 continue
         self._selected = -1
@@ -771,7 +772,7 @@ class FeaturesDialog(QDialog):
     HINTS = {
         "paint": "Click a face to colour it, or hold and drag to paint many.",
         "spawn": "Click the model to add a numbered power socket (IO).",
-        "edit": "Click a socket to change its number or default power action.",
+        "edit": "Click a socket to change its number.",
         "rotate": "Click a socket, then drag a ring to turn it. "
                   "Hold Shift to snap to 22.5 degrees.",
         "move": "Click a socket, then drag an arrow to slide it.",
@@ -793,6 +794,7 @@ class FeaturesDialog(QDialog):
     def _tab_changed(self, index):
         if self.tabs.widget(index) is getattr(self, "node_editor", None):
             self.node_editor.set_ios(self.canvas.io_summaries())
+            self.node_editor.view.setFocus()    # Arrow keys move the graph.
 
     def _build_edit_io_dialog(self, index: int):
         io = self.canvas._ios[index]
@@ -804,7 +806,7 @@ class FeaturesDialog(QDialog):
             | Qt.WindowSystemMenuHint
             | Qt.WindowCloseButtonHint)
         dialog.setModal(True)
-        dialog.resize(480, 280)
+        dialog.resize(420, 180)
         layout = QVBoxLayout(dialog)
         intro = QLabel(
             "An IO is a power-cable socket on your item. Logic nodes in the "
@@ -818,15 +820,7 @@ class FeaturesDialog(QDialog):
         id_edit.setPlaceholderText(str(index + 1))
         id_edit.setToolTip(
             "A number (1, 2, 3...) that logic nodes use to find this socket.")
-        mode_combo = QComboBox()
-        mode_combo.addItem("Take Power (default for logic)", "take")
-        mode_combo.addItem("Output Power (default for logic)", "output")
-        mode_combo.setCurrentIndex(1 if io.mode == "output" else 0)
-        mode_combo.setToolTip(
-            "This only sets the starting choice when you drop a new Give / "
-            "Take Power node. You can still change it on the node itself.")
         form.addRow("IO ID", id_edit)
-        form.addRow("Default power action", mode_combo)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
@@ -849,13 +843,13 @@ class FeaturesDialog(QDialog):
         buttons.accepted.connect(save_io)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        return dialog, id_edit, mode_combo
+        return dialog, id_edit
 
     def _open_edit_io(self, index):
         if not (0 <= index < len(self.canvas._ios)):
             return
         io = self.canvas._ios[index]
-        dialog, id_edit, mode_combo = self._build_edit_io_dialog(index)
+        dialog, id_edit = self._build_edit_io_dialog(index)
         result = dialog.exec()
         if result == 2:
             del self.canvas._ios[index]
@@ -867,7 +861,6 @@ class FeaturesDialog(QDialog):
         if result != QDialog.Accepted:
             return
         io.id = id_edit.text().strip() or str(index + 1)
-        io.mode = str(mode_combo.currentData() or "take")
         self.canvas._render()
         self.node_editor.set_ios(self.canvas.io_summaries())
 
