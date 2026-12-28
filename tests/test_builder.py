@@ -1,0 +1,304 @@
+"""Offscreen checks for the loading window and the Add Item window."""
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui")]
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit,  # noqa: E402
+                               QListWidget, QMessageBox, QProgressBar, QWidget)
+import interface  # noqa: E402
+import itembuilder  # noqa: E402
+import loading  # noqa: E402
+import theme  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+ICON = "/Game/UI/Textures/Icons/ui_icon_comp_beacon/ui_icon_comp_beacon"
+MESH = "/Game/TestContent/Content/Catalog_Icon_Beacon/Catalog_Icon_Beacon"
+ROCKET = "/Game/TestContent/Content/Catalog_Icon_Rocket/Catalog_Icon_Rocket"
+PAGE = "/Game/Items/Pages/Tools/Tools"
+DATA = {
+    "items": [
+        {"display_name": "Beacon", "name_text": "Beacon", "internal_name":
+         "Beacon", "asset_rel": "Astro/Content/Beacon.uasset", "icon_path": ICON,
+         "catalog_mesh": MESH, "description_text": "Shows the way.",
+         "square_background": True, "category": PAGE, "category_sequence": 2,
+         "variation_sequence": 1}],
+    "categories": [{"label": "Tools", "path": PAGE}],
+    "meshes": [{"label": "Beacon", "path": MESH},
+               {"label": "big rocket T3", "path": ROCKET}],
+    "icons": [{"name": "Ui icon comp beacon", "path": ICON}],
+}
+
+
+class LoadingTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(theme.apply, theme.Look())
+
+    def test_it_gives_back_the_result_while_the_window_stays_alive(self):
+        ticks = []
+        timer = QTimer()
+        timer.timeout.connect(lambda: ticks.append(1))
+        timer.start(10)
+        result = loading.run(None, "Working", lambda: time.sleep(0.2) or 42)
+        self.assertEqual(result, 42)
+        self.assertGreater(len(ticks), 5)
+
+    def test_it_passes_errors_on(self):
+        def fail():
+            raise ValueError("broken")
+        with self.assertRaisesRegex(ValueError, "broken"):
+            loading.run(None, "Working", fail)
+
+    def test_background_work_reports_back_unless_its_window_is_gone(self):
+        owner, gone, seen = QWidget(), QWidget(), []
+        loading.later(owner, lambda: 7, seen.append, seen.append)
+        loading.later(owner, lambda: 1 / 0, seen.append,
+                      lambda error: seen.append(type(error)))
+        loading.later(gone, lambda: time.sleep(0.05), seen.append, seen.append)
+        gone.deleteLater()
+        for _ in range(100):
+            QTest.qWait(10)
+            if not loading._running:
+                break
+        self.assertCountEqual(seen, [7, ZeroDivisionError])
+        self.assertFalse(loading._running)
+
+    def test_it_can_show_progress_text(self):
+        seen = []
+        real = loading.LoadingWindow.say
+        with mock.patch.object(loading.LoadingWindow, "say",
+                               lambda w, text: (seen.append(text),
+                                                real(w, text))):
+            loading.run(None, "Working", lambda say: say("Step 2"), talks=True)
+        self.assertIn("Step 2", seen)
+
+    def test_the_setting_swaps_the_bar_for_dots(self):
+        for style, dots in (("bar", False), ("circle", True), ("shapes", True)):
+            theme.apply(theme.Look(loader=style))
+            window = loading.LoadingWindow(None, "Working")
+            self.assertEqual(bool(window.findChildren(loading.DotGrid)), dots)
+            self.assertEqual(bool(window.findChildren(QProgressBar)), not dots)
+        self.assertEqual(theme.Look.load('{"loader": "disco"}').loader, "bar")
+
+    def test_every_animation_moves_100_dots_individually(self):
+        for name, shape in {**loading.SHAPES,
+                            "circle": loading.Wander(seed=3)}.items():
+            frames = [shape(t / 10) for t in range(32)]
+            for frame in frames:
+                self.assertEqual(frame.shape, (10, 10), name)
+                self.assertGreaterEqual(frame.min(), 0, name)
+                self.assertLessEqual(frame.max(), 1, name)
+            self.assertTrue(any(len(set(f.round(2).ravel())) > 1
+                                for f in frames), name)
+            self.assertGreater(
+                max(abs(b - a).max() for a, b in zip(frames, frames[1:])),
+                0.05, name)
+
+    def test_the_circle_wanders_over_the_whole_grid(self):
+        wander = loading.Wander(seed=5)
+        reached = sum((wander(t / 5) > 0.5).astype(int) for t in range(600))
+        self.assertGreater((reached > 0).mean(), 0.9)
+
+
+class BuilderTests(unittest.TestCase):
+    def make(self, entry=None, item=None, taken=()):
+        self.built = []
+        with mock.patch.object(itembuilder.ItemBuilder, "show_model"):
+            window = itembuilder.ItemBuilder(
+                DATA, lambda *call: self.built.append(call), taken=taken,
+                entry=entry, item=item)
+        window.show_model = lambda: None
+        self.addCleanup(window.close)
+        return window
+
+    def words(self, window):
+        for widget in window.findChildren(QWidget):
+            for name in ("text", "toolTip", "placeholderText", "toPlainText"):
+                if hasattr(widget, name) and not (
+                        name == "text" and isinstance(widget, itembuilder.Card)):
+                    yield str(getattr(widget, name)())
+
+    def test_no_file_paths_are_shown_anywhere(self):
+        window = self.make()
+        window.more.setChecked(True)
+        window.use_model_file("C:/stuff/ship.obj")
+        self.assertFalse([w for w in self.words(window)
+                          if "/Game" in w or "/stuff" in w])
+        self.assertIn("ship.obj", list(self.words(window)))
+
+    def test_a_name_is_all_a_new_item_needs(self):
+        window = self.make()
+        window.save()
+        self.assertEqual(self.built, [])
+        self.assertIn("name", window.problem.text().lower())
+        window.name.setText("Super Lamp!")
+        window.save()
+        (action, payload), = self.built
+        self.assertEqual(action, "create")
+        self.assertEqual(payload["class_name"], "AOY_Super_Lamp")
+        changes = payload["changes"]
+        self.assertEqual(changes["name"], "Super Lamp!")
+        self.assertEqual((changes["icon"], changes["catalog_mesh"]),
+                         (ICON, MESH))
+
+    def test_internal_names_are_always_valid_and_free(self):
+        window = self.make(taken=("AOY_Lamp", "AOY_Lamp2"))
+        for typed, wanted in (("Lamp", "AOY_Lamp3"), ("\u2605\u00e9", "AOY_Item"),
+                              ("x" * 90, "AOY_" + "x" * 40)):
+            window.name.setText(typed)
+            self.assertEqual(window.internal.text(), wanted)
+
+    def test_starting_from_an_item_copies_it(self):
+        window = self.make()
+        window.start_from("Astro/Content/Beacon.uasset")
+        self.assertEqual(window.name.text(), "Beacon")
+        changes = window.changes()
+        self.assertEqual(changes["description"], "Shows the way.")
+        self.assertEqual(changes["category"], PAGE)
+        self.assertEqual((changes["category_sequence"],
+                          changes["variation_sequence"]), (2, 1))
+
+    def test_a_game_model_replaces_an_uploaded_one(self):
+        window = self.make()
+        window.use_model_file("C:/stuff/ship.obj")
+        self.assertEqual(window.changes()["mesh_source"], "C:/stuff/ship.obj")
+        self.assertEqual(window.changes()["catalog_mesh"], "")
+        window.use_model(ROCKET)
+        self.assertEqual(window.changes()["mesh_source"], "")
+        self.assertEqual(window.changes()["catalog_mesh"], ROCKET)
+
+    def test_editing_keeps_everything_that_was_not_touched(self):
+        entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                 "display_name": "Lamp", "icon_source": "C:/a/i.png",
+                 "mesh_source": "C:/a/m.obj", "surface_source": "C:/a/baked.png",
+                 "surface_base": "C:/a/s.png", "logic": {"nodes": [1]},
+                 "connectors": [[0, 0, 0, 0, 0, 0, "1", "take"]],
+                 "paint": [[1, [1, 0, 0]]]}
+        item = {"name_text": "Lamp", "description_text": "Glows",
+                "icon_path": "/Game/Mods/AOY/i", "square_background": False,
+                "category": PAGE, "category_sequence": 7,
+                "variation_sequence": 3}
+        window = self.make(entry, item, taken=("AOY_Lamp",))
+        window.save()
+        (action, payload), = self.built
+        self.assertEqual((action, payload["id"]), ("update", "AOY_Lamp"))
+        changes = payload["changes"]
+        for key, wanted in {
+                "name": "Lamp", "description": "Glows",
+                "icon": "/Game/Mods/AOY/i", "icon_source": "C:/a/i.png",
+                "mesh_source": "C:/a/m.obj", "surface_source": "C:/a/s.png",
+                "square_icon_background": False, "category": PAGE,
+                "category_sequence": 7, "variation_sequence": 3,
+                "logic": entry["logic"], "connectors": entry["connectors"],
+                "paint": entry["paint"]}.items():
+            self.assertEqual(changes[key], wanted, key)
+
+    def test_a_failed_build_keeps_the_window_open(self):
+        window = self.make()
+        window._build = mock.Mock(side_effect=OSError("no Unreal"))
+        window.name.setText("Lamp")
+        with mock.patch.object(QMessageBox, "critical") as warned:
+            window.save()
+        warned.assert_called_once()
+        self.assertNotEqual(window.result(), window.DialogCode.Accepted)
+
+    def test_the_picker_uses_real_names_and_search(self):
+        entries = itembuilder.model_choices(DATA)
+        self.assertEqual([e["name"] for e in entries],
+                         ["Beacon", "Big rocket T3"])
+        self.assertEqual(entries[0]["picture"], ICON)
+        self.assertEqual(itembuilder.icon_choices(DATA)[0]["name"], "Beacon")
+        picker = itembuilder.Picker("Pick", entries, ROCKET)
+        self.assertEqual(picker.chosen(), ROCKET)
+        picker.findChild(QLineEdit).setText("beac")
+        listing = picker.findChild(QListWidget)
+        self.assertEqual([listing.item(i).isHidden() for i in range(2)],
+                         [False, True])
+        self.assertNotIn("/Game", "".join(
+            listing.item(i).toolTip() + listing.item(i).text()
+            for i in range(2)))
+        picker.close()
+
+
+class WindowTests(unittest.TestCase):
+    def setUp(self):
+        # A real message box would wait for a click forever.
+        for kind in ("critical", "warning", "question", "information"):
+            patch = mock.patch.object(QMessageBox, kind,
+                                      side_effect=self.message)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.window = interface.AOYWindow()
+        self.addCleanup(self.window.deleteLater)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.window.active_mod = Path(folder.name)
+
+    def message(self, _parent, title, text, *_rest):
+        if "Could Not" in title or "Failed" in title:
+            raise AssertionError(f"{title}: {text}")
+
+    def test_export_only_touches_the_window_from_the_main_thread(self):
+        threads = {}
+        note = lambda name, result=None: mock.Mock(side_effect=lambda *a, **k: (
+            threads.__setitem__(name, threading.current_thread()), result)[1])
+        self.window._refresh_workspace = note("refresh")
+        self.window._build_mod_pak = note("pack", Path("out.pak"))
+        with mock.patch.object(interface.core, "cleanup_workspace",
+                               return_value=["old.tmp"]), \
+                mock.patch.object(interface.core, "prune_workspace_editors",
+                                  return_value=[]), \
+                mock.patch.object(interface.QDialog, "exec"):
+            self.window.export_mod()
+        self.assertIs(threads["refresh"], threading.main_thread())
+        self.assertIsNot(threads["pack"], threading.main_thread())
+
+    def test_edit_items_shows_names_instead_of_paths_and_saves_choices(self):
+        item = dict(DATA["items"][0], has_name=True, has_description=True,
+                    has_icon=True, has_square=True, has_catalog=True,
+                    has_category=True, has_category_sequence=True,
+                    has_variation_sequence=True, has_catalog_mesh=True,
+                    item_path="/Game/Items/Beacon")
+        self.window._load_item_data = lambda: dict(DATA, items=[item])
+        self.window._refresh_workspace = self.window._backup_before_save = \
+            lambda *a: None
+        words = []
+
+        def drive(dialog):
+            for widget in dialog.findChildren(QWidget):
+                for name in ("text", "toolTip", "placeholderText"):
+                    if hasattr(widget, name):
+                        words.append(str(getattr(widget, name)()))
+            listing = dialog.findChild(QListWidget)
+            words.append(listing.item(0).text() + listing.item(0).toolTip())
+            pick = next(a for a in dialog.findChildren(QAction)
+                        if a.text() == "Pick a Game Model...")
+            with mock.patch.object(itembuilder, "pick", return_value=ROCKET):
+                pick.trigger()
+            words.extend(label.text() for label in dialog.findChildren(QLabel))
+            dialog.findChild(interface.QDialogButtonBox).accepted.emit()
+
+        with mock.patch.object(interface.QDialog, "exec", drive), \
+                mock.patch.object(interface.core, "mark_workspace_editor"), \
+                mock.patch.object(interface.core, "set_item_details") as saved, \
+                mock.patch.object(loading, "run",
+                                  lambda _p, _t, work, **_k: work()):
+            self.window.edit_items()
+        self.assertFalse([word for word in words if "/Game" in word])
+        self.assertIn("Big rocket T3", words)
+        self.assertEqual(saved.call_args.args[2], {"catalog_mesh": ROCKET})
+
+
+if __name__ == "__main__":
+    unittest.main()

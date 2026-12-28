@@ -13,7 +13,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation,
                             Qt, QUrl, QVariantAnimation)
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QAbstractButton, QDialog, QMessageBox,
-                               QProgressDialog, QWidget)
+                               QWidget)
 
 try:
     from PySide6.QtMultimedia import QSoundEffect
@@ -162,7 +162,7 @@ class _Watcher(QObject):
                 play("click")
         elif kind == QEvent.Show and isinstance(target, QDialog):
             if (target.isWindow() and not event.spontaneous()
-                    and not isinstance(target, QProgressDialog)):
+                    and not getattr(target, "QUIET", False)):
                 sound = "open"
                 if isinstance(target, QMessageBox):
                     sound = MESSAGE_SOUNDS.get(target.icon(), "open")

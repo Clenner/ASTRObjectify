@@ -3,7 +3,6 @@ try:
     import json
     import shutil
     import tempfile
-    import time
     from pathlib import Path
 
     import core
@@ -14,21 +13,20 @@ try:
         sys.path.insert(0, _ui_path)
     import appearance
     import effects
-    import features
     import gamerules
+    import itembuilder
+    import loading
     import theme
-    from modelview import ModelView
-    from PySide6.QtCore import (QMimeData, QPoint, QRectF, QSettings, QSize,
-                            Qt, QThread, QTimer, QUrl, Signal)
+    from modelview import game_icon
+    from PySide6.QtCore import (QMimeData, QRectF, QSettings,
+                            Qt, QTimer, QUrl)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag,
-                            QCursor, QFont, QFontMetrics, QIcon, QKeySequence,
-                            QPainter, QPen, QPixmap, QResizeEvent,
-                            QShortcut)
+                            QCursor, QFont, QFontMetrics, QIcon,
+                            QPainter, QPen, QPixmap, QResizeEvent)
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
         QComboBox,
-        QCompleter,
         QDialog,
         QDialogButtonBox,
         QDoubleSpinBox,
@@ -47,7 +45,6 @@ try:
         QMenu,
         QMessageBox,
         QPlainTextEdit,
-        QProgressDialog,
         QPushButton,
         QScrollArea,
         QSpinBox,
@@ -56,8 +53,7 @@ try:
         QTableWidget,
         QTableWidgetItem,
         QVBoxLayout,
-        QWidget,
-    )
+        QWidget)
 except ImportError as exc:
     print(f"AOY could not start: {exc}")
     print("Run the installer in the Installers folder, then try again. "
@@ -112,16 +108,6 @@ TILE_ICONS = {
     "stations": "Modules-Components/ui_icon_comp_smelter",
     "files": "Modules-Components/ui_icon_comp_package",
 }
-
-
-def game_icon(object_path: str) -> QPixmap:
-    """A game texture as a pixmap; empty when it can't be read."""
-    if not str(object_path).startswith("/Game/"):
-        return QPixmap()
-    try:
-        return QPixmap(str(core.preview_texture_path(object_path, use_kit=False)))
-    except Exception:  # Pictures are a bonus; never let one block the editor.
-        return QPixmap()
 
 
 # Shared item registry assets edited when a custom item is created. They are
@@ -528,32 +514,20 @@ not show, it may need a fresh world.</p>
 to see a category grid of the items this mod has edited (leftmost column) and
 every other item. Double-click an item to open it in the editor again.</p>
 <p><b>Note:</b> the editor changes items that already exist in the game.
-Items without a catalog entry cannot have a category, order or catalog mesh,
+Items without a catalog entry cannot have a page, place or catalog model,
 so those fields are greyed out for them. Stack size and mass are not
 editable.</p>
 
 <h3>Creating a new item</h3>
-<p>AOY builds custom items the documented way: it creates a real
-<b>PhysicalItem</b> blueprint and an <b>ItemType</b> blueprint in the
-Astroneer ModdingKit, cooks them, and stages them in this mod. Nothing is
-cloned from a vanilla item (renamed copies do not load in game).</p>
 <ol>
-  <li>Open <b>Advanced &rarr; Add Item...</b>.</li>
-  <li>Optionally pick <b>Start from</b> to pre-fill the name, description,
-      icon and category with an existing item's values. This is only a
-      convenience &mdash; the behaviour is not copied.</li>
-  <li>Give it an <b>Item name (ID)</b>. This is the internal asset name:
-      letters, numbers and underscores, starting with a letter. It must be
-      unique in this mod.</li>
-  <li>Set the <b>Display name</b>, <b>Description</b> and <b>Menu icon</b>.
-      <b>Upload PNG...</b> picks an image that is imported into the kit when
-      you save.</li>
-  <li>Choose a <b>Catalog category</b>, <b>Category order</b> and
-      <b>Variant order</b>.</li>
-  <li>Set the <b>Model</b> with <b>Upload Model...</b> (an <b>.fbx</b> or
-      <b>.obj</b>) or by typing a <b>/Game/</b> static mesh. The same mesh is
-      used for the catalog card and the placed item, at its authored size.</li>
-  <li>Open <b>Edit Features...</b> to paint faces, place <b>IO</b> points and
+  <li>Open <b>Advanced &rarr; Add Item...</b> and type a name. That is all a
+      new item needs; everything else is optional.</li>
+  <li>Click the <b>Model</b> or <b>Icon</b> card to pick one from the game, or
+      to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
+      (<b>.png</b>). The preview on the right follows along.</li>
+  <li><b>Copy a Game Item...</b> fills everything in from an item in the game.
+      It copies the look and the words, not what the item does.</li>
+  <li>Click <b>Paint, Power and Logic...</b> to paint faces, place <b>IO</b> points and
       build the item's <b>Logic</b> graph. Each IO becomes a real power-cable
       socket on the item, and items with any IO get a power component so
       cables connect them to the power network. Click <b>IO</b> then
@@ -569,6 +543,8 @@ cloned from a vanilla item (renamed copies do not load in game).</p>
       share the same power, so any of them gives the same result. <b>If</b>,
       <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Number</b> and
       <b>Destroy Item</b> are the other friendly nodes.</li>
+  <li><b>More Options</b> has the catalog page, the place on that page and the
+      internal name, which is made from the name for you.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
       stage the item (the first run can take a couple of minutes). The item
       is registered in the game's item lists and gets its own workspace tile
@@ -692,246 +668,6 @@ class ReorderButton(QPushButton):
             return
         self._on_move(source, self._index)
         event.acceptProposedAction()
-
-
-class _IconCookWorker(QThread):
-    """Runs the Unreal import/cook pipeline without freezing the editor."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, png_path: str, name: str, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-        self._png_path = png_path
-        self._name = name
-
-    def run(self) -> None:
-        try:
-            result = core.build_texture_icon(
-                self._workspace, self._png_path, self._name)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
-
-
-class _MeshCookWorker(QThread):
-    """Runs the Unreal FBX/OBJ import + cook without freezing the editor."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, mesh_path: str, name: str, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-        self._mesh_path = mesh_path
-        self._name = name
-
-    def run(self) -> None:
-        try:
-            result = core.build_static_mesh(
-                self._workspace, self._mesh_path, self._name)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
-
-
-class PreviewBox(ModelView):
-    """Inline preview of a model or image; drag to rotate a model."""
-
-    def __init__(self, parent=None):
-        super().__init__("Upload a model to see it here", parent)
-        self.setMinimumSize(340, 380)
-        self._last = None
-        self._dark = True
-        self.setFocusPolicy(Qt.StrongFocus)
-        # Keyboard zoom for people without a mouse wheel.
-        for sequence, factor in (("=", 1.2), ("+", 1.2),
-                                 ("-", 1 / 1.2), ("_", 1 / 1.2)):
-            shortcut = QShortcut(QKeySequence(sequence), self)
-            shortcut.setContext(Qt.WidgetShortcut)
-            shortcut.activated.connect(
-                lambda f=factor: self.set_zoom(self._zoom * f))
-
-    def set_resolved(self, target: str, texture: bool) -> None:
-        """Show a prepared asset: a PNG for textures, a mesh for geometry."""
-        if texture:
-            self.show_image(target)
-            return
-        try:
-            self.show_mesh(core.load_mesh_triangles(target))
-            self.setCursor(Qt.OpenHandCursor)
-        except Exception as exc:  # noqa: BLE001
-            self.setText(str(exc))
-
-    def setText(self, text: str) -> None:
-        super().setText(text)
-        self.setCursor(Qt.ArrowCursor)
-
-    def toggle_background(self) -> None:
-        """Swap the preview backdrop between dark and white."""
-        self._dark = not self._dark
-        self.set_backdrop("#191c21" if self._dark else "#ffffff")
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._mesh is not None:
-            self._last = event.position().toPoint()
-            self.setCursor(Qt.ClosedHandCursor)
-
-    def mouseMoveEvent(self, event):
-        if self._last is not None:
-            point = event.position().toPoint()
-            self.orbit(point - self._last)
-            self._last = point
-
-    def mouseReleaseEvent(self, _event):
-        if self._last is not None:
-            self._last = None
-            self.setCursor(Qt.OpenHandCursor)
-
-    def mouseDoubleClickEvent(self, _event):
-        self.reset_view()
-
-
-class _ItemDataWorker(QThread):
-    """Loads the item catalogue off the UI thread (it scans the game tree)."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-
-    def run(self) -> None:
-        try:
-            import core
-            data = core.item_editor_data(self._workspace)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(data)
-
-
-class _PrinterPrepWorker(QThread):
-    """Loads the printer editor's data off the UI thread (it spawns the
-    AOYTrade helper once per printer, which takes a few seconds)."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, printers, compat_mode, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-        self._printers = list(printers)
-        self._compat = compat_mode
-
-    def run(self) -> None:
-        try:
-            import core
-            prep = core.printer_editor_prep(self._workspace, self._printers,
-                                            self._compat)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(prep)
-
-
-class _LibraryWorker(QThread):
-    """Renders every item icon into the preview library."""
-
-    tick = Signal(str)
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-
-    def run(self) -> None:
-        try:
-            import core
-            result = core.render_all_previews(
-                self._workspace, progress=lambda path: self.tick.emit(path))
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
-
-
-class _PreviewWorker(QThread):
-    """Renders or decodes a preview without freezing the editor."""
-
-    finished_ok = Signal(str)
-    failed = Signal(str)
-
-    def __init__(self, source: str, texture: bool, parent=None):
-        super().__init__(parent)
-        self._source = source
-        self._texture = texture
-
-    def run(self) -> None:
-        try:
-            import core
-            if self._texture:
-                out = core.preview_texture_path(self._source)
-            else:
-                out = core.preview_mesh_path(self._source)
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(str(out))
-
-
-class _KitItemWorker(QThread):
-    """Builds or rebuilds a custom item in the ModdingKit without freezing."""
-
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, action: str, payload: dict, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-        self._action = action
-        self._payload = payload
-
-    def run(self) -> None:
-        try:
-            if self._action == "update":
-                result = core.update_custom_item(
-                    self._workspace, str(self._payload["id"]),
-                    self._payload["changes"])
-            else:
-                result = core.create_custom_item(
-                    self._workspace, str(self._payload.get("template") or ""),
-                    str(self._payload["class_name"]), self._payload["changes"])
-        except Exception as exc:  # surface anything back to the dialog
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
-
-
-class _ValidateWorker(QThread):
-    """Runs the full workspace validation without freezing the editor."""
-
-    progress = Signal(str)
-    finished_ok = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, workspace, parent=None):
-        super().__init__(parent)
-        self._workspace = workspace
-
-    def run(self) -> None:
-        try:
-            result = core.validate_mod(
-                self._workspace, fix=True, progress=self.progress.emit)
-        except Exception as exc:
-            self.failed.emit(str(exc))
-        else:
-            self.finished_ok.emit(result)
 
 
 class AOYWindow(QMainWindow):
@@ -1197,7 +933,7 @@ class AOYWindow(QMainWindow):
                     ("Printer recipes", self.edit_printer_recipes),
                     ("Generators", self.edit_generators),
                     ("Missions", self.edit_missions),
-                    ("Rename an item", self.edit_items),
+                    ("Gamerules", self.edit_gamerules),
                     ("Make a new item", self.add_item))
         for index, (label, slot) in enumerate(starters):
             button = QPushButton(label)
@@ -1219,27 +955,18 @@ class AOYWindow(QMainWindow):
             pending = core.game_extraction_pending()
         except Exception:
             pending = False
-        progress = None
-        if pending:
-            progress = QProgressDialog(
-                "Preparing Astroneer game files...\n\nThis can take a minute.",
-                "", 0, 0, self)
-            progress.setWindowTitle("ASTRObjectify")
-            progress.setWindowModality(Qt.ApplicationModal)
-            progress.setCancelButton(None)
-            progress.setMinimumDuration(0)
-            progress.show()
-            QApplication.processEvents()
         try:
             # Always run the check: it returns immediately when the files are
             # current, and refreshes the stamp otherwise (including recording
             # the game version so the next update is detected on boot).
-            core.ensure_game_extracted()
+            if pending:
+                loading.run(self, "Getting Astroneer's files ready.\n"
+                                  "This can take a minute.",
+                            core.ensure_game_extracted)
+            else:
+                core.ensure_game_extracted()
         except Exception:
             pass
-        finally:
-            if progress is not None:
-                progress.close()
 
     def _get_recent_mod_path(self) -> Path | None:
         try:
@@ -1419,16 +1146,15 @@ class AOYWindow(QMainWindow):
             self.settings.setValue("importDir", str(Path(pak_path).parent))
         except Exception:
             pass
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            mod_folder = core.import_mod_from_pak(pak_path)
+            mod_folder = loading.run(
+                self, "Importing the mod...",
+                lambda: core.import_mod_from_pak(pak_path))
             error = None
         except FileExistsError as exc:
             error = ("Mod Already Exists", str(exc))
         except (ValueError, OSError, RuntimeError) as exc:
             error = ("Import Failed", str(exc))
-        finally:
-            QApplication.restoreOverrideCursor()
         if error:
             QMessageBox.critical(self, error[0], error[1])
             return
@@ -2666,14 +2392,13 @@ class AOYWindow(QMainWindow):
         def add_all_resources(key_ref: int) -> None:
             nonlocal resource_catalog
             if resource_catalog is None:
-                QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    resource_catalog = core.resource_trade_items()
+                    resource_catalog = loading.run(
+                        dialog, "Loading resources...",
+                        core.resource_trade_items)
                 except (ValueError, OSError) as exc:
                     QMessageBox.critical(dialog, "Could Not Read Items", str(exc))
                     return
-                finally:
-                    QApplication.restoreOverrideCursor()
             if not resource_catalog:
                 QMessageBox.information(dialog, "Add Resources",
                                         "No resource items were found in the game files.")
@@ -2741,13 +2466,12 @@ class AOYWindow(QMainWindow):
                                        row["ref"], None,
                                        row.get("leaf") or row["display"]))
             if resource_catalog is None:
-                QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    resource_catalog = core.resource_trade_items()
+                    resource_catalog = loading.run(
+                        dialog, "Loading resources...",
+                        core.resource_trade_items)
                 except (ValueError, OSError):
                     resource_catalog = []
-                finally:
-                    QApplication.restoreOverrideCursor()
             for entry in resource_catalog:
                 key = entry["name"].casefold()
                 if key in seen or key in section_names:
@@ -2849,13 +2573,12 @@ class AOYWindow(QMainWindow):
                     candidates.append((row.get("display_name") or row["display"],
                                        row["ref"], None))
             if resource_catalog is None:
-                QApplication.setOverrideCursor(Qt.WaitCursor)
                 try:
-                    resource_catalog = core.resource_trade_items()
+                    resource_catalog = loading.run(
+                        dialog, "Loading resources...",
+                        core.resource_trade_items)
                 except (ValueError, OSError):
                     resource_catalog = []
-                finally:
-                    QApplication.restoreOverrideCursor()
             for entry in resource_catalog:
                 key = entry["name"].casefold()
                 if key in seen or key in existing_labels:
@@ -3229,43 +2952,17 @@ class AOYWindow(QMainWindow):
             printers = saved_order
         compat_mode = self._compat_enabled("printers")
 
-        # Reading the printers spawns the AOYTrade helper once per printer, so
-        # it runs on a worker to keep the window from going "Not Responding".
-        loading = QDialog(self)
-        loading.setWindowTitle("Printer Recipes")
-        loading.setModal(True)
-        loading.setFixedSize(340, 96)
-        loading_layout = QVBoxLayout(loading)
-        loading_label = QLabel("Loading printer recipes\u2026")
-        loading_label.setAlignment(Qt.AlignCenter)
-        loading_layout.addWidget(loading_label)
-
-        outcome: dict = {}
-        worker = _PrinterPrepWorker(self.active_mod, printers, compat_mode, self)
-        self._printer_worker = worker
-
-        def _prep_done(prep_result) -> None:
-            outcome["prep"] = prep_result
-            loading.accept()
-
-        def _prep_failed(message) -> None:
-            outcome["error"] = message
-            loading.accept()
-
-        worker.finished_ok.connect(_prep_done)
-        worker.failed.connect(_prep_failed)
-        worker.start()
-        loading.exec()
-        worker.wait()
-
-        if "error" in outcome:
+        try:
+            prep = loading.run(
+                self, "Loading printer recipes...",
+                lambda: core.printer_editor_prep(self.active_mod, printers,
+                                                 compat_mode))
+        except Exception as exc:
             QMessageBox.critical(self, "Could Not Read Printer Recipes",
-                                 outcome["error"])
-            return
-        if "prep" not in outcome:
+                                 str(exc))
             return
 
-        self._show_printer_editor(outcome["prep"], list(printers))
+        self._show_printer_editor(prep, list(printers))
 
     def _show_printer_editor(self, prep, printers) -> None:
         vanilla_refs = prep["vanilla_refs"]
@@ -4665,34 +4362,16 @@ class AOYWindow(QMainWindow):
                     text=Path(png).stem)
                 if not accepted or not name.strip():
                     return
-                progress = QProgressDialog(
-                    "Importing and cooking the icon with Unreal Engine 4.27.\n"
-                    "The first one can take about a minute...",
-                    "", 0, 0, upload_dialog)
-                progress.setWindowTitle("Upload PNG")
-                progress.setWindowModality(Qt.WindowModal)
-                progress.setMinimumDuration(0)
-                progress.setCancelButton(None)
-                progress.setAutoClose(False)
-                progress.setAutoReset(False)
-                worker = _IconCookWorker(self.active_mod, png, name.strip(),
-                                         upload_dialog)
-                outcome: dict = {}
-                worker.finished_ok.connect(
-                    lambda result: (outcome.update(result=result),
-                                    progress.close()))
-                worker.failed.connect(
-                    lambda message: (outcome.update(error=message),
-                                     progress.close()))
-                worker.start()
-                progress.exec()
-                worker.wait(5000)
-                if outcome.get("error"):
+                try:
+                    result = loading.run(
+                        upload_dialog,
+                        "Preparing your picture with Unreal Engine.\n"
+                        "The first one can take about a minute.",
+                        lambda: core.build_texture_icon(
+                            self.active_mod, png, name.strip()))
+                except Exception as exc:
                     QMessageBox.critical(upload_dialog, "Could Not Build Icon",
-                                         str(outcome["error"]))
-                    return
-                result = outcome.get("result")
-                if result is None:
+                                         str(exc))
                     return
                 try:
                     rels = [core.workspace_game_rel(self.active_mod, path)
@@ -4785,21 +4464,21 @@ class AOYWindow(QMainWindow):
     def edit_generators(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            generators = core.list_generators()
+            generators = loading.run(
+                self, "Loading generators...",
+                lambda: core.list_generators())
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Generators", str(exc))
             return
-        finally:
-            QApplication.restoreOverrideCursor()
         if not generators:
             QMessageBox.information(self, "Generators",
                                     "No fuel generators were found.")
             return
 
         try:
-            resources = core.resource_trade_items()
+            resources = loading.run(self, "Loading resources...",
+                                    core.resource_trade_items)
         except (ValueError, OSError):
             resources = []
         item_choices: list[tuple[str, str]] = []
@@ -5071,14 +4750,13 @@ class AOYWindow(QMainWindow):
     def edit_power_devices(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            devices = core.list_power_devices()
+            devices = loading.run(
+                self, "Loading power devices...",
+                lambda: core.list_power_devices())
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Power Devices", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         if not devices:
             QMessageBox.information(self, "Power Generation",
                                     "No solar, wind, RTG or battery devices were found.")
@@ -5223,14 +4901,13 @@ class AOYWindow(QMainWindow):
     def edit_canister_capacities(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            canisters = core.list_canister_capacities(self.active_mod)
+            canisters = loading.run(
+                self, "Loading canisters...",
+                lambda: core.list_canister_capacities(self.active_mod))
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Canisters", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         if not canisters:
             QMessageBox.information(self, "Canisters",
                                     "No resource canisters were found.")
@@ -5332,14 +5009,13 @@ class AOYWindow(QMainWindow):
     def edit_catalog_costs(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            items = core.list_catalog_costs(self.active_mod)
+            items = loading.run(
+                self, "Loading catalog costs...",
+                lambda: core.list_catalog_costs(self.active_mod))
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Catalog Costs", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         if not items:
             QMessageBox.information(self, "Catalog Costs",
                                     "No unlockable catalog items were found.")
@@ -5474,14 +5150,13 @@ class AOYWindow(QMainWindow):
     def edit_research_items(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            items = core.list_research_items()
+            items = loading.run(
+                self, "Loading research values...",
+                lambda: core.list_research_items())
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Research Items", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         if not items:
             QMessageBox.information(self, "Research",
                                     "No researchable items were found.")
@@ -5591,102 +5266,18 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
-    def _pick_item_asset(self, parent, title: str, entries: list,
-                         current: str = "", pictures: bool = False
-                         ) -> str | None:
-        """Searchable picker used by the custom item builder."""
-        if not entries:
-            QMessageBox.information(parent, title,
-                                    "No assets of that type were found.")
-            return None
-        picker = QDialog(parent)
-        picker.setWindowTitle(title)
-        picker.setMinimumSize(620, 460)
-        picker_layout = QVBoxLayout(picker)
-        search = QLineEdit()
-        search.setPlaceholderText("Filter...")
-        picker_layout.addWidget(search)
-        listing = QListWidget()
-        picker_layout.addWidget(listing, 1)
-        selected_row = -1
-        for entry in entries:
-            path = str(entry.get("path") or "")
-            label = str(entry.get("label") or entry.get("name") or path)
-            entry_item = QListWidgetItem(label)
-            entry_item.setData(Qt.UserRole, path)
-            entry_item.setToolTip(path)
-            listing.addItem(entry_item)
-            if path == current:
-                selected_row = listing.count() - 1
-        if selected_row >= 0:
-            listing.setCurrentRow(selected_row)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        picker_layout.addWidget(buttons)
-        buttons.accepted.connect(picker.accept)
-        buttons.rejected.connect(picker.reject)
-
-        def apply_search(text: str) -> None:
-            needle = text.strip().casefold()
-            for row in range(listing.count()):
-                entry_item = listing.item(row)
-                haystack = (entry_item.text() + " "
-                            + str(entry_item.data(Qt.UserRole) or "")).casefold()
-                entry_item.setHidden(bool(needle) and needle not in haystack)
-
-        search.textChanged.connect(apply_search)
-        listing.itemDoubleClicked.connect(lambda _item: picker.accept())
-        if pictures:
-            listing.setIconSize(QSize(40, 40))
-            listing.setUniformItemSizes(True)
-            blank = QPixmap(40, 40)
-            blank.fill(Qt.transparent)
-            for row in range(listing.count()):
-                listing.item(row).setIcon(QIcon(blank))
-            waiting = set(range(listing.count()))
-
-            def load_visible() -> None:
-                """Decode one icon at a time, only for rows on screen."""
-                height = listing.viewport().height()
-                top = listing.indexAt(listing.viewport().rect().topLeft()
-                                      + QPoint(4, 4)).row()
-                if top < 0:
-                    return
-                for row in range(top, listing.count()):
-                    entry_item = listing.item(row)
-                    if entry_item.isHidden():
-                        continue
-                    if listing.visualItemRect(entry_item).top() > height:
-                        return
-                    if row in waiting:
-                        waiting.discard(row)
-                        icon = game_icon(entry_item.data(Qt.UserRole))
-                        if not icon.isNull():
-                            entry_item.setIcon(QIcon(icon))
-                        return
-
-            loader = QTimer(picker)
-            loader.setInterval(10)
-            loader.timeout.connect(load_visible)
-            loader.start()
-        if picker.exec() == QDialog.Accepted:
-            selected = listing.currentItem()
-            if selected is not None:
-                return str(selected.data(Qt.UserRole) or "")
-        return None
-
     def show_edited_items(self) -> None:
         """Tile view: categories as columns, edited items first."""
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        data = self._load_item_data()
+        if data is None:
+            return
         try:
-            data = core.item_editor_data(self.active_mod)
             editors = core.read_workspace_editors(self.active_mod)
         except (ValueError, OSError) as exc:
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Could Not Read Items", str(exc))
             return
-        QApplication.restoreOverrideCursor()
         items = data.get("items") or []
         edited_rels = {str(rel).replace("\\", "/")
                        for rel in editors.get("items", []) if rel}
@@ -5855,29 +5446,9 @@ class AOYWindow(QMainWindow):
             return
         if not core.kit_available() and not self._locate_kit_project():
             return
-        progress = QProgressDialog(
-            "Loading the item catalogue. This only happens once per session.",
-            "", 0, 0, self)
-        progress.setWindowTitle("Loading Items")
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setCancelButton(None)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        loader = _ItemDataWorker(self.active_mod, self)
-        outcome: dict = {}
-        loader.finished_ok.connect(
-            lambda result: (outcome.update(result=result), progress.close()))
-        loader.failed.connect(
-            lambda message: (outcome.update(error=message), progress.close()))
-        loader.start()
-        progress.exec()
-        loader.wait(5000)
-        if outcome.get("error"):
-            QMessageBox.critical(self, "Could Not Read Items",
-                                 str(outcome["error"]))
+        data = self._load_item_data()
+        if data is None:
             return
-        data = outcome.get("result") or {}
         try:
             plan = core.read_item_plan(self.active_mod)
         except (ValueError, OSError) as exc:
@@ -5888,644 +5459,57 @@ class AOYWindow(QMainWindow):
             QMessageBox.information(self, "Add Item",
                                     "No item types were found in the game.")
             return
-        categories = data.get("categories") or []
-        meshes = data.get("meshes") or []
-        icons = data.get("icons") or []
-        by_rel = {item["asset_rel"]: item for item in items}
-        edit_entry = None
-        edit_item = None
+        made = plan.get("items") or []
+        entry = item = None
         if item_id:
-            edit_entry = next((entry for entry in plan.get("items") or []
-                               if str(entry.get("id")) == item_id), None)
-            if edit_entry is None:
+            entry = next((e for e in made if str(e.get("id")) == item_id), None)
+            if entry is None:
                 QMessageBox.critical(self, "Custom Item Missing",
                                      f"No custom item named {item_id} was found.")
                 return
-            edit_item = by_rel.get(str(edit_entry.get("asset_rel") or ""))
+            item = next((i for i in items if i["asset_rel"]
+                         == str(entry.get("asset_rel") or "")), None)
 
-        dialog = QDialog(self)
-        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Edit Custom Item" if edit_entry else "Add Item")
-        dialog.setMinimumSize(980, 680)
-        layout = QVBoxLayout(dialog)
-        title = QLabel(str(edit_entry.get("display_name")) if edit_entry
-                       else "Build a new custom item")
-        title.setObjectName("detailTitle")
-        layout.addWidget(title)
-        hint = QLabel(
-            "AOY builds a real item blueprint in the Astroneer ModdingKit and "
-            "cooks it with your model and icon. \u201cStart from\u201d only fills "
-            "in suggested defaults."
-            if not edit_entry else
-            "Saving rebuilds this item in the ModdingKit (about a minute).")
-        hint.setObjectName("detailHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        form = QFormLayout()
-        template_rel = {"value": str(edit_entry.get("template_rel") or "")
-                        if edit_entry else ""}
-        class_edit = QLineEdit(
-            str(edit_entry.get("class_name") or edit_entry.get("id") or "")
-            if edit_entry else "")
-        template_combo = QComboBox()
-        template_combo.setEditable(True)
-        template_combo.setInsertPolicy(QComboBox.NoInsert)
-        template_combo.setMinimumWidth(420)
-        for item in items:
-            template_combo.addItem(
-                f"{item.get('display_name') or item.get('internal_name')}"
-                f"  [{item.get('internal_name')}]", item["asset_rel"])
-        if edit_entry:
-            index = template_combo.findData(template_rel["value"])
-            if index >= 0:
-                template_combo.setCurrentIndex(index)
-            template_combo.setEnabled(False)
-            class_edit.setReadOnly(True)
-        else:
-            default_rel = ("Astro/Content/Items/ItemTypes/Components/Beacon.uasset")
-            index = template_combo.findData(default_rel)
-            template_combo.setCurrentIndex(index if index >= 0 else 0)
-        completer = template_combo.completer()
-        if completer is not None:
-            completer.setFilterMode(Qt.MatchContains)
-            completer.setCompletionMode(QCompleter.PopupCompletion)
-
-        name_edit = QLineEdit()
-        name_edit.setPlaceholderText("Name shown in the catalog and tooltips")
-        description_edit = QPlainTextEdit()
-        description_edit.setFixedHeight(90)
-        description_edit.setPlaceholderText("Item tooltip description")
-
-        icon_edit = QLineEdit()
-        icon_edit.setPlaceholderText("/Game/... texture, or choose one")
-        icon_choose = QPushButton("Choose...")
-        icon_upload = QPushButton("Upload PNG...")
-        icon_clear = QPushButton("Clear")
-        icon_row = QHBoxLayout()
-        icon_row.addWidget(icon_edit, 1)
-        icon_row.addWidget(icon_choose)
-        icon_row.addWidget(icon_upload)
-        icon_row.addWidget(icon_clear)
-
-        square_check = QCheckBox("Use square icon background")
-        category_combo = QComboBox()
-        category_combo.addItem("No category", "")
-        for category in categories:
-            category_combo.addItem(category.get("label")
-                                   or category.get("name") or "",
-                                   category.get("path") or "")
-        category_order = QSpinBox()
-        category_order.setRange(0, 9999)
-        variation_order = QSpinBox()
-        variation_order.setRange(0, 9999)
-        mesh_edit = QLineEdit()
-        mesh_edit.setPlaceholderText(
-            "Upload an .fbx/.obj model, or type a /Game/... static mesh")
-        mesh_choose = QPushButton("Choose...")
-        mesh_upload = QPushButton("Upload Model...")
-        mesh_clear = QPushButton("Clear")
-        mesh_row = QHBoxLayout()
-        mesh_row.addWidget(mesh_edit, 1)
-        mesh_row.addWidget(mesh_choose)
-        mesh_row.addWidget(mesh_upload)
-        mesh_row.addWidget(mesh_clear)
-
-        surface_edit = QLineEdit()
-        surface_edit.setPlaceholderText("Optional PNG surface texture")
-        surface_upload = QPushButton("Upload PNG...")
-        surface_clear = QPushButton("Clear")
-        surface_row = QHBoxLayout()
-        surface_row.addWidget(surface_edit, 1)
-        surface_row.addWidget(surface_upload)
-        surface_row.addWidget(surface_clear)
-
-        for button in (icon_choose, icon_upload, icon_clear, mesh_choose,
-                       mesh_upload, mesh_clear, surface_upload, surface_clear):
-            button.setObjectName("rowbtn")
-
-        preview_btn = QPushButton("Preview model...")
-
-        logic_state = {"graph": (edit_entry or {}).get("logic") or None}
-        feature_state = {"connectors": (edit_entry or {}).get("connectors") or []}
-        feature_state["paint"] = (edit_entry or {}).get("paint") or []
-        logic_btn = QPushButton("Edit Features (set)" if logic_state["graph"]
-                                else "Edit Features...")
-
-        preview_btn.setText("Render preview")
-        preview_label = PreviewBox()
-        preview_panel = QWidget()
-        panel_layout = QVBoxLayout(preview_panel)
-        preview_kind = QComboBox()
-        preview_kind.addItem("Mesh", "mesh")
-        preview_kind.addItem("Icon", "icon")
-        render_all_btn = QPushButton("Render all")
-        render_all_btn.setToolTip(
-            "Render every catalog mesh and icon into local/preview_lib (one ModdingKit run).")
-        kind_row = QHBoxLayout()
-        kind_row.addWidget(preview_kind, 1)
-        kind_row.addWidget(render_all_btn)
-        panel_layout.addLayout(kind_row)
-        panel_layout.addWidget(preview_label, 1)
-        bg_btn = QPushButton("BG")
-        bg_btn.setObjectName("rowbtn")
-        bg_btn.setFixedWidth(44)
-        bg_btn.setToolTip("Switch the preview background between dark and white.")
-        button_row = QHBoxLayout()
-        button_row.addWidget(preview_btn, 1)
-        button_row.addWidget(bg_btn)
-        panel_layout.addLayout(button_row)
-        preview_hint = QLabel("Drag the image to rotate. Scroll or press = / - to "
-                              "zoom. Double-click to reset the view.")
-        preview_hint.setObjectName("detailHint")
-        preview_hint.setWordWrap(True)
-        panel_layout.addWidget(preview_hint)
-
-        form.addRow("Item logic:", logic_btn)
-        form.addRow("Start from (optional):", template_combo)
-        form.addRow("Item name (ID):", class_edit)
-        form.addRow("Display name:", name_edit)
-        form.addRow("Description:", description_edit)
-        form.addRow("Menu icon:", icon_row)
-        form.addRow("", square_check)
-        form.addRow("Catalog category:", category_combo)
-        form.addRow("Category order:", category_order)
-        form.addRow("Variant order:", variation_order)
-        form.addRow("Model (catalog + world):", mesh_row)
-        form.addRow("Surface texture (optional):", surface_row)
-        form_host = QWidget()
-        form_host.setLayout(form)
-        form_scroll = QScrollArea()
-        form_scroll.setWidgetResizable(True)
-        form_scroll.setFrameShape(QFrame.NoFrame)
-        form_scroll.setWidget(form_host)
-        body_row = QHBoxLayout()
-        body_row.addWidget(form_scroll, 3)
-        body_row.addWidget(preview_panel, 2)
-        layout.addLayout(body_row, 1)
-
-        def template_item() -> dict | None:
-            return by_rel.get(str(template_combo.currentData() or ""))
-
-        def sanitize(text: str) -> str:
-            cleaned = "".join(ch if ch.isalnum() or ch == "_" else "_"
-                              for ch in text.strip())
-            cleaned = "_".join(part for part in cleaned.split("_") if part)
-            if not cleaned or not cleaned[0].isalpha():
-                cleaned = "AOY_" + cleaned
-            return cleaned[:40] or "AOYItem"
-
-        state = {"class_touched": bool(edit_entry)}
-
-        def apply_template() -> None:
-            # Every custom item gets its own catalog entry, so nothing is
-            # gated on the chosen template any more.
-            return
-
-        def suggest_from_template() -> None:
-            item = template_item()
-            if item is None or edit_entry:
-                return
-            name_edit.setText(str(item.get("display_name") or ""))
-            description_edit.setPlainText(
-                str(item.get("description_text") or ""))
-            icon_edit.setText(str(item.get("icon_path") or ""))
-            square_check.setChecked(bool(item.get("square_background")))
-            index = category_combo.findData(str(item.get("category") or ""))
-            category_combo.setCurrentIndex(max(0, index))
-            category_order.setValue(int(item.get("category_sequence") or 0))
-            variation_order.setValue(int(item.get("variation_sequence") or 0))
-            mesh_edit.setText(str(item.get("catalog_mesh") or ""))
-            if not state["class_touched"]:
-                class_edit.setText("AOY_" + sanitize(
-                    str(item.get("internal_name") or "Item"))[:48])
-            apply_template()
-
-        def mark_class_touched(_text: str) -> None:
-            state["class_touched"] = True
-
-        template_combo.currentIndexChanged.connect(
-            lambda _index: suggest_from_template())
-        # Populate from the default template so the default icon/model can be
-        # previewed without switching templates first.
-        suggest_from_template()
-        class_edit.textEdited.connect(mark_class_touched)
-        def choose_icon() -> None:
-            chosen = self._pick_item_asset(
-                dialog, "Choose Menu Icon", icons, icon_edit.text().strip(),
-                pictures=True)
-            if chosen:
-                source_state["icon"] = ""
-                icon_edit.setText(chosen)
-                icon_changed()
-
-        def clear_icon() -> None:
-            source_state["icon"] = ""
-            icon_edit.clear()
-            icon_changed()
-
-        icon_choose.clicked.connect(choose_icon)
-        icon_clear.clicked.connect(clear_icon)
-        mesh_choose.clicked.connect(
-            lambda: mesh_edit.setText(self._pick_item_asset(
-                dialog, "Choose Catalog Mesh", meshes, mesh_edit.text().strip())
-                or mesh_edit.text()))
-        mesh_clear.clicked.connect(mesh_edit.clear)
-        # Local source files are imported into the ModdingKit when the item is
-        # built, so nothing is cooked until Save is pressed.
-        source_state = {
-            "icon": str((edit_entry or {}).get("icon_source") or ""),
-            "mesh": str((edit_entry or {}).get("mesh_source") or ""),
-            "surface": str((edit_entry or {}).get("surface_source") or ""),
-        }
-
-        # A thumbnail beside the icon field makes the chosen icon obvious
-        # without having to read a long /Game/ path.
-        icon_thumb = QLabel()
-        icon_thumb.setFixedSize(38, 38)
-        icon_thumb.setAlignment(Qt.AlignCenter)
-        icon_thumb.setStyleSheet("background:#0f1420; border:1px solid #2b3a5a;"
-                                 " border-radius:6px;")
-        icon_row.insertWidget(0, icon_thumb)
-
-        def refresh_icon_thumb(*_args) -> None:
-            path = icon_edit.text().strip()
-            local = source_state.get("icon") or ""
-            pixmap = QPixmap(local) if local else game_icon(path)
-            if pixmap.isNull():
-                icon_thumb.clear()
-                icon_thumb.setToolTip(path or "No icon selected")
+        def build(action: str, payload: dict) -> None:
+            self._backup_before_save("Edit Item" if entry else "Add Item")
+            if action == "update":
+                def work():
+                    return core.update_custom_item(
+                        self.active_mod, payload["id"], payload["changes"])
             else:
-                icon_thumb.setPixmap(pixmap.scaled(
-                    32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                icon_thumb.setToolTip(path or local)
+                def work():
+                    return core.create_custom_item(
+                        self.active_mod, "", payload["class_name"],
+                        payload["changes"])
+            loading.run(builder, "Building your item with Unreal Engine.\n"
+                                 "This takes about a minute.", work)
 
-        def icon_changed() -> None:
-            """Show the new icon beside the field and in the preview."""
-            refresh_icon_thumb()
-            if preview_kind.currentData() == "icon":
-                preview_surface()
-            else:
-                preview_kind.setCurrentIndex(preview_kind.findData("icon"))
-
-        def icon_typed(_text: str) -> None:
-            source_state["icon"] = ""        # Typing replaces an uploaded PNG.
-
-        icon_edit.textEdited.connect(icon_typed)
-        icon_edit.editingFinished.connect(refresh_icon_thumb)
-        template_combo.currentIndexChanged.connect(refresh_icon_thumb)
-        refresh_icon_thumb()
-
-        def upload_icon() -> None:
-            png, _selected = QFileDialog.getOpenFileName(
-                dialog, "Choose PNG", "", "PNG images (*.png)")
-            if not png:
-                return
-            source_state["icon"] = png
-            icon_edit.setText(Path(png).name)
-            icon_changed()
-
-        icon_upload.clicked.connect(upload_icon)
-
-        def upload_mesh(target_edit: QLineEdit) -> None:
-            mesh, _selected = QFileDialog.getOpenFileName(
-                dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
-            if not mesh:
-                return
-            source_state["mesh"] = mesh
-            target_edit.setText(Path(mesh).name)
-            if Path(mesh).suffix.lower() in (".obj", ".stl"):
-                preview_surface()
-
-        mesh_upload.clicked.connect(lambda: upload_mesh(mesh_edit))
-
-        def upload_surface() -> None:
-            png, _selected = QFileDialog.getOpenFileName(
-                dialog, "Choose PNG", "", "PNG images (*.png)")
-            if not png:
-                return
-            source_state["surface"] = png
-            surface_edit.setText(Path(png).name)
-
-        surface_upload.clicked.connect(upload_surface)
-        surface_clear.clicked.connect(
-            lambda: (source_state.update(surface=""), surface_edit.clear()))
-
-
-        def preview_surface() -> None:
-            kind = preview_kind.currentData()
-            texture = kind == "icon"
-            source = ""
-            if texture:
-                icon_source = source_state.get("icon") or ""
-                if icon_source:
-                    preview_hint.setText("Showing icon file: "
-                                         + Path(icon_source).name)
-                    preview_label.set_resolved(icon_source, True)
-                    return
-                typed = icon_edit.text().strip()
-                if typed.startswith("/Game/"):
-                    source = typed
-                else:
-                    preview_label.setText(
-                        "No icon yet. Choose a /Game/ texture, or upload a PNG.")
-                    preview_hint.setText("No icon selected.")
-                    return
-            else:
-                mesh = source_state.get("mesh") or ""
-                if not mesh and str(mesh_edit.text()).startswith("/Game/"):
-                    mesh = mesh_edit.text().strip()
-                if not mesh:
-                    preview_label.setText(
-                        "No model yet. Choose a /Game/ mesh, or upload .fbx/.obj.")
-                    preview_hint.setText("No model selected.")
-                    return
-                if (not str(mesh).startswith("/Game/")
-                        and Path(mesh).suffix.lower() not in (".obj", ".stl", ".fbx")):
-                    preview_label.setText(
-                        "That is not a model. Choose a /Game/ mesh, or upload "
-                        ".fbx/.obj.")
-                    preview_hint.setText("Not a model: " + str(mesh))
-                    return
-                source = mesh
-
-            preview_hint.setText(("Showing icon: " if texture else "Showing mesh: ")
-                                 + str(source))
-            if texture:
-                try:
-                    picture = core.preview_texture_path(source, use_kit=False)
-                except (OSError, ValueError):
-                    pass        # Fall through to the slower ModdingKit export.
-                else:
-                    preview_label.set_resolved(str(picture), True)
-                    return
-            preview_label.setText("Preparing...")
-            progress = QProgressDialog(
-                "Preparing the preview through the Astroneer ModdingKit. This "
-                "is cached, so it is only slow the first time.", "", 0, 0, dialog)
-            progress.setWindowTitle("Preview")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _PreviewWorker(source, texture, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                preview_label.setText(str(outcome["error"]))
-                return
-            if outcome.get("result"):
-                preview_label.set_resolved(outcome["result"], texture)
-
-        preview_btn.clicked.connect(preview_surface)
-        preview_kind.currentIndexChanged.connect(lambda _index: preview_surface())
-        bg_btn.clicked.connect(preview_label.toggle_background)
-
-        def render_all() -> None:
-            progress = QProgressDialog(
-                "Rendering every catalog mesh and icon through the Astroneer ModdingKit.\n"
-                "One export pass; this can take a while.", "", 0, 0, dialog)
-            progress.setWindowTitle("Render All")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _LibraryWorker(self.active_mod, dialog)
-            outcome: dict = {}
-            worker.tick.connect(
-                lambda path: progress.setLabelText("Rendered:\n" + str(path)))
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Render All", str(outcome["error"]))
-                return
-            result = outcome.get("result") or {}
-            problems = result.get("problems") or {}
-            detail = ""
-            if problems:
-                sample = list(problems.items())[:5]
-                detail = ("\n\n%s asset(s) were skipped because they are not "
-                          "in the extracted game content "
-                          "(local/Astro-WindowsNoEditor). Re-extract the game "
-                          "files to include them.\n\n" % len(problems))
-                detail += "\n".join("%s\n    %s" % (k, v) for k, v in sample)
-            QMessageBox.information(
-                dialog, "Render All",
-                "Rendered %s of %s assets (%s meshes, %s icons) into "
-                "local/preview_lib.%s"
-                % (result.get("rendered"),
-                   (result.get("meshes") or 0) + (result.get("icons") or 0),
-                   result.get("meshes"), result.get("icons"), detail))
-
-        render_all_btn.clicked.connect(render_all)
-
-        def edit_logic() -> None:
-            mesh_source = source_state.get("mesh") or ""
-            if not mesh_source and str(mesh_edit.text()).startswith("/Game/"):
-                mesh_source = mesh_edit.text().strip()
-            editor = features.FeaturesDialog(
-                mesh_source, logic_state["graph"], dialog,
-                connectors=feature_state["connectors"],
-                paint=feature_state["paint"])
-            if editor.exec() == QDialog.Accepted:
-                logic_state["graph"] = getattr(editor, "graph", None)
-                feature_state["connectors"] = [
-                    [round(float(v), 4) if index < 6 else str(v)
-                     for index, v in enumerate(point)]
-                    for point in editor.canvas.connectors()]
-                feature_state["paint"] = editor.canvas.paint_changes()
-                logic_btn.setText("Edit Features (set)")
-
-        logic_btn.clicked.connect(edit_logic)
-
-        if edit_entry and edit_item is not None:
-            name_edit.setText(str(edit_item.get("name_text") or ""))
-            description_edit.setPlainText(
-                str(edit_item.get("description_text") or ""))
-            icon_edit.setText(str(edit_item.get("icon_path") or ""))
-            square_check.setChecked(bool(edit_item.get("square_background")))
-            index = category_combo.findData(str(edit_item.get("category") or ""))
-            category_combo.setCurrentIndex(max(0, index))
-            category_order.setValue(int(edit_item.get("category_sequence") or 0))
-            variation_order.setValue(
-                int(edit_item.get("variation_sequence") or 0))
-            mesh_edit.setText(str(edit_entry.get("mesh_source")
-                                  or edit_entry.get("catalog_mesh") or ""))
-            surface_edit.setText(Path(str(edit_entry.get("surface_source") or "")).name
-                                 if edit_entry.get("surface_source") else "")
-            apply_template()
-        else:
-            suggest_from_template()
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Save).setText(
-            "Save" if edit_entry else "Create Item")
-        delete_button = None
-        if edit_entry:
-            delete_button = buttons.addButton("Delete Item",
-                                              QDialogButtonBox.DestructiveRole)
-        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
-        help_button.clicked.connect(lambda: self.show_help(dialog))
-        layout.addWidget(buttons)
-
-        def collect(with_catalog: bool) -> dict:
-            payload = {
-                "name": name_edit.text().strip(),
-                "description": description_edit.toPlainText().strip(),
-                "icon": icon_edit.text().strip(),
-                "square_icon_background": square_check.isChecked(),
-            }
-            if with_catalog:
-                mesh_text = mesh_edit.text().strip()
-                payload.update({
-                    "category": str(category_combo.currentData() or ""),
-                    "category_sequence": int(category_order.value()),
-                    "variation_sequence": int(variation_order.value()),
-                    # An uploaded file arrives via mesh_source; only a real
-                    # /Game/ path is used as the mesh object.
-                    "catalog_mesh": mesh_text if mesh_text.startswith("/Game/") else "",
-                })
-            payload["icon_source"] = source_state["icon"]
-            payload["mesh_source"] = source_state["mesh"]
-            payload["surface_source"] = source_state["surface"]
-            payload["logic"] = logic_state["graph"]
-            payload["connectors"] = feature_state["connectors"]
-            payload["paint"] = feature_state["paint"]
-            return payload
-
-        def run_kit_build(action: str, data: dict) -> dict:
-            progress = QProgressDialog(
-                "Building the item in the Astroneer ModdingKit and cooking it.\n"
-                "This can take about a minute...", "", 0, 0, dialog)
-            progress.setWindowTitle("Building Item")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _KitItemWorker(self.active_mod, action, data, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            return outcome
-
-        def on_save() -> None:
-            payload = collect(True)
-            if not payload["name"]:
-                QMessageBox.warning(dialog, "Name Required",
-                                    "Give the item a display name.")
-                return
-            if edit_entry:
-                self._backup_before_save("Edit Item")
-                outcome = run_kit_build("update", {
-                    "id": str(edit_entry["id"]), "changes": payload})
-                if outcome.get("error"):
-                    QMessageBox.critical(dialog, "Could Not Save Item",
-                                         str(outcome["error"]))
-                    return
-                self._refresh_workspace()
-                QMessageBox.information(dialog, "Custom Item",
-                                        f"Saved {payload['name']}.")
-                dialog.accept()
-                return
-            class_name = class_edit.text().strip()
-            try:
-                core._validate_new_item_class(class_name)
-            except ValueError as exc:
-                QMessageBox.warning(dialog, "Item Name", str(exc))
-                return
-            if any(str(entry.get("id")) == class_name
-                   for entry in plan.get("items") or []):
-                QMessageBox.warning(dialog, "Item Name",
-                                    "A custom item with that name already exists.")
-                return
-            template = str(template_combo.currentData() or "")
-            self._backup_before_save("Add Item")
-            outcome = run_kit_build("create", {
-                "template": template, "class_name": class_name, "changes": payload})
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Could Not Create Item",
-                                     str(outcome["error"]))
-                return
-            entry = outcome.get("result")
-            self._refresh_workspace()
-            QMessageBox.information(
-                dialog, "Item Created",
-                f"Created {payload['name']}.\n\n"
-                "It now has its own workspace tile. Export the mod to use it "
-                "in game.")
-            dialog.accept()
-
-        def on_delete() -> None:
-            if not edit_entry:
-                return
-            if QMessageBox.question(
-                    dialog, "Delete Custom Item",
-                    f"Delete {edit_entry.get('display_name') or edit_entry.get('id')} "
-                    "from this mod?\n\nThis cannot be undone.") != QMessageBox.Yes:
-                return
+        def remove(name: str) -> None:
             self._backup_before_save("Delete Item")
-            try:
-                core.delete_custom_item(self.active_mod,
-                                        str(edit_entry["id"]))
-                core.prune_workspace_editors(self.active_mod)
-            except (ValueError, OSError) as exc:
-                QMessageBox.critical(dialog, "Could Not Delete Item", str(exc))
-                return
-            self._refresh_workspace()
-            QMessageBox.information(dialog, "Custom Item Deleted",
-                                    "The custom item was removed.")
-            dialog.accept()
+            core.delete_custom_item(self.active_mod, name)
+            core.prune_workspace_editors(self.active_mod)
 
-        buttons.accepted.connect(on_save)
-        buttons.rejected.connect(dialog.reject)
-        if delete_button is not None:
-            delete_button.clicked.connect(on_delete)
-        dialog.exec()
+        builder = itembuilder.ItemBuilder(
+            data, build, [str(e.get("id")) for e in made], entry, item,
+            remove, self.show_help, self)
+        if builder.exec() != QDialog.Accepted:
+            return
+        self._refresh_workspace()
+        if entry is None:
+            QMessageBox.information(
+                self, "Item Created",
+                f"{builder.name.text().strip()} is ready and has its own tile."
+                "\n\nUse File > Export... to try it in the game.")
 
     def _load_item_data(self):
-        """Load the item catalogue on a worker; None if it failed."""
-        progress = QProgressDialog(
-            "Loading the item catalogue. This only happens once per session.",
-            "", 0, 0, self)
-        progress.setWindowTitle("Loading Items")
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setCancelButton(None)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        loader = _ItemDataWorker(self.active_mod, self)
-        outcome: dict = {}
-        loader.finished_ok.connect(
-            lambda result: (outcome.update(result=result), progress.close()))
-        loader.failed.connect(
-            lambda message: (outcome.update(error=message), progress.close()))
-        loader.start()
-        progress.exec()
-        loader.wait(5000)
-        if outcome.get("error"):
-            QMessageBox.critical(self, "Could Not Read Items",
-                                 str(outcome["error"]))
+        """Load the item catalogue; None if it failed."""
+        try:
+            return loading.run(
+                self, "Loading the game's items...",
+                lambda: core.item_editor_data(self.active_mod))
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Read Items", str(exc))
             return None
-        return outcome.get("result") or {}
 
     def edit_items(self, focus_rel: str | None = None) -> None:
         if self.active_mod is None:
@@ -6539,13 +5523,13 @@ class AOYWindow(QMainWindow):
                                     "No editable item types were found.")
             return
         categories = data.get("categories") or []
-        meshes = data.get("meshes") or []
-        icons = data.get("icons") or []
+        models = {e["value"]: e for e in itembuilder.model_choices(data)}
+        icons = {e["value"]: e for e in itembuilder.icon_choices(data)}
         by_rel = {item["asset_rel"]: item for item in items}
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Item Editor")
+        dialog.setWindowTitle("Edit Items")
         dialog.setMinimumSize(1040, 720)
         layout = QVBoxLayout(dialog)
 
@@ -6556,6 +5540,7 @@ class AOYWindow(QMainWindow):
         item_list = QListWidget()
         item_list.setMinimumWidth(340)
         item_list.setMaximumWidth(420)
+        item_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         left.addWidget(filter_edit)
         left.addWidget(item_list, 1)
         body.addLayout(left)
@@ -6563,11 +5548,7 @@ class AOYWindow(QMainWindow):
         right = QVBoxLayout()
         header = QLabel("Select an item")
         header.setObjectName("detailTitle")
-        subheader = QLabel("")
-        subheader.setObjectName("detailHint")
-        subheader.setWordWrap(True)
         right.addWidget(header)
-        right.addWidget(subheader)
 
         form = QFormLayout()
         name_edit = QLineEdit()
@@ -6577,16 +5558,15 @@ class AOYWindow(QMainWindow):
             "Description shown in the item tooltip")
         description_edit.setFixedHeight(90)
 
-        icon_edit = QLineEdit()
-        icon_edit.setPlaceholderText("/Game/... texture, or choose one")
-        icon_choose = QPushButton("Choose...")
-        icon_clear = QPushButton("Clear")
-        icon_row = QHBoxLayout()
-        icon_row.addWidget(icon_edit, 1)
-        icon_row.addWidget(icon_choose)
-        icon_row.addWidget(icon_clear)
+        look = {"icon": "", "mesh": ""}     # What the open item uses.
+        icon_menu, mesh_menu = QMenu(dialog), QMenu(dialog)
+        icon_card = itembuilder.Card("Icon", icon_menu)
+        mesh_card = itembuilder.Card("Catalog model", mesh_menu)
+        cards = QHBoxLayout()
+        cards.addWidget(icon_card, 1)
+        cards.addWidget(mesh_card, 1)
 
-        square_check = QCheckBox("Use square icon background")
+        square_check = QCheckBox("Show a square behind the icon")
 
         category_combo = QComboBox()
         category_combo.addItem("No category", "")
@@ -6605,32 +5585,19 @@ class AOYWindow(QMainWindow):
             "Order among variants that share a base item. Ignored when the "
             "item has no base item.")
 
-        mesh_edit = QLineEdit()
-        mesh_edit.setPlaceholderText("/Game/... static mesh, or choose one")
-        mesh_choose = QPushButton("Choose...")
-        mesh_upload = QPushButton("Upload Mesh...")
-        mesh_clear = QPushButton("Clear")
-        mesh_row = QHBoxLayout()
-        mesh_row.addWidget(mesh_edit, 1)
-        mesh_row.addWidget(mesh_choose)
-        mesh_row.addWidget(mesh_upload)
-        mesh_row.addWidget(mesh_clear)
-
         catalog_hint = QLabel(
-            "This item has no catalog entry in the game, so category, order "
-            "and the 3D catalog mesh are unavailable. Name, description, icon "
-            "and square background can still be edited.")
+            "This item is not in the game's catalog, so it has no page, place "
+            "or model to change.")
         catalog_hint.setObjectName("detailHint")
         catalog_hint.setWordWrap(True)
 
         form.addRow("Display name:", name_edit)
         form.addRow("Description:", description_edit)
-        form.addRow("Menu icon:", icon_row)
+        form.addRow("Look:", cards)
         form.addRow("", square_check)
-        form.addRow("Catalog category:", category_combo)
-        form.addRow("Category order:", category_order)
-        form.addRow("Variant order:", variation_order)
-        form.addRow("Catalog mesh:", mesh_row)
+        form.addRow("Catalog page:", category_combo)
+        form.addRow("Place on the page:", category_order)
+        form.addRow("Place in its group:", variation_order)
         form.addRow("", catalog_hint)
         right.addLayout(form)
         right.addStretch(1)
@@ -6670,6 +5637,25 @@ class AOYWindow(QMainWindow):
                 if item.get("has_catalog_mesh") else "",
             }
 
+        def show_look() -> None:
+            icon, mesh = look["icon"], look["mesh"]
+            icon_card.show_choice(itembuilder.asset_name(icon, icons),
+                                  game_icon(icon), True)
+            mesh_card.show_choice(
+                itembuilder.asset_name(mesh, models),
+                game_icon(models[mesh]["picture"]) if mesh in models
+                else QPixmap(), True)
+
+        def use(kind: str, path: str) -> None:
+            look[kind] = path
+            show_look()
+
+        def choose(kind: str, title: str, entries: dict) -> None:
+            chosen = itembuilder.pick(title, entries.values(), look[kind],
+                                      dialog)
+            if chosen:
+                use(kind, chosen)
+
         def commit_current() -> None:
             rel = current["rel"]
             if rel is None:
@@ -6677,12 +5663,12 @@ class AOYWindow(QMainWindow):
             drafts[rel] = {
                 "name": name_edit.text().strip(),
                 "description": description_edit.toPlainText().strip(),
-                "icon": icon_edit.text().strip(),
+                "icon": look["icon"],
                 "square_icon_background": square_check.isChecked(),
                 "category": str(category_combo.currentData() or ""),
                 "category_sequence": int(category_order.value()),
                 "variation_sequence": int(variation_order.value()),
-                "catalog_mesh": mesh_edit.text().strip(),
+                "catalog_mesh": look["mesh"],
             }
 
         def load_item(rel: str) -> None:
@@ -6693,10 +5679,8 @@ class AOYWindow(QMainWindow):
             draft = drafts.setdefault(rel, defaults(item))
             header.setText(item.get("display_name") or item.get("internal_name")
                            or "Item")
-            subheader.setText(item.get("item_path") or item.get("asset_rel") or "")
             name_edit.setText(draft["name"])
             description_edit.setPlainText(draft["description"])
-            icon_edit.setText(draft["icon"])
             square_check.setChecked(bool(draft["square_icon_background"]))
             category_edit = draft["category"]
             index = category_combo.findData(category_edit)
@@ -6709,65 +5693,15 @@ class AOYWindow(QMainWindow):
             category_combo.setCurrentIndex(max(0, index))
             category_order.setValue(int(draft["category_sequence"]))
             variation_order.setValue(int(draft["variation_sequence"]))
-            mesh_edit.setText(draft["catalog_mesh"])
+            look.update(icon=draft["icon"], mesh=draft["catalog_mesh"])
+            show_look()
 
             catalog = bool(item.get("has_catalog"))
             category_combo.setEnabled(catalog)
             category_order.setEnabled(catalog)
             variation_order.setEnabled(catalog)
-            mesh_edit.setEnabled(catalog)
-            mesh_choose.setEnabled(catalog)
-            mesh_clear.setEnabled(catalog)
+            mesh_card.setEnabled(catalog)
             catalog_hint.setVisible(not catalog)
-
-        def choose_asset(title: str, entries: list, target_edit: QLineEdit) -> None:
-            if not entries:
-                QMessageBox.information(dialog, title,
-                                        "No assets of that type were found.")
-                return
-            picker = QDialog(dialog)
-            picker.setWindowTitle(title)
-            picker.setMinimumSize(620, 460)
-            picker_layout = QVBoxLayout(picker)
-            search = QLineEdit()
-            search.setPlaceholderText("Filter...")
-            picker_layout.addWidget(search)
-            listing = QListWidget()
-            picker_layout.addWidget(listing, 1)
-            current_path = target_edit.text().strip()
-            selected_row = -1
-            for entry in entries:
-                path = str(entry.get("path") or "")
-                label = str(entry.get("label") or entry.get("name") or path)
-                item = QListWidgetItem(label)
-                item.setData(Qt.UserRole, path)
-                item.setToolTip(path)
-                listing.addItem(item)
-                if path == current_path:
-                    selected_row = listing.count() - 1
-            if selected_row >= 0:
-                listing.setCurrentRow(selected_row)
-            picker_buttons = QDialogButtonBox(
-                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            picker_layout.addWidget(picker_buttons)
-            picker_buttons.accepted.connect(picker.accept)
-            picker_buttons.rejected.connect(picker.reject)
-
-            def apply_search(text: str) -> None:
-                needle = text.strip().casefold()
-                for row in range(listing.count()):
-                    entry_item = listing.item(row)
-                    haystack = (entry_item.text() + " "
-                                + str(entry_item.data(Qt.UserRole) or "")).casefold()
-                    entry_item.setHidden(bool(needle)
-                                         and needle not in haystack)
-
-            search.textChanged.connect(apply_search)
-            listing.itemDoubleClicked.connect(lambda _item: picker.accept())
-            if picker.exec() == QDialog.Accepted:
-                selected = listing.currentItem()
-                if selected is not None:
-                    target_edit.setText(str(selected.data(Qt.UserRole) or ""))
 
         def apply_filter(text: str) -> None:
             needle = text.strip().casefold()
@@ -6780,14 +5714,16 @@ class AOYWindow(QMainWindow):
 
         filter_edit.textChanged.connect(apply_filter)
 
-        for item in items:
-            suffix = "  · custom" if item.get("custom") else ""
-            entry_item = QListWidgetItem(
-                f"{item.get('display_name') or item.get('internal_name')}"
-                f"  [{item.get('internal_name')}]{suffix}")
+        names = [str(item.get("display_name") or item.get("internal_name"))
+                 for item in items]
+        for item, name in zip(items, names):
+            if names.count(name) > 1:       # Tell namesakes apart.
+                name += f"  ({item.get('internal_name')})"
+            if item.get("custom"):
+                name += "  · custom"
+            entry_item = QListWidgetItem(name)
             entry_item.setData(Qt.UserRole, item["asset_rel"])
             entry_item.setData(Qt.UserRole + 1, item.get("internal_name") or "")
-            entry_item.setToolTip(item.get("item_path") or "")
             item_list.addItem(entry_item)
 
         def on_row_changed(row: int) -> None:
@@ -6804,52 +5740,33 @@ class AOYWindow(QMainWindow):
             load_item(rel)
 
         item_list.currentRowChanged.connect(on_row_changed)
-        icon_choose.clicked.connect(
-            lambda: choose_asset("Choose Menu Icon", icons, icon_edit))
-        icon_clear.clicked.connect(icon_edit.clear)
-        mesh_choose.clicked.connect(
-            lambda: choose_asset("Choose Catalog Mesh", meshes, mesh_edit))
-        mesh_clear.clicked.connect(mesh_edit.clear)
-
         def upload_editor_mesh() -> None:
             mesh, _selected = QFileDialog.getOpenFileName(
-                dialog, "Choose Mesh", "", "Meshes (*.fbx *.obj)")
+                dialog, "Pick Your Model", "", "Models (*.fbx *.obj)")
             if not mesh:
                 return
             mesh_name = core._safe_asset_name(Path(mesh).stem)
-            progress = QProgressDialog(
-                "Importing and cooking the mesh with Unreal Engine 4.27.\n"
-                "The first one can take a few minutes...",
-                "", 0, 0, dialog)
-            progress.setWindowTitle("Upload Mesh")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-            progress.setCancelButton(None)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            worker = _MeshCookWorker(self.active_mod, mesh, mesh_name, dialog)
-            outcome: dict = {}
-            worker.finished_ok.connect(
-                lambda result: (outcome.update(result=result), progress.close()))
-            worker.failed.connect(
-                lambda message: (outcome.update(error=message), progress.close()))
-            worker.start()
-            progress.exec()
-            worker.wait(5000)
-            if outcome.get("error"):
-                QMessageBox.critical(dialog, "Could Not Build Mesh",
-                                     str(outcome["error"]))
+            try:
+                result = loading.run(
+                    dialog, "Preparing your model with Unreal Engine.\n"
+                            "The first one can take a few minutes.",
+                    lambda: core.build_static_mesh(
+                        self.active_mod, mesh, mesh_name))
+            except Exception as exc:
+                QMessageBox.critical(dialog, "Could Not Build Mesh", str(exc))
                 return
-            result = outcome.get("result")
-            if result is None:
-                return
-            mesh_edit.setText(result["object_path"])
+            use("mesh", result["object_path"])
             QMessageBox.information(
-                dialog, "Mesh Ready",
-                f"Staged {len(result['files'])} cooked mesh file(s). "
-                "Click Save to use it.")
+                dialog, "Model Ready",
+                "Your model is ready. Click Save to use it.")
 
-        mesh_upload.clicked.connect(upload_editor_mesh)
+        icon_menu.addAction("Pick a Game Icon...", lambda: choose(
+            "icon", "Pick an Icon", icons))
+        icon_menu.addAction("Use No Icon", lambda: use("icon", ""))
+        mesh_menu.addAction("Pick a Game Model...", lambda: choose(
+            "mesh", "Pick a Model", models))
+        mesh_menu.addAction("Use My Own Model...", upload_editor_mesh)
+        mesh_menu.addAction("Use No Model", lambda: use("mesh", ""))
 
         if item_list.count() > 0:
             target_row = 0
@@ -7510,21 +6427,21 @@ class AOYWindow(QMainWindow):
     def edit_tappable_plants(self) -> None:
         if self.active_mod is None:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            plants = core.list_tappable_plants()
+            plants = loading.run(
+                self, "Loading plants...",
+                lambda: core.list_tappable_plants())
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Tappable Plants", str(exc))
             return
-        finally:
-            QApplication.restoreOverrideCursor()
         if not plants:
             QMessageBox.information(self, "Tappable Plants",
                                     "No tappable plants were found.")
             return
 
         try:
-            resources = core.resource_trade_items()
+            resources = loading.run(self, "Loading resources...",
+                                    core.resource_trade_items)
         except (ValueError, OSError):
             resources = []
         item_choices: list[tuple[str, str]] = []
@@ -7867,7 +6784,10 @@ class AOYWindow(QMainWindow):
             self.edit_tappable_plants()
 
     def _build_mod_pak(self):
-        """Rebuild the integrator, pak the active mod, and return the .pak path."""
+        """Rebuild the integrator, pak the active mod, and return the .pak path.
+
+        Runs beside the loading window, so it must not touch any widgets.
+        """
         if self.active_mod is None:
             raise RuntimeError("No mod is open.")
         meta = core.read_mod_metafile(self.active_mod)
@@ -7878,20 +6798,6 @@ class AOYWindow(QMainWindow):
         input_dir = self.active_mod / package_folder_name
         if not input_dir.is_dir():
             raise FileNotFoundError(f"Package folder not found: {input_dir}")
-
-        # Export always cleans safe, regenerable clutter first so temp files,
-        # orphaned sidecars and the old Undo folder never end up in the pak.
-        cleanup: list[str] = []
-        try:
-            cleanup.extend(core.cleanup_workspace(self.active_mod))
-        except (ValueError, OSError):
-            pass
-        try:
-            cleanup.extend(core.prune_workspace_editors(self.active_mod))
-        except (ValueError, OSError):
-            pass
-        if cleanup:
-            self._refresh_workspace()
 
         try:
             core.rebuild_integrator(self.active_mod)
@@ -7909,7 +6815,7 @@ class AOYWindow(QMainWindow):
         if process.returncode != 0:
             error_msg = core.format_process_result(process) or f"repak exited with code {process.returncode}"
             raise RuntimeError(error_msg)
-        return output_pak, cleanup
+        return output_pak
 
     def _install_pak(self, output_pak: Path, parent=None):
         """Copy an already-built pak into the game's mods folder."""
@@ -7930,42 +6836,16 @@ class AOYWindow(QMainWindow):
     def validate_mod(self):
         if self.active_mod is None:
             return
-        running = getattr(self, "_validate_worker", None)
-        if running is not None and running.isRunning():
+        try:
+            result = loading.run(
+                self, "Checking the mod...",
+                lambda say: core.validate_mod(self.active_mod, fix=True,
+                                              progress=say), talks=True)
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Validate Mod", str(exc))
             return
-        worker = _ValidateWorker(self.active_mod, self)
-        self._validate_worker = worker
-        progress = QProgressDialog("Checking workspace...", "", 0, 0, self)
-        progress.setWindowTitle("Validate Mod")
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setCancelButton(None)
-        progress.setMinimumDuration(0)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-
-        def on_progress(text: str) -> None:
-            if progress.isVisible():
-                progress.setLabelText(text)
-
-        def on_done(result) -> None:
-            progress.close()
-            worker.wait()
-            self._validate_worker = None
-            self._refresh_workspace()
-            self._show_validation_report(result)
-
-        def on_failed(message: str) -> None:
-            progress.close()
-            worker.wait()
-            self._validate_worker = None
-            QMessageBox.critical(self, "Could Not Validate Mod", message)
-
-        worker.progress.connect(on_progress)
-        worker.finished_ok.connect(on_done)
-        worker.failed.connect(on_failed)
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
-        progress.exec()
+        self._refresh_workspace()
+        self._show_validation_report(result)
 
     def _show_validation_report(self, result) -> None:
         issues = result.get("issues") or []
@@ -8026,8 +6906,20 @@ class AOYWindow(QMainWindow):
     def export_mod(self):
         if self.active_mod is None:
             return
+        # Export always cleans safe, regenerable clutter first so temp files,
+        # orphaned sidecars and the old Undo folder never end up in the pak.
+        cleanup: list[str] = []
+        for clean in (core.cleanup_workspace, core.prune_workspace_editors):
+            try:
+                cleanup.extend(clean(self.active_mod))
+            except (ValueError, OSError):
+                pass
+        if cleanup:
+            self._refresh_workspace()
+
         try:
-            output_pak, cleanup = self._build_mod_pak()
+            output_pak = loading.run(
+                self, "Exporting the mod...", self._build_mod_pak)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
             return
@@ -8106,6 +6998,7 @@ def main():
     app = QApplication.instance() or QApplication(sys.argv)
     window = AOYWindow()
     window.show()
+    core.start_warm_up()
     app.exec()
 
 

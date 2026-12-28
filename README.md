@@ -67,14 +67,13 @@
 - **Custom items** &mdash; Advanced &rarr; Add Item builds a new item as a real
   `PhysicalItem` blueprint plus an `ItemType` blueprint in the Astroneer
   ModdingKit, cooks them and stages them in the mod. Items are never clones of
-  a vanilla item. You give it a name, description, icon (picked from the game
-  or uploaded as a PNG), catalog category/order and a model (picked from the
-  game or uploaded as an FBX/OBJ, used for both the catalog card and the placed
-  item at its authored size). Each custom item gets its own workspace tile, and
+  a vanilla item. A name is all it needs. From there, pick a model and an icon
+  by picture from the game, or use your own FBX/OBJ and PNG, and copy the
+  details of a game item as a starting point. Each custom item gets its own workspace tile, and
   it is added to the game's item lists through the mod loader's integrator.
   Astroneer only spends vanilla materials on crafting costs, so custom items
   cannot be used as recipe ingredients.
-- **Item IO and logic** &mdash; in **Edit Features**, paint faces (hold and drag
+- **Item IO and logic** &mdash; in **Paint, Power and Logic**, paint faces (hold and drag
   to paint many, Ctrl+Z to undo a stroke), place power cable sockets (IOs)
   with numeric IDs, and build logic in a Blueprint-style node editor. Click
   **Edit IO** to change a socket's number or its default power action. Logic runs
@@ -143,7 +142,9 @@ turned off under **View**.
 
 **View &rarr; Appearance...** changes the app's look: colour presets or your own
 colours, which planet turns on the home screen and how fast, stars, or a
-picture of your own as the background.
+picture of your own as the background. **While loading** swaps the loading bar
+for a 10&times;10 grid of dots, with either a circle wandering over them or a
+set of changing animations.
 
 These environment variables override what AOY finds:
 

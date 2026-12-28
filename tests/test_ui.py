@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
+import modelview  # noqa: E402
 import nodegraph  # noqa: E402
 from test_view import CUBE  # noqa: E402
 
@@ -111,7 +112,7 @@ class ModelCanvasTests(unittest.TestCase):
 
 class PreviewTests(unittest.TestCase):
     def test_message_replaces_the_old_picture(self):
-        box = interface.PreviewBox()
+        box = modelview.PreviewBox()
         with tempfile.TemporaryDirectory() as tmp:
             icon = Path(tmp) / "icon.png"
             core.render_mesh_preview("", icon, triangles=CUBE, size=32)
@@ -188,6 +189,16 @@ class WindowTests(unittest.TestCase):
         last = bar.actionGeometry(window.help_menu.menuAction())
         self.assertGreater(last.width(), 0)
         self.assertGreaterEqual(left, last.right())
+
+    def test_an_empty_mod_offers_gamerules(self):
+        with mock.patch.object(interface.AOYWindow, "edit_gamerules") as run:
+            window = interface.AOYWindow()
+            buttons = {button.text(): button for button in
+                       window.empty_state.findChildren(QAbstractButton)}
+            self.assertNotIn("Rename an item", buttons)
+            self.assertIn("Gamerules", buttons)
+            buttons["Gamerules"].click()
+        run.assert_called_once()
 
     def test_tiles_show_when_animations_are_off(self):
         self.addCleanup(self.window.motion_action.setChecked, True)

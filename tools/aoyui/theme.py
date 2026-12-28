@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 HERE = Path(__file__).resolve().parent
 SETTING = "appearance"
+LOADERS = {"bar": "Bar", "circle": "Dots: wandering circle",
+           "shapes": "Dots: changing animations"}
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Look:
     stars: bool = True
     picture: str = ""           # Path of a picture shown instead of the sky.
     dim: int = 35               # How much the picture is darkened, in percent.
+    loader: str = "bar"         # What moves while loading, from LOADERS.
 
     def dump(self) -> str:
         return json.dumps(asdict(self))
@@ -61,6 +64,8 @@ class Look:
                     continue
                 value = QColor(value).name()
             elif field.name == "planet" and value and value not in PLANETS:
+                continue
+            elif field.name == "loader" and value not in LOADERS:
                 continue
             elif field.name in ("spin", "dim"):
                 value = max(0, min(100, value))
@@ -195,6 +200,19 @@ def tones(look: Look) -> dict[str, str]:
     }
 
 
+def tinted(picture: QPixmap, name: str) -> QPixmap:
+    """The game's icons are white; on light colours, draw them dark."""
+    color = QColor(tone(name))
+    if color.lightnessF() > 0.5:
+        return picture
+    result = QPixmap(picture)
+    painter = QPainter(result)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter.fillRect(result.rect(), color)
+    painter.end()
+    return result
+
+
 # ---- Applying a look ------------------------------------------------------
 class _Signals(QObject):
     changed = Signal()
@@ -243,6 +261,9 @@ QLabel#sync { padding: 3px 10px; font-weight: 600; background: $button;
 QLabel#pageTitle { font-size: 15px; font-weight: 700; }
 QLabel#detailHint { color: $dim; }
 QLabel#warning { color: $warn; }
+QLabel#section { font-size: 16px; font-weight: 600; }
+QLabel#cardTitle { font-size: 13px; color: $button_soft; }
+QLabel#cardText { font-size: 15px; font-weight: 600; color: $on_button; }
 QLabel#detailTitle { font-size: 22px; font-weight: 600; }
 QLabel#detailRecipe { font-size: 15px; color: $soft; }
 
@@ -271,6 +292,9 @@ QPushButton#recent { padding: 6px 12px; font-size: 13px;
 QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
 QPushButton#navbtn { text-align: left; padding: 8px 12px; }
 QPushButton#module { text-align: left; border-radius: 16px; }
+QPushButton#quiet { background: transparent; border: none; padding: 4px 0;
+    color: $soft; text-decoration: underline; }
+QPushButton#quiet:hover { color: $text; }
 QPushButton#square { border-radius: 6px; padding: 0; border-color: $line; }
 QPushButton#square:checked { background-color: $focus; border-color: $focus; }
 QPushButton#pip { border-radius: 9px; padding: 0; border-color: $line; }

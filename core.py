@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Sequence
 
@@ -2230,22 +2233,12 @@ def _uassetapi_sections(uasset_path: str | Path) -> list | None:
     Returns the tool's section list, or None when the helper is not
     built/available so callers fall back to the built-in reader.
     """
-    tool = _find_aoytrade()
-    if tool is None:
-        return None
     asset = Path(uasset_path).expanduser().resolve()
     try:
-        result = subprocess.run([_dotnet(), str(tool), "sections", str(asset)],
-                                capture_output=True, text=True, timeout=180)
-    except (OSError, subprocess.SubprocessError):
+        data = _aoytrade_json("sections", asset, timeout=180)
+    except (OSError, ValueError):
         return None
-    if result.returncode != 0:
-        return None
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    sections = data.get("sections") if isinstance(data, dict) else None
+    sections = data.get("sections")
     return sections if isinstance(sections, list) else None
 
 
@@ -2677,8 +2670,9 @@ def resource_trade_items(root: str | Path | None = None) -> list[dict]:
     ScrapConversionTable value. Items without a scrap value default to 0.5.
     """
     extracted = get_extracted_game_path(root)
-    pseudo = _pseudo_resource_items(root)
-    scrap = _scrap_conversion_values(root)
+    pseudo, scrap, packaged = _all_at_once(
+        lambda read: read(root),
+        (_pseudo_resource_items, _scrap_conversion_values, _t1_packaged_items))
     scrap_by_name: dict[str, tuple[str, float]] = {}
     for _path, (scrap_name, scrap_value) in scrap.items():
         scrap_by_name.setdefault(scrap_name.casefold(), (scrap_name, scrap_value))
@@ -2710,7 +2704,7 @@ def resource_trade_items(root: str | Path | None = None) -> list[dict]:
         if "/Game/Items/ItemTypes/" in path:
             add(name, path)
 
-    for entry in _t1_packaged_items(root):
+    for entry in packaged:
         add(entry["name"], entry["path"])
 
     result = sorted(items.values(), key=lambda entry: entry["name"].casefold())
@@ -2748,9 +2742,151 @@ PRINTER_TARGETS: dict[str, dict[str, str]] = {
 PRINTER_INGREDIENT_SKIP = ("ItemCatalogData", "ResearchSubjectDefinition")
 
 
+# Helper commands that only read, so the same question has the same answer
+# until one of the files behind it changes.
+HELPER_READS = frozenset((
+    "audit-assets", "catalog", "catalog-scan", "category-scan",
+    "display-names", "dump", "generators", "imports", "item-scan", "plants",
+    "power-scan", "printer", "recipe", "recipe-batch", "research-scan",
+    "scan-bools", "scrap-table", "sections", "soil-table", "station-outputs"))
+HELPER_MEMORY_LIMIT = 600       # Remembered answers kept per game version.
+_helper_locks: dict[str, threading.Lock] = {}
+_helper_guard = threading.Lock()
+
+
+def _file_mark(path: Path) -> list:
+    """What changes about a file (and its .uexp half) when it is edited."""
+    marks = []
+    for part in (path, path.with_suffix(".uexp")):
+        try:
+            stat = part.stat()
+            marks.append([stat.st_mtime_ns, stat.st_size])
+        except OSError:
+            marks.append(None)
+    return marks
+
+
+def _game_memory_dir(tool: Path | None = None) -> Path | None:
+    """Where facts about this game version are kept, or None if unsure.
+
+    The extracted game files are only rewritten when Astroneer updates, which
+    also rewrites their stamp. A new stamp or helper gets a new folder.
+    """
+    extracted = get_extracted_game_path()
+    try:
+        stamp = (extracted / ".pak_stamp.json").read_bytes()
+    except OSError:
+        return None
+    tool = tool or _find_aoytrade()
+    seen = json.dumps([str(extracted), stamp.decode("utf-8", "replace"),
+                       str(tool), _file_mark(tool) if tool else None])
+    base = extracted.parent / "helper_cache"
+    folder = base / hashlib.sha256(seen.encode()).hexdigest()[:20]
+    if not folder.is_dir():
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in base.iterdir():
+                if old != folder:
+                    shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            return None
+    return folder
+
+
+def _read_memory(file: Path):
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_memory(file: Path, data) -> None:
+    """Save atomically, so a reader never sees half a file."""
+    temp = file.with_name(f"{file.stem}.{os.getpid()}.{threading.get_ident()}")
+    try:
+        temp.write_text(json.dumps(data), encoding="utf-8")
+        temp.replace(file)
+        kept = [(entry.stat().st_mtime, entry.path)
+                for entry in os.scandir(file.parent)]
+        for _time, path in sorted(kept)[:-HELPER_MEMORY_LIMIT]:
+            os.unlink(path)
+    except OSError:
+        temp.unlink(missing_ok=True)
+
+
+def _helper_memory_file(tool: Path, op: str, op_args) -> Path | None:
+    """The file that remembers this question, or None if it can't be one."""
+    if op not in HELPER_READS:
+        return None
+    folder = _game_memory_dir(tool)
+    if folder is None:
+        return None
+    game = os.path.normcase(str(get_extracted_game_path())) + os.sep
+    question: list = [op]
+
+    def note_files(value) -> None:
+        """Mark every file named in a list file that isn't a game file."""
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            for entry in value:
+                note_files(entry)
+        elif isinstance(value, str) and os.path.isabs(value) \
+                and not os.path.normcase(value).startswith(game):
+            question.append(_file_mark(Path(value)))
+
+    for arg in op_args:
+        text = str(arg)
+        path = Path(text)
+        if os.path.isabs(text) and path.is_dir():
+            if not os.path.normcase(text + os.sep).startswith(game):
+                return None
+            question.append(text)
+        elif os.path.isabs(text) and path.suffix.lower() == ".json":
+            listed = _read_memory(path)
+            if listed is None:
+                return None
+            question.append(listed)
+            note_files(listed)
+        elif os.path.isabs(text):
+            question.append([text, _file_mark(path)])
+        else:
+            question.append(text)
+    key = hashlib.sha256(json.dumps(question).encode()).hexdigest()[:32]
+    return folder / f"{key}.json"
+
+
 def _aoytrade_json(op: str, *op_args: str | int | float | Path,
                    timeout: int = 300) -> dict:
-    """Run a read-only AOYTrade command and return its JSON output."""
+    """Run an AOYTrade command and return its JSON output.
+
+    Answers to read-only commands are remembered in ``local/helper_cache``.
+    """
+    tool = _find_aoytrade()
+    file = _helper_memory_file(tool, op, op_args) if tool else None
+    if file is None:
+        return _run_aoytrade_json(op, *op_args, timeout=timeout)
+    with _helper_guard:
+        lock = _helper_locks.setdefault(file.name, threading.Lock())
+    with lock:                  # A second asker waits for the first answer.
+        known = _read_memory(file)
+        if not isinstance(known, dict):
+            known = _run_aoytrade_json(op, *op_args, timeout=timeout)
+            _write_memory(file, known)
+        return known
+
+
+def _all_at_once(work, values) -> list:
+    """Run ``work`` on every value side by side; results keep their order."""
+    values = list(values)
+    if len(values) < 2:
+        return [work(value) for value in values]
+    with ThreadPoolExecutor(min(6, len(values))) as pool:
+        return list(pool.map(work, values))
+
+
+def _run_aoytrade_json(op: str, *op_args: str | int | float | Path,
+                       timeout: int = 300) -> dict:
     tool = _find_aoytrade()
     if tool is None:
         raise OSError(
@@ -2842,10 +2978,12 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
     Reading a printer spawns the AOYTrade helper once per printer (mod + vanilla),
     which is a few seconds of work; running it here keeps the window responsive.
     """
-    all_items = {name: effective_printer_recipes(name, workspace_path)
-                 for name in printers}
-    vanilla_items = {name: effective_printer_recipes(name, None)
-                     for name in printers}
+    # Vanilla first: printers the mod hasn't changed then reuse those answers.
+    vanilla_items = dict(zip(printers, _all_at_once(
+        lambda name: effective_printer_recipes(name, None), printers)))
+    all_items = dict(zip(printers, _all_at_once(
+        lambda name: effective_printer_recipes(name, workspace_path),
+        printers)))
     vanilla_refs = {
         name: [entry.get("blueprint_path") for entry in vanilla_items[name]
                if entry.get("blueprint_path")]
@@ -3865,21 +4003,15 @@ def _item_type_asset_paths(content: Path) -> list[Path]:
     if cached is not None:
         return cached
 
-    found: set[Path] = set()
-    item_types = content / "Items" / "ItemTypes"
-    if item_types.is_dir():
-        found.update(item_types.rglob("*.uasset"))
-
-    # Naming-based scan over the whole content tree. This catches expansion
-    # and root-level item types without reading every asset.
-    for path in content.rglob("*.uasset"):
-        rel = path.relative_to(content).as_posix()
-        if rel.startswith("Developers/"):
-            continue
-        stem = path.stem
-        if (stem.startswith("IT_") or stem.startswith("ItemType_")
-                or stem.endswith("_IT")):
-            found.add(path)
+    # The game's files only change with an update, so remember the answer.
+    memory = (_game_memory_dir()
+              if content == (get_extracted_game_path() / "Astro" / "Content")
+              else None)
+    known = _read_memory(memory / "item_types.json") if memory else None
+    if isinstance(known, list):
+        result = [content / rel for rel in known]
+        _ITEM_PATH_CACHE[cache_key] = result
+        return result
 
     # Some item types avoid the naming convention (for example legacy
     # research items). Their CDO always carries a WidgetIcon property, so a
@@ -3913,47 +4045,42 @@ def _item_type_asset_paths(content: Path) -> list[Path]:
         "ControlPanels",
         "Symbols",
     )
-    for root_name in scan_roots:
-        root_dir = content / root_name
-        if not root_dir.is_dir():
+    found: list[str] = []
+    unsure: list[str] = []
+    for folder, _folders, names in os.walk(content):
+        rel = os.path.relpath(folder, content).replace("\\", "/")
+        top = rel.split("/", 1)[0]
+        if top == "Developers":     # Developer scratch assets.
             continue
-        for path in root_dir.rglob("*.uasset"):
-            if path in found:
+        is_type = (rel + "/").startswith("Items/ItemTypes/")
+        # Root-level item assets sit outside every folder above.
+        likely = rel == "." or top in scan_roots
+        for name in names:
+            if not name.lower().endswith(".uasset"):
                 continue
-            stem = path.stem
-            if (stem.startswith("IT_") or stem.startswith("ItemType_")
+            path, stem = os.path.join(folder, name), name[:-len(".uasset")]
+            if (is_type or stem.startswith(("IT_", "ItemType_"))
                     or stem.endswith("_IT")):
-                found.add(path)
-                continue
-            try:
-                if b"WidgetIcon" in path.read_bytes():
-                    found.add(path)
-            except OSError:
-                continue
+                found.append(path)
+            elif likely:
+                unsure.append(path)
 
-    # Root-level item assets sit outside every folder above.
-    for path in content.glob("*.uasset"):
-        if path in found:
-            continue
+    def has_widget_icon(path: str) -> bool:
         try:
-            if b"WidgetIcon" in path.read_bytes():
-                found.add(path)
+            with open(path, "rb") as handle:
+                return b"WidgetIcon" in handle.read()
         except OSError:
-            continue
+            return False
 
-    # The item types folder was added above; filter out developer scratch
-    # assets and anything outside the game content tree.
-    result = []
-    for path in found:
-        try:
-            rel = path.relative_to(content).as_posix()
-        except ValueError:
-            continue
-        if rel.startswith("Developers/"):
-            continue
-        result.append(path)
+    with ThreadPoolExecutor(12) as pool:
+        found += [path for path, hit in zip(
+            unsure, pool.map(has_widget_icon, unsure, chunksize=64)) if hit]
+    result = [Path(path) for path in found]
     result.sort(key=lambda p: str(p).casefold())
     _ITEM_PATH_CACHE[cache_key] = result
+    if memory:
+        _write_memory(memory / "item_types.json",
+                      [path.relative_to(content).as_posix() for path in result])
     return result
 
 
@@ -4805,12 +4932,14 @@ def _first_number_prop(asset_path: str | Path, name: str) -> float | None:
 def list_canister_capacities(workspace_path=None,
                              root: str | Path | None = None) -> list[dict]:
     """Return the storage capacity of each resource, gas and soil canister."""
+    def capacity_of(target):
+        source = _staged_or_game(workspace_path, target[1], root)
+        return (_first_number_prop(source, "Capacity")
+                if source.is_file() else None)
+
     canisters = []
-    for name, rel in CANISTER_TARGETS:
-        source = _staged_or_game(workspace_path, rel, root)
-        if not source.is_file():
-            continue
-        capacity = _first_number_prop(source, "Capacity")
+    for (name, rel), capacity in zip(
+            CANISTER_TARGETS, _all_at_once(capacity_of, CANISTER_TARGETS)):
         if capacity is None:
             continue
         canisters.append({
@@ -5078,20 +5207,18 @@ def recipe_usage_index(workspace_path=None,
         if label not in labels:
             labels.append(label)
 
-    for printer in PRINTER_TARGETS:
+    def items_of(place):
         try:
-            items = read_printer_recipes(printer, root)
+            if place in PRINTER_TARGETS:
+                return read_printer_recipes(place, root)
+            return list_station_outputs(place, workspace_path, root)
         except (ValueError, OSError):
-            continue
+            return []
+
+    places = [*PRINTER_TARGETS, *STATION_OUTPUT_LISTS]
+    for place, items in zip(places, _all_at_once(items_of, places)):
         for item in items:
-            add(item.get("item_path"), printer)
-    for station in STATION_OUTPUT_LISTS:
-        try:
-            items = list_station_outputs(station, workspace_path, root)
-        except (ValueError, OSError):
-            continue
-        for item in items:
-            add(item.get("item_path"), station)
+            add(item.get("item_path"), place)
     return usage
 
 
@@ -7902,3 +8029,38 @@ def format_process_result(result: subprocess.CompletedProcess[str]) -> str:
 
 if __name__ == "__main__":
     print("This module provides AOY backend functions. Start interface.py to use AOY.")
+
+
+# ---- Getting ready ahead of time -------------------------------------------
+def warm_up() -> None:
+    """Read what the editors need, so that opening them later is quick."""
+    folder = _game_memory_dir()
+    if folder is None or (folder / "warm.json").is_file():
+        return
+    for read in (item_editor_data, list_item_types, resource_trade_items,
+                 recipe_usage_index, list_catalog_costs, list_research_items,
+                 list_generators, list_power_devices, list_canister_capacities,
+                 list_tappable_plants):
+        try:
+            read()
+        except (OSError, ValueError):
+            pass                # The editor will show the problem itself.
+    _write_memory(folder / "warm.json", {"done": True})
+
+
+def start_warm_up() -> None:
+    """Warm up in a quiet background process, once per game version."""
+    folder = _game_memory_dir()
+    if folder is None or (folder / "warm.json").is_file():
+        return
+    quiet = {}
+    if sys.platform == "win32":
+        quiet["creationflags"] = (subprocess.CREATE_NO_WINDOW
+                                  | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    try:
+        subprocess.Popen(
+            [sys.executable, "-c", "import core; core.warm_up()"],
+            cwd=Path(__file__).resolve().parent, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet)
+    except OSError:
+        pass

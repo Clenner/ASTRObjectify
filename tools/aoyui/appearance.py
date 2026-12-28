@@ -2,6 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 
+import loading
 import theme
 
 from PySide6.QtCore import Qt, QTimer
@@ -68,6 +69,18 @@ class AppearanceDialog(QDialog):
         self._row(grid, 5, "Picture", choose, self.remove, self.picture_name)
         self.dim = self._slider("dim")
         self._row(grid, 6, "Darken picture", self.dim)
+
+        self.loader = QComboBox()
+        for name, title in theme.LOADERS.items():
+            self.loader.addItem(title, name)
+        self.loader.currentIndexChanged.connect(
+            lambda _index: self._change(loader=self.loader.currentData()))
+        self._loader_row = QHBoxLayout()
+        self._loader_row.addWidget(self.loader)
+        self._loader_row.addStretch(1)
+        self._mark = None
+        grid.addWidget(QLabel("While loading"), 7, 0)
+        grid.addLayout(self._loader_row, 7, 1)
         layout.addStretch(1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save
@@ -129,6 +142,13 @@ class AppearanceDialog(QDialog):
         self.spin.setValue(look.spin)
         self.spin.setEnabled(bool(look.planet))
         self.dim.setValue(look.dim)
+        self.loader.setCurrentIndex(self.loader.findData(look.loader))
+        if self._mark is None or self._mark[0] != look.loader:
+            if self._mark is not None:
+                self._mark[1].deleteLater()
+            self._mark = look.loader, loading.indicator(self, 84)
+            self._mark[1].setFixedHeight(84 if look.loader != "bar" else 14)
+            self._loader_row.addWidget(self._mark[1])
         has_picture = not theme.picture(look).isNull()
         self.dim.setEnabled(has_picture)
         self.remove.setEnabled(bool(look.picture))

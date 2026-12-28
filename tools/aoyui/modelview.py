@@ -7,9 +7,10 @@ sharpened as soon as it stops.
 import math
 
 import core
+import loading
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import QLabel
 
 RENDER_SIZE = 560       # Picture coordinates used by clicks and overlays.
@@ -154,3 +155,100 @@ class ModelView(QLabel):
             painter.scale(rect.width() / RENDER_SIZE, rect.width() / RENDER_SIZE)
             self.paint_overlay(painter)
         painter.end()
+
+
+class PreviewBox(ModelView):
+    """Inline preview of a model or image; drag to rotate a model."""
+
+    def __init__(self, parent=None):
+        self._mark = None
+        super().__init__("", parent)
+        self.setMinimumSize(340, 380)
+        self._last = None
+        self._dark = True
+        self.setFocusPolicy(Qt.StrongFocus)
+        # Keyboard zoom for people without a mouse wheel.
+        for sequence, factor in (("=", 1.2), ("+", 1.2),
+                                 ("-", 1 / 1.2), ("_", 1 / 1.2)):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(
+                lambda f=factor: self.set_zoom(self._zoom * f))
+
+    def set_resolved(self, target: str, texture: bool) -> None:
+        """Show a prepared asset: a PNG for textures, a mesh for geometry."""
+        if texture:
+            self.show_image(target)
+            return
+        try:
+            self.show_model(core.load_mesh_triangles(target))
+        except Exception as exc:  # noqa: BLE001
+            self.setText(str(exc))
+
+    def show_model(self, triangles) -> None:
+        self.show_mesh(triangles)
+        self.setCursor(Qt.OpenHandCursor)
+
+    def show_picture(self, picture: QPixmap) -> None:
+        self.setText("")
+        self._image = picture.toImage()
+        self.update()
+
+    def set_busy(self, busy: bool) -> None:
+        """Show the loading animation in the middle of the preview."""
+        if self._mark is not None:
+            self._mark.deleteLater()
+            self._mark = None
+        if busy:
+            self.setText("")
+            self._mark = loading.indicator(self, 110)
+            self._mark.show()
+            self._place_mark()
+
+    def _place_mark(self) -> None:
+        if self._mark is not None:
+            self._mark.adjustSize()
+            self._mark.move(self.rect().center() - self._mark.rect().center())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_mark()
+
+    def setText(self, text: str) -> None:
+        self.set_busy(False)
+        super().setText(text)
+        self.setCursor(Qt.ArrowCursor)
+
+    def toggle_background(self) -> None:
+        """Swap the preview backdrop between dark and white."""
+        self._dark = not self._dark
+        self.set_backdrop("#191c21" if self._dark else "#ffffff")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._mesh is not None:
+            self._last = event.position().toPoint()
+            self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self._last is not None:
+            point = event.position().toPoint()
+            self.orbit(point - self._last)
+            self._last = point
+
+    def mouseReleaseEvent(self, _event):
+        if self._last is not None:
+            self._last = None
+            self.setCursor(Qt.OpenHandCursor)
+
+    def mouseDoubleClickEvent(self, _event):
+        self.reset_view()
+
+
+def game_icon(object_path: str) -> QPixmap:
+    """A game texture as a pixmap; empty when it can't be read."""
+    if not str(object_path).startswith("/Game/"):
+        return QPixmap()
+    try:
+        return QPixmap(str(core.preview_texture_path(object_path, use_kit=False)))
+    except Exception:  # Pictures are a bonus; never let one block the editor.
+        return QPixmap()
