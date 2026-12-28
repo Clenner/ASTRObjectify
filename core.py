@@ -1462,9 +1462,9 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                        str(finding.get("rel") or ""))
 
     editors = read_workspace_editors(workspace, root)
-    if not editors:
+    if not editors and not assets:
         _issue(issues, "warning",
-               "No editor has saved anything in this mod yet.")
+               "Nothing has been added to this mod yet.")
 
     _progress("Checking the Trade Platform...")
     if "trade" in editors or (package / "Astro/Content/Globals"
@@ -1830,7 +1830,8 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
 
     root_known = {SELECT_MARKER, LEGACY_UNDO_DIR, WORKSPACE_EDITORS_FILE,
                   COMPAT_FILE,
-                  ".aoy_missions.json", "versions", package_name}
+                  ".aoy_missions.json", "versions", package_name,
+                  "local"}              # Pictures painted onto custom items.
     try:
         for entry in workspace.iterdir():
             if entry.name not in root_known and not entry.name.startswith("."):

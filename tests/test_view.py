@@ -164,6 +164,22 @@ class CompatibilityTests(unittest.TestCase):
         issues = core.validate_mod(self.workspace, fix=False, root=self.root)
         self.assertNotIn("Unknown compatibility", str(issues))
 
+    def test_a_mod_with_only_a_custom_item_has_no_false_warnings(self):
+        def warnings():
+            return str(core.validate_mod(self.workspace, fix=False,
+                                         root=self.root))
+        self.assertIn("Nothing has been added", warnings())
+        package = core.read_mod_metafile(self.workspace,
+                                         self.root)["package_folder"]
+        item = self.workspace / package / "Astro/Content/Mods/AOY/M/A_IT.uasset"
+        item.parent.mkdir(parents=True)
+        item.write_bytes(b"")
+        paint = core._paint_baked_path(self.workspace, "A")
+        paint.parent.mkdir(parents=True)
+        paint.write_bytes(b"")
+        self.assertNotIn("Nothing has been added", warnings())
+        self.assertNotIn("Unexpected file or folder", warnings())
+
     def test_imported_mods_keep_their_own_setting_for_plain_files(self):
         core.rebuild_integrator(self.workspace, self.root)
         core.apply_mod_sync(self.workspace, "client", self.root)
