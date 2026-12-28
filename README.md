@@ -37,8 +37,10 @@
 </p>
 
 ## Features
-- **Trade Platform** &mdash; change what each item trades for.
-- **Printers** &mdash; edit recipes, ingredients and catalog order. AOY edits
+- **Trade Platform** &mdash; change what each item trades for, or
+  trade for items you made.
+- **Printers** &mdash; edit recipes, ingredients and catalog order, and choose
+  which printers make the items you made. AOY edits
   whichever recipe the game uses: `AltConstructionRecipe` when an item sets
   `bHasAltConstructionRecipe`, otherwise `ConstructionRecipe`.
 - **Generators** &mdash; change power output and accepted fuels.

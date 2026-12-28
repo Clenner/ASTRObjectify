@@ -327,9 +327,11 @@ mod when you export.</p>
 <h3>The Registry menu</h3>
 <ul>
   <li><b>Registry &rarr; Recipes &rarr; Trade Platform</b> &mdash; edit what the
-      Trade Platform gives for each item.</li>
+      Trade Platform gives for each item. <b>+ Add Trade</b> also lists the
+      items you made.</li>
   <li><b>Registry &rarr; Recipes &rarr; Printers</b> &mdash; edit printer
-      recipes, ingredients and order.</li>
+      recipes, ingredients and order. <b>+ Add Item</b> also lists the items
+      you made, so any printer can make them.</li>
   <li><b>Registry &rarr; Recipes &rarr; Smelting Furnace</b> (also Chemistry
       Lab, Soil Centrifuge and Atmospheric Condenser) &mdash; add or remove
       what each crafting station produces, and edit its recipes.</li>
@@ -558,8 +560,10 @@ editable.</p>
       is registered in the game's item lists and gets its own workspace tile
       to edit or delete later.</li>
 </ol>
-<p><b>Note:</b> a new item is visible in the creative catalog and can be added
-to a printer with <b>+ Add Item</b> and given a recipe. Astroneer only
+<p><b>Note:</b> a new item is visible in the creative catalog and starts in the
+Backpack Printer. To print it somewhere else, use <b>+ Add Item</b> in the
+printer editor. To trade for it, use <b>+ Add Trade</b> in the Trade Platform
+editor. Its recipe and category are set in the item itself. Astroneer only
 consumes vanilla materials for crafting costs, so custom items cannot be used
 as recipe <b>ingredients</b> &mdash; the printer and station recipe editors
 only offer vanilla items as ingredients. Custom items are added to the game's
@@ -1998,8 +2002,12 @@ class AOYWindow(QMainWindow):
         table = (work_dir / source_table.name if work_dir is not None
                  else source_table)
 
+        custom_items = core.custom_item_outputs(self.active_mod)
+
         def enrich(secs: list[dict]) -> list[dict]:
             names = core.trade_display_names(table)
+            names.update((item["it_ref"], item["display_name"])
+                         for item in custom_items)
             for section in secs:
                 section["display_label"] = (
                     names.get(section.get("key_path") or "")
@@ -2481,7 +2489,7 @@ class AOYWindow(QMainWindow):
                         core.resource_trade_items)
                 except (ValueError, OSError):
                     resource_catalog = []
-            for entry in resource_catalog:
+            for entry in custom_items + resource_catalog:
                 key = entry["name"].casefold()
                 if key in seen or key in section_names:
                     continue
@@ -2980,6 +2988,7 @@ class AOYWindow(QMainWindow):
         compat_mode = prep["compat_mode"]
         open_state = prep["open_state"]
         initial_refs = prep["initial_refs"]
+        custom_refs = prep["custom_refs"]
         ingredient_names = prep["ingredient_names"]
         catalog_rows = prep.get("catalog_rows") or {}
         current_categories = {
@@ -3402,6 +3411,12 @@ class AOYWindow(QMainWindow):
                 return
             recipe_file = item.get("recipe_file") or ""
             export = item.get("recipe_export") or ""
+            if item.get("custom"):
+                QMessageBox.information(
+                    dialog, "Your Item",
+                    "This is one of your own items. To change its recipe, "
+                    "open the item from the workspace and press Save Item.")
+                return
             if not recipe_file or not export:
                 QMessageBox.information(dialog, "No Recipe",
                                         "This item has no construction recipe.")
@@ -3650,8 +3665,9 @@ class AOYWindow(QMainWindow):
             # This item shares one catalog entry with every printer that lists
             # it, so placing it in a different row re-categorises it everywhere.
             blueprint = choice.get("blueprint_path")
+            custom = bool(choice.get("custom"))
             elsewhere = [name for name in printers
-                         if name != printer
+                         if name != printer and not custom
                          and any(item.get("blueprint_path") == blueprint
                                  for item in open_state[name])]
             if elsewhere:
@@ -3680,7 +3696,8 @@ class AOYWindow(QMainWindow):
             gp, _col = selected_position(groups)
             blank_key = None
             row_key = ""
-            if groups and 0 <= gp < len(groups):
+            # Your own items keep the category picked in the item editor.
+            if not custom and groups and 0 <= gp < len(groups):
                 if groups[gp].get("blank"):
                     blank_key = groups[gp]["key"]
                 else:
@@ -3709,6 +3726,8 @@ class AOYWindow(QMainWindow):
             state["index"] = len(open_state[printer]) - 1
             if blank_key:
                 state["row_select"][printer] = blank_key
+            if custom:
+                state["row_select"].pop(printer, None)
             state["order_changed"].add(printer)
             refresh()
 
@@ -3792,14 +3811,25 @@ class AOYWindow(QMainWindow):
                 return
 
             changed: dict[str, tuple[list, list, bool]] = {}
+            custom_picks: dict[str, list] = {}
             for printer in printers:
                 groups = grouped_recipes(printer)
                 ordered = [entry for group in groups
                            for _flat, entry in group["entries"]]
                 desired_refs = [entry["blueprint_path"] for entry in ordered
                                 if entry.get("blueprint_path")]
-                if (desired_refs == initial_refs[printer]
-                        and printer not in state["order_changed"]):
+                # Your own items are kept with each item, not in the
+                # game's printer file.
+                custom_picks[printer] = [ref for ref in desired_refs
+                                         if ref in custom_refs]
+                desired_refs = [ref for ref in desired_refs
+                                if ref not in custom_refs]
+                own_changed = (set(custom_picks[printer])
+                               != custom_refs & set(initial_refs[printer]))
+                before = [ref for ref in initial_refs[printer]
+                          if ref not in custom_refs]
+                if desired_refs == before and (
+                        own_changed or printer not in state["order_changed"]):
                     continue
                 vanilla = set(vanilla_refs.get(printer) or [])
                 filtered = [ref for ref in desired_refs if ref in vanilla]
@@ -3864,7 +3894,8 @@ class AOYWindow(QMainWindow):
                                 errors.append(f"{printer} order: {exc}")
                         compatible.append(printer)
                         continue
-                    if desired_refs != initial_refs[printer]:
+                    if desired_refs != [ref for ref in initial_refs[printer]
+                                        if ref not in custom_refs]:
                         try:
                             core.set_printer_blueprints(
                                 self.active_mod, printer, desired_refs)
@@ -3885,6 +3916,12 @@ class AOYWindow(QMainWindow):
                             core.set_printer_additions(self.active_mod, printer, [])
                         except (ValueError, OSError):
                             pass
+                if custom_refs:
+                    try:
+                        core.set_custom_item_printers(self.active_mod,
+                                                      custom_picks)
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"Your own items: {exc}")
             finally:
                 QApplication.restoreOverrideCursor()
 
@@ -3894,7 +3931,10 @@ class AOYWindow(QMainWindow):
                     dialog, "Could Not Save Printer Recipes",
                     "Some changes could not be saved:\n\n" + "\n".join(errors[:12]))
                 return
-            if compatible and not owned:
+            own_moved = any(
+                set(custom_picks[name]) != custom_refs & set(initial_refs[name])
+                for name in printers)
+            if (compatible or own_moved) and not owned:
                 owned.add(PRINTER_METADATA_MARKER)
             try:
                 core.mark_workspace_editor(self.active_mod, "printers", owned)
@@ -3902,6 +3942,8 @@ class AOYWindow(QMainWindow):
                 pass
             self._refresh_workspace()
             message = f"Saved {len(recipe_edits)} recipe(s)."
+            if own_moved:
+                message += " Updated which printers make your own items."
             if compatible:
                 message += (" Compatibility Mode kept the new recipes in "
                             "metadata.json without overwriting the vanilla "

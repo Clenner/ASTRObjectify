@@ -104,6 +104,129 @@ class DeleteCustomItemTests(WorkspaceCase):
         self.assertTrue(outside.is_file())
 
 
+class CustomItemOutputTests(WorkspaceCase):
+    """Custom items as something printers make and trades give."""
+    LAMP = "/Game/Mods/AOY/Mod/Lamp"
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(self.workspace, "Mod", "Lamp", "Rock")
+
+    def printers_with(self, ref):
+        return [name for name in core.PRINTER_TARGETS if ref in
+                core.read_printer_additions(self.workspace, name, self.root)]
+
+    def test_the_printer_editor_offers_custom_items(self):
+        stock = {"blueprint_path": "/Game/A_BP", "item_path": "/Game/A/A"}
+        plan = core.read_item_plan(self.workspace, self.root)
+        plan["items"][0].update(display_name="My lamp", recipe=[
+            {"item_path": "/Game/Items/Organic/Organic", "count": 2}])
+        core.write_item_plan(self.workspace, plan, self.root)
+        with mock.patch.object(core, "effective_printer_recipes",
+                               lambda *_a: [dict(stock)]), \
+                mock.patch.object(core, "printer_catalog_rows",
+                                  return_value={}), \
+                mock.patch.object(core, "item_display_names",
+                                  return_value={}):
+            prep = core.printer_editor_prep(
+                self.workspace, list(core.PRINTER_TARGETS), False)
+        entry = prep["catalog"][self.LAMP + "_BP"]
+        self.assertEqual((entry["display_name"], entry["item_path"],
+                          entry["custom"]),
+                         ("My lamp", self.LAMP + "_IT/Lamp_IT", True))
+        self.assertEqual([(g["item_name"], g["count"])
+                          for g in entry["ingredients"]], [("Organic", 2)])
+        shown = [e["display_name"] for e in prep["open_state"][
+            "Backpack Printer"] if e.get("custom")]
+        self.assertCountEqual(shown, ["My lamp", "Rock"])
+        self.assertEqual(prep["custom_refs"],
+                         {self.LAMP + "_BP", "/Game/Mods/AOY/Mod/Rock_BP"})
+
+    def test_a_custom_item_stays_in_the_printers_you_pick(self):
+        ref = self.LAMP + "_BP"
+        self.assertEqual(self.printers_with(ref), ["Backpack Printer"])
+        core.set_custom_item_printers(self.workspace, {
+            "Backpack Printer": ["/Game/Mods/AOY/Mod/Rock_BP"],
+            "Small Printer (T1)": [ref, "/Game/A_BP"]}, self.root)
+        self.assertEqual(self.printers_with(ref), ["Small Printer (T1)"])
+        # Only the mod's own items are handled here.
+        self.assertEqual(self.printers_with("/Game/A_BP"), [])
+        # Saving or adding any item later keeps the choice.
+        core.sync_custom_item_integrator(
+            self.workspace, core.read_item_plan(self.workspace, self.root),
+            self.root)
+        self.assertEqual(self.printers_with(ref), ["Small Printer (T1)"])
+        core.delete_custom_item(self.workspace, "Lamp", self.root)
+        self.assertEqual(self.printers_with(ref), [])
+
+    def test_reverting_the_printers_keeps_custom_items_in_the_backpack(self):
+        ref = self.LAMP + "_BP"
+        core.set_custom_item_printers(
+            self.workspace, {"Medium Printer (T2)": [ref]}, self.root)
+        core.mark_workspace_editor(self.workspace, "printers", {"x"},
+                                   self.root)
+        core.revert_workspace_editor(self.workspace, "printers", self.root)
+        self.assertEqual(self.printers_with(ref), ["Backpack Printer"])
+
+    def test_reverting_the_printers_never_deletes_a_custom_item(self):
+        entry = {"item_path": self.LAMP + "_IT/Lamp_IT",
+                 "catalog_variation": 0}
+        group = {"category": "/Game/Cat", "sequence": 3, "base_package": "",
+                 "entries": [(0, entry)]}
+        with mock.patch.object(core, "_aoytrade_json", return_value={}):
+            touched = core.apply_printer_catalog_order(
+                self.workspace, "Small Printer (T1)", [group], self.root,
+                current_categories={})
+        self.assertEqual(touched, [])
+
+    def test_trades_can_give_custom_items(self):
+        self.assertEqual(
+            [(i["display_name"], i["name"], i["path"]) for i in
+             core.custom_item_outputs(self.workspace, self.root)],
+            [("Lamp", "Lamp_IT", self.LAMP + "_IT/Lamp_IT"),
+             ("Rock", "Rock_IT", "/Game/Mods/AOY/Mod/Rock_IT/Rock_IT")])
+
+    def test_deleting_an_item_removes_its_trades(self):
+        table = self.package(self.workspace) / "Astro/Content/Globals" / (
+            core.TRADE_VALUE_TABLE_LEAF + ".uasset")
+        table.parent.mkdir(parents=True)
+        table.write_bytes(b"x")
+        rows = [{"ref": -5, "path": "/Game/A", "value": 1.0},
+                {"ref": -6, "path": self.LAMP + "_IT", "value": 2.0}]
+        with mock.patch.object(core, "read_trade_sections",
+                               return_value=[{"rows": rows}]), \
+                mock.patch.object(core, "remove_trade_row") as remove:
+            core.delete_custom_item(self.workspace, "Lamp", self.root)
+        remove.assert_called_once_with(table, 0, -6)
+
+    def test_trades_follow_an_item_whose_mod_was_renamed(self):
+        table = self.package(self.workspace) / "Astro/Content/Globals" / (
+            core.TRADE_VALUE_TABLE_LEAF + ".uasset")
+        table.parent.mkdir(parents=True)
+        table.write_bytes(b"x")
+        rows = [{"ref": -6, "path": self.LAMP + "_IT", "value": 2.0}]
+        with mock.patch.object(core, "read_trade_sections",
+                               return_value=[{"rows": rows}]), \
+                mock.patch.object(core, "remove_trade_row") as remove, \
+                mock.patch.object(core, "add_trade_rows_bulk") as add:
+            core.move_item_trades(self.workspace, self.LAMP + "_IT",
+                                  "/Game/Mods/AOY/New/Lamp_IT", self.root)
+        remove.assert_called_once_with(table, 0, -6)
+        add.assert_called_once_with(table, 0, [{
+            "name": "Lamp_IT", "value": 2.0,
+            "path": "/Game/Mods/AOY/New/Lamp_IT/Lamp_IT"}])
+
+    def test_custom_items_are_listed_where_they_really_are(self):
+        with mock.patch.object(core, "item_display_names", return_value={}):
+            listed = core.list_item_types(self.workspace, self.root)
+        self.assertEqual([e["path"] for e in listed][0],
+                         self.LAMP + "_IT/Lamp_IT")
+        with self.assertRaisesRegex(ValueError, "ingredients"):
+            core.set_recipe_ingredients("x", "y", [
+                {"item_path": listed[0]["path"], "count": 1}])
+
+
 class UpdateRenamedItemTests(WorkspaceCase):
     def test_rebuild_after_rename_moves_the_item_to_the_new_mod_path(self):
         workspace = core.create_mod_workspace("Before", self.root)
@@ -574,7 +697,7 @@ class ExportTests(WorkspaceCase):
                                                     exist_ok=True)
         repak = self.root / "repak.exe"
         repak.write_bytes(b"")
-        with mock.patch.object(core, "_aoytrade_json", side_effect=findings), \
+        with mock.patch.object(core, "_aoytrade_json", side_effect=findings) as self.helper, \
                 mock.patch.object(core, "_run") as run:
             core.pack_pak(source, self.root / "out.pak", repak)
         return run
@@ -586,7 +709,9 @@ class ExportTests(WorkspaceCase):
             self.pack([{"value_issues": [broken]}])
 
     def test_other_mods_still_export(self):
-        self.pack([{"value_issues": []}]).assert_called_once()
+        self.pack([{"value_issues": []}, {}]).assert_called_once()
+        self.assertEqual([call.args[0] for call in self.helper.call_args_list],
+                         ["audit-assets", "link-assets"])
         self.pack(OSError("no helper")).assert_called_once()
 
 

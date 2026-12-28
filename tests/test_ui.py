@@ -523,6 +523,48 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window.mod_sync(), "client")
         self.assertIn("Client", self.window.compat_summary.text())
 
+    def test_adding_your_own_item_to_a_printer_saves_where_it_is_made(self):
+        ref = "/Game/Mods/AOY/Dots/Lamp_BP"
+        lamp = {"display_name": "My lamp", "blueprint_path": ref,
+                "item_path": "/Game/Mods/AOY/Dots/Lamp_IT/Lamp_IT",
+                "item_name": "Lamp_IT", "custom": True, "ingredients": []}
+        stock = {"display_name": "Rock", "blueprint_path": "/Game/A",
+                 "item_path": "/Game/B/B", "item_name": "Rock",
+                 "ingredients": []}
+        prep = {"vanilla_refs": {"One": ["/Game/A"], "Two": ["/Game/A"]},
+                "catalog": {"/Game/A": stock, ref: lamp},
+                "additions": {"One": [], "Two": []}, "compat_mode": False,
+                "custom_refs": {ref}, "ingredient_names": {},
+                "open_state": {"One": [dict(stock), dict(lamp)],
+                               "Two": [dict(stock)]},
+                "initial_refs": {"One": ["/Game/A", ref],
+                                 "Two": ["/Game/A"]}}
+        self.window.open_mod_workspace(self.workspace)
+
+        def click(window, text):
+            next(b for b in reversed(window.findChildren(QAbstractButton))
+                 if b.text() == text).click()
+
+        def run(window):
+            if window.windowTitle().startswith("Add Item"):
+                self.assertEqual(window.findChild(QComboBox).currentText(),
+                                 "My lamp")
+                return QDialog.Accepted
+            click(window, "Two")
+            click(window, "+ Add Item")
+            click(window, "Save")
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", run), \
+                mock.patch.object(interface.QMessageBox, "information"), \
+                mock.patch.object(core, "set_custom_item_printers") as keep, \
+                mock.patch.object(core, "set_printer_blueprints") as asset:
+            self.window._show_printer_editor(prep, ["One", "Two"])
+        keep.assert_called_once_with(self.workspace,
+                                     {"One": [ref], "Two": [ref]})
+        # The game's own printer file has no reason to change.
+        asset.assert_not_called()
+
     def test_title_and_status_sit_at_the_right_of_the_top_bar(self):
         window = self.window
         window.resize(900, 600)

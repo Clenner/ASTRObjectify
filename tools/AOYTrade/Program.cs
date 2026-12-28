@@ -535,7 +535,7 @@ if (command == "category-scan")
 
 if (command != "plants" && command != "generators"
     && command != "power-scan" && command != "research-scan"
-    && command != "catalog-scan" && command != "audit-assets"
+    && command != "catalog-scan" && command != "audit-assets" && command != "link-assets"
     && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
@@ -874,7 +874,7 @@ if (command == "object-array-set")
         rows.Add(item);
     }
     target.Value = rows.ToArray();
-    try { arrayAsset.Write(path); }
+    try { SaveAsset(arrayAsset, path); }
     catch (Exception ex)
     {
         Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
@@ -924,6 +924,30 @@ if (command == "scrap-table")
         });
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { file = path, items }));
+    return 0;
+}
+
+if (command == "link-assets")
+{
+    // Repairs files that don't list everything they use.
+    var linked = new List<string>();
+    foreach (var file in Directory.EnumerateFiles(Path.GetFullPath(args[1]),
+        "*.uasset", SearchOption.AllDirectories).ToList())
+    {
+        try
+        {
+            var linkAsset = new UAsset(file, EngineVersion.VER_UE4_27);
+            if (!linkAsset.VerifyBinaryEquality()) continue;
+            if (!LinkUsedImports(linkAsset)) continue;
+            linkAsset.Write(file);
+            linked.Add(file);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"{file}: {ex.Message}");
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { linked }));
     return 0;
 }
 
@@ -1313,7 +1337,7 @@ if (command == "soil-set")
         built.Add(rowStruct);
     }
     soilArr.Value = built.ToArray();
-    try { soilAsset.Write(path); }
+    try { SaveAsset(soilAsset, path); }
     catch (Exception ex)
     {
         Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
@@ -1555,7 +1579,7 @@ if (command == "numbers-set")
     }
     try
     {
-        numberAsset.Write(path);
+        SaveAsset(numberAsset, path);
     }
     catch (Exception ex)
     {
@@ -1650,7 +1674,7 @@ if (command == "ensure-int-batch")
     try
     {
         foreach (var pair in assets)
-            pair.Value.Write(pair.Key);
+            SaveAsset(pair.Value, pair.Key);
     }
     catch (Exception ex)
     {
@@ -1826,7 +1850,7 @@ if (command == "recipe-set")
     ingArr.Value = rows.ToArray();
     try
     {
-        recipeAsset.Write(path);
+        SaveAsset(recipeAsset, path);
     }
     catch (Exception ex)
     {
@@ -2230,7 +2254,7 @@ if (command == "trade-set-order")
 
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -2328,7 +2352,7 @@ if (command == "add-section")
     tradeMap.Value.Add(newKey, newStruct);
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -2374,7 +2398,7 @@ if (command == "remove-section")
     tradeMap.Value.Remove(victim);
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -2478,7 +2502,7 @@ if (command is "add-row" or "remove-row")
 
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -2632,7 +2656,7 @@ if (command == "add-rows")
 
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -2982,7 +3006,7 @@ if (command == "printer-set")
     refArr.Value = newValue.ToArray();
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -3105,7 +3129,7 @@ if (command == "recipe")
         }
         try
         {
-            asset.Write(path);
+            SaveAsset(asset, path);
         }
         catch (Exception ex)
         {
@@ -3181,7 +3205,7 @@ if (command == "recipe")
         ingArr.Value = dst;
         try
         {
-            asset.Write(path);
+            SaveAsset(asset, path);
         }
         catch (Exception ex)
         {
@@ -3205,7 +3229,7 @@ if (command == "recipe")
         ingArr.Value = dst;
         try
         {
-            asset.Write(path);
+            SaveAsset(asset, path);
         }
         catch (Exception ex)
         {
@@ -3275,7 +3299,7 @@ if (command == "ensure-int")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -3339,7 +3363,7 @@ if (command == "generator-power")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -3452,7 +3476,7 @@ if (command == "generator-set")
     targetArray.Value = rows.ToArray();
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -3793,7 +3817,7 @@ if (command == "mission-build")
     try
     {
         Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
-        asset.Write(output);
+        SaveAsset(asset, output);
     }
     catch (Exception ex)
     {
@@ -3908,7 +3932,7 @@ if (command == "mission-register")
     try
     {
         Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
-        asset.Write(output);
+        SaveAsset(asset, output);
     }
     catch (Exception ex)
     {
@@ -4117,7 +4141,7 @@ if (command == "plant-set")
 
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4184,7 +4208,7 @@ if (command == "add-import")
     var clsRef = EnsureClass(pkgRef, itemClassName);
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4359,7 +4383,7 @@ if (command == "item-set")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4418,7 +4442,7 @@ if (command == "item-clone")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4481,7 +4505,7 @@ if (command == "array-add-ref")
     }).ToArray();
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4517,7 +4541,7 @@ if (command == "array-clear")
     clrArr.Value = Array.Empty<PropertyData>();
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -4791,7 +4815,7 @@ if (command == "bp-add-child-slots")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -5106,7 +5130,7 @@ if (command == "bp-add-components")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -5832,7 +5856,7 @@ if (command == "bp-add-function")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -5912,7 +5936,7 @@ if (command == "bp-set-mesh")
                     }).ToArray(),
             });
     }
-    asset.Write(path);
+    SaveAsset(asset, path);
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
         file = path, parts,
@@ -6091,7 +6115,7 @@ if (command == "bp-set-prompt")
                  "TextProperty", "ObjectProperty", "ByteProperty",
              })
         asset.AddNameReference(new FString(name));
-    asset.Write(path);
+    SaveAsset(asset, path);
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
         file = path, prompt = promptText,
@@ -6267,7 +6291,7 @@ if (command == "bp-bind-signal")
         new FPackageIndex(bindingIndex));
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6332,7 +6356,7 @@ if (command == "array-remove-ref")
     rmArr.Value = keep.ToArray();
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6380,7 +6404,7 @@ if (command == "mesh-set")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6451,7 +6475,7 @@ if (command == "mesh-materials")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6513,7 +6537,7 @@ if (command == "mesh-material-set")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6582,8 +6606,8 @@ if (command == "item-link")
     }
     try
     {
-        asset.Write(path);
-        actorAsset.Write(actorPath);
+        SaveAsset(asset, path);
+        SaveAsset(actorAsset, actorPath);
     }
     catch (Exception ex)
     {
@@ -6671,7 +6695,7 @@ if (command is "get" or "set")
     }
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -6758,7 +6782,7 @@ if (command is "set-value" or "set-values")
 
     try
     {
-        asset.Write(path);
+        SaveAsset(asset, path);
     }
     catch (Exception ex)
     {
@@ -7123,6 +7147,44 @@ void CollectImports(object? node, SortedSet<int> found)
         System.Reflection.BindingFlags.Public
         | System.Reflection.BindingFlags.Instance))
         CollectImports(field.GetValue(node), found);
+}
+
+// The game only loads what an export lists before reading it, so anything a
+// property points at must be on that list or it can come out empty.
+bool LinkUsedImports(UAsset target)
+{
+    IEnumerable<FPackageIndex> Used(PropertyData? prop) => prop switch
+    {
+        ObjectPropertyData o when o.Value != null => new[] { o.Value },
+        StructPropertyData s => s.Value.SelectMany(Used),
+        ArrayPropertyData a => a.Value.SelectMany(Used), // sets as well
+        MapPropertyData m => m.Value.SelectMany(
+            kv => Used(kv.Key).Concat(Used(kv.Value))),
+        _ => Array.Empty<FPackageIndex>(),
+    };
+    bool changed = false;
+    foreach (var export in target.Exports.OfType<NormalExport>())
+    {
+        if (export.Data == null) continue;
+        var listed = export.SerializationBeforeSerializationDependencies
+            .Concat(export.CreateBeforeSerializationDependencies)
+            .Concat(export.SerializationBeforeCreateDependencies)
+            .Concat(export.CreateBeforeCreateDependencies)
+            .Select(x => x.Index).ToHashSet();
+        foreach (var used in export.Data.SelectMany(Used).ToList())
+            if (used.Index < 0 && listed.Add(used.Index))
+            {
+                export.CreateBeforeSerializationDependencies.Add(used);
+                changed = true;
+            }
+    }
+    return changed;
+}
+
+void SaveAsset(UAsset target, string file)
+{
+    LinkUsedImports(target);
+    target.Write(file);
 }
 
 void AddPreloadDep(List<FPackageIndex> list, FPackageIndex dep)

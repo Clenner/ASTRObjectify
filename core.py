@@ -859,6 +859,10 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 continue
             keep_entries.append(entry)
         if changed_plan:
+            for entry in plan["items"]:
+                if entry not in keep_entries:
+                    move_item_trades(workspace, str(entry.get("it_ref") or ""),
+                                     root=root)
             plan["items"] = keep_entries
             try:
                 write_item_plan(workspace, plan, root)
@@ -899,6 +903,13 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 set_printer_additions(workspace, printer, [], root)
             except (ValueError, OSError):
                 pass
+        # Custom items go back to where they start: the backpack printer.
+        plan = read_item_plan(workspace, root)
+        if plan["items"]:
+            for item in plan["items"]:
+                item.pop("printers", None)
+            sync_custom_item_integrator(workspace, plan, root)
+            write_item_plan(workspace, plan, root)
     # The mission plan lives beside the workspace, not in the package, so it
     # has to be cleared here as well or the reverted missions come back.
     if editor == "missions":
@@ -2977,36 +2988,23 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
             if path and path not in catalog:
                 catalog[path] = entry
 
-    # Custom items can be crafted too. They reuse their template's actor
-    # blueprint and carry their own recipe on the custom item asset.
-    try:
-        item_plan = read_item_plan(workspace_path)
-    except (ValueError, OSError):
-        item_plan = {"items": []}
-    for plan_entry in item_plan.get("items") or []:
-        class_name = str(plan_entry.get("class_name")
-                         or plan_entry.get("id") or "")
-        if not class_name:
-            continue
-        item_path = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
-        actor_path = str(plan_entry.get("pickup_actor") or "")
-        if actor_path.endswith("_C"):
-            actor_path = actor_path[:-2]
-        if not actor_path:
-            continue
-        if actor_path in catalog:
-            continue
-        catalog[actor_path] = {
-            "item_name": class_name,
-            "blueprint_name": actor_path.rsplit("/", 1)[-1],
-            "display_name": (str(plan_entry.get("display_name") or "").strip()
-                             or pretty_item_name(class_name)),
-            "blueprint_path": actor_path,
-            "item_path": item_path,
-            "recipe_file": str(plan_entry.get("asset_rel") or ""),
-            "recipe_export": str(plan_entry.get("recipe_export")
-                                 or f"Default__{class_name}_C"),
-            "ingredients": [],
+    # Printers can make this mod's own items as well.
+    custom_refs: set[str] = set()
+    for item in custom_item_outputs(workspace_path):
+        custom_refs.add(item["bp_ref"])
+        catalog[item["bp_ref"]] = {
+            "item_name": item["name"],
+            "blueprint_name": item["bp_ref"].rsplit("/", 1)[-1],
+            "display_name": item["display_name"],
+            "blueprint_path": item["bp_ref"],
+            "item_path": item["path"],
+            "recipe_file": item["asset_rel"],
+            "recipe_export": item["recipe_export"],
+            "ingredients": [{
+                "item_path": str(part.get("item_path") or ""),
+                "item_name": str(part.get("item_path") or "").rsplit("/", 1)[-1],
+                "count": part.get("count") or 1,
+            } for part in item["recipe"] if isinstance(part, dict)],
             "mod": True,
             "custom": True,
         }
@@ -3056,7 +3054,12 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
             entry["catalog_variation"] = int(info.get("variation") or 0)
             entry["catalog_base_package"] = info.get("base_package") or ""
             entry["catalog_export"] = info.get("catalog_export") or "ItemCatalogData_0"
-            entry["display_name"] = info.get("display_name") or ""
+            if not entry.get("custom"):
+                entry["display_name"] = info.get("display_name") or ""
+            elif (entry["catalog_base_package"]
+                  == str(entry.get("item_path") or "").rsplit("/", 1)[0]):
+                # An item with a row of its own names that row.
+                entry["catalog_label"] = entry["display_name"]
         else:
             entry["catalog_row"] = None
             entry["catalog_label"] = "Other"
@@ -3114,7 +3117,9 @@ def printer_editor_prep(workspace_path: str | Path | None, printers: Sequence[st
     return {
         "vanilla_refs": vanilla_refs,
         "catalog": catalog,
-        "additions": additions,
+        "additions": {name: [ref for ref in refs if ref not in custom_refs]
+                      for name, refs in additions.items()},
+        "custom_refs": custom_refs,
         "compat_mode": compat_mode,
         "open_state": open_state,
         "initial_refs": initial_refs,
@@ -3594,7 +3599,8 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
         pool = pools.get(category) or [0]
         sequence = pool[min(index, len(pool) - 1)]
         base_package = group.get("base_package") or ""
-        if base_package and sequence != group.get("base_sequence", group.get("sequence")):
+        if base_package and not _is_custom_item_path(base_package) \
+                and sequence != group.get("base_sequence", group.get("sequence")):
             write(base_package, "*", "CategorySequenceNumber", sequence)
         variations = sorted(int(entry.get("catalog_variation") or 0)
                             for _flat, entry in group.get("entries") or [])
@@ -3604,7 +3610,9 @@ def apply_printer_catalog_order(workspace_path: str | Path, printer: str,
             variations = list(range(len(variations)))
         for column, (_flat, entry) in enumerate(group.get("entries") or []):
             item_path = entry.get("item_path") or ""
-            if not item_path:
+            # A custom item's place is set in its own editor. Writing it here
+            # would also make Revert Changes delete the item's file.
+            if not item_path or _is_custom_item_path(item_path):
                 continue
             new_variation = variations[column] if column < len(variations) else column
             package = item_path.rsplit("/", 1)[0]
@@ -3898,31 +3906,87 @@ def list_item_types(workspace_path=None,
                                  or pretty_item_name(entry["name"]))
         entry["custom"] = False
 
-    if workspace_path is not None:
-        try:
-            plan = read_item_plan(workspace_path, root)
-        except (ValueError, OSError, FileNotFoundError):
-            plan = {"items": []}
-        for item in plan.get("items") or []:
-            class_name = str(item.get("class_name") or item.get("id") or "")
-            if not class_name:
-                continue
-            package = f"/Game/Items/ItemTypes/AOYCustom/{class_name}"
-            entries.append({
-                "name": class_name,
-                "package": package,
-                "path": package,
-                "display_name": (str(item.get("display_name") or "").strip()
-                                 or pretty_item_name(class_name)),
-                "custom": True,
-                "pickup_actor": str(item.get("pickup_actor") or ""),
-                "recipe_export": str(item.get("recipe_export")
-                                     or f"Default__{class_name}_C"),
-                "asset_rel": str(item.get("asset_rel") or ""),
-            })
+    for item in custom_item_outputs(workspace_path, root):
+        entries.append({
+            "name": item["name"],
+            "package": item["it_ref"],
+            "path": item["path"],
+            "display_name": item["display_name"],
+            "custom": True,
+            "recipe_export": item["recipe_export"],
+            "asset_rel": item["asset_rel"],
+        })
 
     entries.sort(key=lambda entry: entry["display_name"].casefold())
     return entries
+
+
+def custom_item_outputs(workspace_path,
+                        root: str | Path | None = None) -> list[dict]:
+    """This mod's own items, as things a printer or a trade can give."""
+    if workspace_path is None:
+        return []
+    try:
+        plan = read_item_plan(workspace_path, root)
+    except (ValueError, OSError):
+        return []
+    result = []
+    for item in plan["items"]:
+        it_ref = str(item.get("it_ref") or "").strip()
+        bp_ref = str(item.get("bp_ref") or "").strip()
+        if not it_ref or not bp_ref:
+            continue
+        name = it_ref.rsplit("/", 1)[-1]
+        result.append({
+            "name": name,
+            "display_name": (str(item.get("display_name") or "").strip()
+                             or pretty_item_name(name.removesuffix("_IT"))),
+            "path": f"{it_ref}/{name}",
+            "it_ref": it_ref,
+            "bp_ref": bp_ref,
+            "asset_rel": str(item.get("asset_rel") or ""),
+            "recipe_export": str(item.get("recipe_export")
+                                 or f"Default__{name}_C"),
+            "recipe": item.get("recipe") or [],
+        })
+    return result
+
+
+def set_custom_item_printers(workspace_path, printers: dict,
+                             root: str | Path | None = None) -> None:
+    """Choose which printers make this mod's items: {printer: [refs]}.
+
+    Refs that aren't this mod's own items are ignored. The choice is kept with
+    each item, so later item saves don't put it back in the backpack.
+    """
+    plan = read_item_plan(workspace_path, root)
+    for item in plan["items"]:
+        item["printers"] = [name for name in PRINTER_TARGETS
+                            if item.get("bp_ref") in (printers.get(name) or ())]
+    sync_custom_item_integrator(workspace_path, plan, root)
+    write_item_plan(workspace_path, plan, root)
+
+
+def move_item_trades(workspace_path, old_ref: str, new_ref: str = "",
+                     root: str | Path | None = None) -> None:
+    """Point trades for a custom item at its new place, or remove them."""
+    table = mod_game_asset(
+        workspace_path,
+        f"Astro/Content/Globals/{TRADE_VALUE_TABLE_LEAF}.uasset", root)
+    if not old_ref or not table.is_file():
+        return
+    sections = read_trade_sections(table)
+    # Last section first: emptying one can't shift those still to do.
+    for index in reversed(range(len(sections))):
+        for row in sections[index]["rows"]:
+            if row.get("path") != old_ref:
+                continue
+            if new_ref:
+                name = new_ref.rsplit("/", 1)[-1]
+                add_trade_rows_bulk(table, index, [{
+                    "name": name, "path": f"{new_ref}/{name}",
+                    "value": row["value"]}])
+            remove_trade_row(table, index, row["ref"])
 
 
 ITEM_EDITOR_FIELDS = (
@@ -4299,8 +4363,9 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
 
     Custom items are real blueprint pairs under ``/Game/Mods/AOY/<mod>/``. The
     ItemType goes into the master + known item lists and the PhysicalItem
-    blueprint goes into the backpack printer, mirroring the documented manual
-    workflow. Refsthat this plan no longer owns are pruned.
+    blueprint goes into the printers picked for it (the backpack printer until
+    the printer editor says otherwise). Refs that this plan no longer owns are
+    pruned.
     """
     workspace = _resolve_workspace(workspace_path, root)
     rebuild_integrator(workspace, root)
@@ -4316,9 +4381,15 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     it_refs = sorted({str(item.get("it_ref") or "").strip()
                       for item in plan.get("items") or []
                       if str(item.get("it_ref") or "").strip()})
-    bp_refs = sorted({str(item.get("bp_ref") or "").strip()
-                      for item in plan.get("items") or []
-                      if str(item.get("bp_ref") or "").strip()})
+    bp_refs: dict[str, list[str]] = {name: [] for name in PRINTER_TARGETS}
+    for item in plan.get("items") or []:
+        ref = str(item.get("bp_ref") or "").strip()
+        chosen = item.get("printers")
+        if not isinstance(chosen, list):
+            chosen = ["Backpack Printer"]
+        for name in chosen:
+            if ref and name in bp_refs:
+                bp_refs[name].append(ref)
 
     def merge(target: str, prop: str, refs: list[str], prefix: str) -> None:
         current = entries.get(target)
@@ -4332,13 +4403,15 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     prefix = KIT_MOD_ROOT + "/"
     merge(MASTER_ITEM_LIST, "ItemTypes", it_refs, prefix)
     merge(KNOWN_ITEM_LIST, "ItemTypes", it_refs, prefix)
-    merge(BACKPACK_RAIL, "PrinterComponent.Blueprints", bp_refs, prefix)
+    for name, refs in bp_refs.items():
+        target = PRINTER_TARGETS[name]["metadata_key"]
+        merge(target, INTEGRATOR_LIST_PROP, refs, prefix)
+        if not entries[target][INTEGRATOR_LIST_PROP]:
+            entries.pop(target)
     if not entries[MASTER_ITEM_LIST].get("ItemTypes"):
         entries.pop(MASTER_ITEM_LIST, None)
     if not entries[KNOWN_ITEM_LIST].get("ItemTypes"):
         entries.pop(KNOWN_ITEM_LIST, None)
-    if not entries[BACKPACK_RAIL].get("PrinterComponent.Blueprints"):
-        entries.pop(BACKPACK_RAIL, None)
     integrator["item_list_entries"] = entries
     data["integrator"] = integrator
     _write_json(path, data)
@@ -4543,6 +4616,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     package = (workspace / str(read_mod_metafile(workspace, root).get(
         "package_folder") or "")).resolve()
     old_folders = _custom_item_folders(package, entry)
+    old_ref = str(entry.get("it_ref") or "")
     entry.update({
         "asset_rel": built["it_rel"],
         "actor_rel": built["bp_rel"],
@@ -4566,6 +4640,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     })
     stale_folders = old_folders - _custom_item_folders(package, entry)
     if stale_folders:
+        move_item_trades(workspace, old_ref, built["it_ref"], root)
         # The mod was renamed since the last build, so the item now lives at a
         # new path: re-register it there and drop the old copy.
         sync_custom_item_integrator(workspace, plan, root)
@@ -4626,6 +4701,7 @@ def delete_custom_item(workspace_path, item_id: str,
                   if str(item.get("id")) == item_id), None)
     if entry is None:
         raise ValueError(f"No custom item named {item_id}.")
+    move_item_trades(workspace, str(entry.get("it_ref") or ""), root=root)
     metafile = read_mod_metafile(workspace, root)
     package_name = metafile.get("package_folder") or ""
     removed: list[str] = []
@@ -5287,7 +5363,8 @@ def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:
 def _is_custom_item_path(object_path) -> bool:
     """True when a path points at an item this editor created."""
     text = str(object_path or "").replace("\\", "/")
-    return "/Items/ItemTypes/AOYCustom/" in text
+    return ("/Items/ItemTypes/AOYCustom/" in text
+            or KIT_MOD_ROOT + "/" in text)
 
 
 def set_recipe_ingredients(asset_path: str | Path, export: str,
@@ -8240,6 +8317,11 @@ def pack_pak(input_directory: str | Path, output_pak: str | Path,
         clean = Path(tmp) / source.name
         shutil.copytree(source, clean, ignore=shutil.ignore_patterns("*.bak", "*.bak.*", "*~", "versions"),
                          symlinks=False)
+        try:
+            # Files saved by an older AOY can miss links the game needs.
+            _aoytrade_json("link-assets", clean, timeout=1800)
+        except (ValueError, OSError):
+            pass
         return _run([str(repak.resolve()), "pack", str(clean), str(destination),
                      "--version", version, "--compression", compression], timeout)
 
