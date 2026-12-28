@@ -529,6 +529,25 @@ class WindowTests(unittest.TestCase):
         self.assertLessEqual(wanted, set(self.labels(self.window.file_menu)))
         self.assertFalse(wanted & set(self.labels(self.window.advanced_menu)))
 
+    def test_rebuild_all_rebuilds_the_items_and_says_what_failed(self):
+        action = next(a for a in self.window.edit_menu.actions()
+                      if a.text() == "Rebuild All")
+        self.window.open_mod_workspace(self.workspace)
+        with mock.patch.object(core, "kit_available", return_value=True), \
+                mock.patch.object(core, "rebuild_custom_items",
+                                  return_value=["Lamp: no"]) as rebuild, \
+                mock.patch.object(core, "read_item_plan", side_effect=[
+                    {"items": []}, {"items": [{"id": "Lamp"}]}]), \
+                mock.patch.object(self.window, "_refresh_workspace"), \
+                mock.patch.object(interface.QMessageBox, "information") as told, \
+                mock.patch.object(interface.QMessageBox, "warning") as warned:
+            action.trigger()
+            rebuild.assert_not_called()
+            told.assert_called_once()
+            action.trigger()
+        self.assertEqual(rebuild.call_args.args[0], self.window.active_mod)
+        self.assertIn("Lamp: no", warned.call_args.args[2])
+
     def test_dots_follow_the_choice_and_the_mod_total(self):
         self.window.open_mod_workspace(self.workspace)
         self.assertEqual(self.window.mod_sync(), "none")

@@ -4841,6 +4841,42 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     return entry
 
 
+def _catalog_place(workspace: Path, entry: dict, root=None) -> dict:
+    """Where an item sits in the catalog, which only its own file knows."""
+    if entry.get("spot"):
+        return {}                       # Rebuilding puts it back there.
+    staged = mod_game_asset(workspace, str(entry.get("asset_rel") or ""), root)
+    if not staged.is_file():
+        return {}
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = Path(tmp) / "items.json"
+        listing.write_text(json.dumps([str(staged)]), encoding="utf-8")
+        content = get_extracted_game_path(root) / "Astro" / "Content"
+        found = _aoytrade_json("item-scan", content, listing, timeout=300)
+    item = next(iter(found.get("items") or []), {})
+    return {key: int(item.get(key) or 0)
+            for key in ("category_sequence", "variation_sequence")}
+
+
+def rebuild_custom_items(workspace_path, say=lambda _text: None,
+                         root: str | Path | None = None) -> list[str]:
+    """Save every custom item again as it is; returns what went wrong."""
+    workspace = _resolve_workspace(workspace_path, root)
+    items = read_item_plan(workspace, root)["items"]
+    failed = []
+    for number, entry in enumerate(items, 1):
+        name = str(entry.get("display_name") or entry.get("id"))
+        say(f"Rebuilding {name} ({number} of {len(items)}).\n"
+            "Each item takes about a minute.")
+        try:
+            update_custom_item(workspace, str(entry.get("id")),
+                               _catalog_place(workspace, entry, root), root)
+        except Exception as error:      # Unreal can fail in many ways.
+            failed.append(f"{name}: {error}")
+    return failed
+
+
 # Everything the kit build names after an item. Matching these exactly keeps
 # "Lamp" from claiming the files of "LampBig" or "Lamp_Big".
 CUSTOM_ITEM_FILE_SUFFIXES = (
@@ -6407,6 +6443,8 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "'3 7 8 4', '1 5 7 3', '2 4 8 6'):",
             "            handle.write('f ' + face + '\\n')",
             f"    body = imp(box, {q(class_name + 'Body')})",
+            # The game can't read Unreal's walking-path data and stops loading.
+            "    body.set_editor_property('has_navigation_data', False)",
             "    shapes = unreal.EditorStaticMeshLibrary",
             "    shapes.remove_collisions(body)",
             "    shapes.add_simple_collisions("
@@ -8556,7 +8594,7 @@ def install_mod_to_game(pak_path: str | Path,
 
 
 def _refuse_crashing_items(package: Path) -> None:
-    """Stop before exporting an item whose logic would crash the game."""
+    """Stop before exporting an item that would crash the game."""
     items = package / "Astro/Content/Mods/AOY"
     if not items.is_dir():
         return
@@ -8565,8 +8603,9 @@ def _refuse_crashing_items(package: Path) -> None:
     except (ValueError, OSError):
         return
     for finding in audit.get("value_issues") or []:
-        if finding.get("prop") == "Logic":
-            name = Path(str(finding.get("rel"))).stem.removesuffix("_BP")
+        if finding.get("prop") in ("Logic", "Model"):
+            name = Path(str(finding.get("rel"))).stem
+            name = name.removesuffix("_BP").removesuffix("Body")
             raise ValueError(f"{name}: {finding.get('message')}")
 
 

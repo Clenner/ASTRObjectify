@@ -30,6 +30,14 @@ class BuiltItemTests(unittest.TestCase):
         self.assertEqual(audit["failures"], [])
         self.assertEqual(audit["value_issues"], [])
 
+    def test_a_box_the_game_cannot_read_is_not_exported(self):
+        items = self.folder / "Astro/Content/Mods/AOY/M"
+        items.mkdir(parents=True)
+        for name in ("OldBody.uasset", "OldBody.uexp"):
+            shutil.copy2(DATA / name, items / name.replace("Old", "Lamp"))
+        with self.assertRaisesRegex(ValueError, "^Lamp: .*Rebuild All"):
+            core._refuse_crashing_items(self.folder)
+
 
 if __name__ == "__main__":
     unittest.main()

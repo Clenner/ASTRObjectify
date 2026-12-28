@@ -364,6 +364,56 @@ class UpdateRenamedItemTests(WorkspaceCase):
                           "/Game/Mods/AOY/Before/LampBig_IT"])
 
 
+class RebuildAllTests(WorkspaceCase):
+    def rebuild(self, *names, fail="", spot=None):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(workspace, "Mod", *names)
+        if spot:
+            plan = core.read_item_plan(workspace, self.root)
+            plan["items"][0]["spot"] = spot
+            core.write_item_plan(workspace, plan, self.root)
+        self.specs, self.said = {}, []
+
+        def build(ws, name, spec, _root=None):
+            if name == fail:
+                raise OSError("Unreal said no")
+            self.specs[name] = spec
+            return self.stage_item(ws, name, "Mod")
+
+        def scan(command, _content, listing, **_kwargs):
+            self.assertEqual(command, "item-scan")
+            files = json.loads(Path(listing).read_text(encoding="utf-8"))
+            return {"items": [{"file": f, "category_sequence": 7,
+                               "variation_sequence": 2} for f in files]}
+
+        with mock.patch.object(core, "build_kit_item", build), \
+                mock.patch.object(core, "_write_spot"), \
+                mock.patch.object(core, "_aoytrade_json", side_effect=scan):
+            failed = core.rebuild_custom_items(
+                workspace, self.said.append, self.root)
+        self.entries = core.read_item_plan(workspace, self.root)["items"]
+        return failed
+
+    def test_every_item_is_rebuilt_where_it_was_in_the_catalog(self):
+        self.assertEqual(self.rebuild("Lamp", "Rock"), [])
+        self.assertEqual([(n, s["category_sequence"], s["variation_sequence"])
+                          for n, s in self.specs.items()],
+                         [("Lamp", 7, 2), ("Rock", 7, 2)])
+        self.assertIn("Lamp (1 of 2)", self.said[0])
+        self.assertIn("Rock (2 of 2)", self.said[1])
+
+    def test_a_place_picked_in_the_printer_editor_stays(self):
+        spot = {"category": "/Game/C", "category_sequence": 3,
+                "variation_sequence": 0, "base_item": None}
+        self.rebuild("Lamp", spot=spot)
+        self.assertEqual(self.entries[0]["spot"], spot)
+
+    def test_one_broken_item_does_not_stop_the_others(self):
+        self.assertEqual(self.rebuild("Lamp", "Rock", fail="Lamp"),
+                         ["Lamp: Unreal said no"])
+        self.assertEqual(list(self.specs), ["Rock"])
+
+
 class UndoTests(WorkspaceCase):
     def edited_then_changed(self, priority, version):
         workspace = core.create_mod_workspace("Mod", self.root)
@@ -558,6 +608,13 @@ class KitBuildTests(WorkspaceCase):
             self.assertIn(line, script)
         self.assertNotIn("AOY Item", core._kit_item_script(
             "/Game/Mods/AOY/Mod", "Lamp", spec, "result.json"))
+
+    def test_the_invisible_box_has_no_walking_path_data(self):
+        script = core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp",
+            {"mesh_object": "/Game/Models/Rock/Rock"}, "result.json")
+        off = script.index("body.set_editor_property('has_navigation_data', False)")
+        self.assertLess(off, script.index("save_packages([body."))
 
     def test_size_pickup_and_subtitle_are_remembered(self):
         workspace = core.create_mod_workspace("Sizes", self.root)
@@ -938,6 +995,12 @@ class ExportTests(WorkspaceCase):
 
     def test_an_item_that_would_crash_the_game_is_not_exported(self):
         broken = {"rel": "M/A_BP.uasset", "prop": "Logic",
+                  "message": "Open the item and press Save Item."}
+        with self.assertRaisesRegex(ValueError, "A: .*Save Item"):
+            self.pack([{"value_issues": [broken]}])
+
+    def test_an_item_with_a_broken_model_is_not_exported(self):
+        broken = {"rel": "M/A_BP.uasset", "prop": "Model",
                   "message": "Open the item and press Save Item."}
         with self.assertRaisesRegex(ValueError, "A: .*Save Item"):
             self.pack([{"value_issues": [broken]}])

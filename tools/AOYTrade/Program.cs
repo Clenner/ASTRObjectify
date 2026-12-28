@@ -53,6 +53,8 @@ string path = Path.GetFullPath(args[1]);
 const int FunctionTailSize = 8;
 // And how many follow every model part: how many LODs were painted by hand.
 const int ModelTailSize = 4;
+// All the game reads of a model's walking-path data.
+const int WalkingPathTailSize = 32;
 
 if (command == "reflect")
 {
@@ -1047,16 +1049,22 @@ if (command == "audit-assets")
                 && (function.Extras?.Length ?? 0) < FunctionTailSize)
                 valueIssues.Add(new { rel, prop = "Logic", value = 0,
                     message = "This item's logic was saved by an older AOY and "
-                        + "crashes the game. Open the item and press Save "
-                        + "Item." });
+                        + "crashes the game. Press Edit > Rebuild All." });
             if (export.ClassIndex.IsImport()
                 && export.ClassIndex.ToImport(auditAsset).ObjectName.ToString()
                     == "StaticMeshComponent"
                 && ((export as NormalExport)?.Extras?.Length ?? 0) < ModelTailSize)
                 valueIssues.Add(new { rel, prop = "Model", value = 0,
                     message = "This item's model was saved by an older AOY and "
-                        + "crashes the game. Open the item and press Save "
-                        + "Item." });
+                        + "crashes the game. Press Edit > Rebuild All." });
+            if (export is NormalExport walk && walk.Data?.Count == 0
+                && walk.ClassIndex.IsImport()
+                && walk.ClassIndex.ToImport(auditAsset).ObjectName.ToString()
+                    == "NavCollision"
+                && (walk.Extras?.Length ?? 0) != WalkingPathTailSize)
+                valueIssues.Add(new { rel, prop = "Model", value = 0,
+                    message = "This model holds walking-path data that "
+                        + "crashes the game. Press Edit > Rebuild All." });
             if (export is NormalExport normal && normal.Data != null)
             {
                 foreach (var prop in normal.Data)

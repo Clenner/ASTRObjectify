@@ -764,6 +764,8 @@ class AOYWindow(QMainWindow):
         self.edit_menu.addSeparator()
         add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
                    QStyle.SP_FileDialogDetailedView)
+        add_action(self.edit_menu, "Rebuild All", self.rebuild_all,
+                   QStyle.SP_BrowserReload)
         add_action(self.edit_menu, "Refresh Workspace", self._refresh_workspace,
                    QStyle.SP_BrowserReload)
 
@@ -5566,6 +5568,40 @@ class AOYWindow(QMainWindow):
                 "AOY still could not read that Astro.uproject. Pick the one "
                 "inside the ModdingKit folder (for example "
                 "Astroneer Modding\\ModdingKit-master\\Astro.uproject).")
+
+    def rebuild_all(self) -> None:
+        """Save every custom item again, so AOY's latest fixes reach them."""
+        if self.active_mod is None:
+            return
+        try:
+            items = core.read_item_plan(self.active_mod).get("items") or []
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Read Items", str(exc))
+            return
+        if not items:
+            QMessageBox.information(self, "Rebuild All",
+                                    "This mod has no items of your own yet.")
+            return
+        if not core.kit_available() and not self._locate_kit_project():
+            return
+        self._backup_before_save("Rebuild All")
+        try:
+            failed = loading.run(
+                self, "Rebuilding your items...",
+                lambda say: core.rebuild_custom_items(self.active_mod, say),
+                talks=True)
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Rebuild", str(exc))
+            return
+        self._refresh_workspace()
+        if failed:
+            QMessageBox.warning(self, "Some Items Were Not Rebuilt",
+                                "\n\n".join(failed))
+        else:
+            QMessageBox.information(
+                self, "Rebuild All",
+                "All your items are rebuilt.\n\n"
+                "Use File > Export... to try them in the game.")
 
     def _item_builder(self, item_id: str | None = None) -> None:
         """Create a custom item, or edit one that already exists."""
