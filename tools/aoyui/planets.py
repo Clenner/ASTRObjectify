@@ -42,6 +42,10 @@ PLANETS = {
     "Atrox": ("#6f7f2a", ("#4f9a34", "#8f6a2c", "#a7c23a", "#6b4a3c",
                           "#5fae3a"),
               "blobs", "#dcd069", "#9a8f3c", "#d8f07a"),
+    # From the game's own colours for it; its storms are dark and glow pink.
+    "Aeoluz": ("#3d8a6c", ("#6860ca", "#7f7bc2", "#3fae8c", "#d15a45",
+                           "#e0813f", "#ed7eb4", "#47a5a8"),
+               "storms", "#3a2036", "#ff4f8b", "#ff8fc4"),
 }
 
 
@@ -74,9 +78,9 @@ def _shapes(name: str):
                        for i in range(sides)], pick.choice(land), 0
 
     lines = []
-    if cover in ("clouds", "blobs"):
-        big = 1.5 if cover == "blobs" else 1.0
-        for _ in range(150 if cover == "clouds" else 110):
+    if cover in ("clouds", "blobs", "storms"):
+        big = 1.0 if cover == "clouds" else 1.5
+        for _ in range({"clouds": 150, "blobs": 110, "storms": 34}[cover]):
             lon, lat = _spot(pick)
             heading = pick.uniform(0, math.tau)
             points = []

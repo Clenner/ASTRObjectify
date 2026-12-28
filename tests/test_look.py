@@ -53,14 +53,34 @@ class LookTests(unittest.TestCase):
 
     def test_every_planet_looks_different(self):
         shots = {name: shot(self.backdrop(planet=name))
-                 for name in (*theme.PLANETS, "")}
-        self.assertEqual(len(shots), 8)
+                 for name in (*theme.PLANETS, theme.PLATFORM, "")}
+        self.assertIn("Aeoluz", shots)
         names = list(shots)
         for i, first in enumerate(names):
             for second in names[i + 1:]:
                 self.assertGreater(
                     np.abs(shots[first] - shots[second]).mean(), 1,
                     (first, second))
+
+    def test_the_platform_turns_smoothly_over_the_planet_it_orbits(self):
+        orbits = [shot(self.backdrop(planet=theme.PLATFORM, orbiting=name))
+                  for name in ("Glacio", "Calidor")]
+        self.assertGreater(np.abs(orbits[0] - orbits[1]).mean(), 1)
+        view = self.backdrop(planet=theme.PLATFORM)
+        frames = []
+        for _ in range(6):
+            frames.append(shot(view))
+            view.advance(view.FRAME / 1000)
+        moves = [np.abs(b - a).mean() for a, b in zip(frames, frames[1:])]
+        self.assertGreater(min(moves), 0)
+        self.assertLess(max(moves), 2.0 * min(moves))
+
+    def test_the_platform_only_orbits_real_planets(self):
+        look = theme.Look(planet=theme.PLATFORM, orbiting="Atrox")
+        self.assertEqual(theme.Look.load(look.dump()), look)
+        for bad in (theme.PLATFORM, "", "Earth"):
+            stored = theme.Look(planet=theme.PLATFORM, orbiting=bad).dump()
+            self.assertEqual(theme.Look.load(stored).orbiting, "Sylva")
 
     def test_chosen_colours_reach_the_stylesheet(self):
         theme.apply(theme.Look(accent="#12ab34", background="#203040"))
@@ -122,6 +142,15 @@ class AppearanceWindowTests(unittest.TestCase):
         window.reject()
         self.assertEqual(theme.current(), theme.Look())
         self.assertIsNone(self.settings.value(theme.SETTING))
+
+    def test_what_the_platform_orbits_can_be_picked(self):
+        window = appearance.AppearanceDialog(self.settings)
+        self.assertTrue(window.orbiting.isHidden())
+        window.planet.setCurrentText(theme.PLATFORM)
+        self.assertFalse(window.orbiting.isHidden())
+        window.orbiting.setCurrentText("Aeoluz")
+        self.assertEqual((theme.current().planet, theme.current().orbiting),
+                         (theme.PLATFORM, "Aeoluz"))
 
     def test_a_preset_keeps_the_chosen_planet(self):
         window = appearance.AppearanceDialog(self.settings)

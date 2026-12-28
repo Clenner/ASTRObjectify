@@ -152,7 +152,8 @@ home screen they are under **Settings**). Sound effects and animations can be
 turned off under **View**.
 
 **View &rarr; Appearance...** changes the app's look: colour presets or your own
-colours, which planet turns on the home screen and how fast, stars, or a
+colours, which planet turns on the home screen and how fast (or the Megatech Orbital
+Platform, with a planet of your choice behind it), stars, or a
 picture of your own as the background. **While loading** swaps the loading bar
 for a 10&times;10 grid of dots, with either a circle wandering over them or a
 set of changing animations.

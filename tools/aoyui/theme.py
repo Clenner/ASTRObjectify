@@ -10,6 +10,7 @@ from pathlib import Path
 from string import Template
 
 import effects
+import orbital
 from planets import PLANETS, Ball
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
@@ -24,6 +25,9 @@ LOADERS = {"bar": "Bar", "circle": "Dots: wandering circle",
            "shapes": "Dots: changing animations"}
 
 
+PLATFORM = "Megatech Orbital Platform"      # Shown in place of a planet.
+
+
 @dataclass(frozen=True)
 class Look:
     """Everything the Appearance window can change."""
@@ -35,7 +39,8 @@ class Look:
     sky_top: str = "#0c1020"
     sky_middle: str = "#1a2140"
     sky_bottom: str = "#33284e"
-    planet: str = "Sylva"       # Empty for no planet.
+    planet: str = "Sylva"       # Empty for no planet; or PLATFORM.
+    orbiting: str = "Sylva"     # The planet behind the platform.
     spin: int = 30              # 0 (still) to 100.
     stars: bool = True
     picture: str = ""           # Path of a picture shown instead of the sky.
@@ -63,7 +68,10 @@ class Look:
                 if not QColor.isValidColorName(value):
                     continue
                 value = QColor(value).name()
-            elif field.name == "planet" and value and value not in PLANETS:
+            elif (field.name == "planet"
+                  and value not in ("", PLATFORM, *PLANETS)):
+                continue
+            elif field.name == "orbiting" and value not in PLANETS:
                 continue
             elif field.name == "loader" and value not in LOADERS:
                 continue
@@ -475,7 +483,7 @@ class SpaceBackdrop(QWidget):
             center, radius = self._planet_place()
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
-            air = QColor(PLANETS[look.planet][5])
+            air = QColor(PLANETS[self._ball_name(look)][5])
             glow = QRadialGradient(center, radius * 1.25)
             air.setAlpha(130)
             glow.setColorAt(0.78, air)
@@ -503,8 +511,16 @@ class SpaceBackdrop(QWidget):
                 painter.drawEllipse(QPointF(drift * width, y * height),
                                     size, size)
         if look.planet:
-            self._paint_planet(painter, look.planet, *self._planet_place())
+            center, radius = self._planet_place()
+            self._paint_planet(painter, self._ball_name(look), center, radius)
+            if look.planet == PLATFORM:
+                orbital.draw(painter, center + QPointF(-0.55, 0.12) * radius,
+                             radius * 1.15, self._turn)
         painter.end()
+
+    @staticmethod
+    def _ball_name(look: Look) -> str:
+        return look.orbiting if look.planet == PLATFORM else look.planet
 
     def _planet_place(self) -> tuple[QPointF, float]:
         """Centre and radius, on whole pixels so no smoothing is needed."""

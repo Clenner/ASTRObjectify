@@ -51,12 +51,18 @@ class AppearanceDialog(QDialog):
         self._row(grid, 2, "Home screen", *self._color_buttons(SKY_COLORS))
 
         self.planet = QComboBox()
-        self.planet.addItems([*theme.PLANETS, NO_PLANET])
+        self.planet.addItems([*theme.PLANETS, theme.PLATFORM, NO_PLANET])
         self.planet.currentTextChanged.connect(
             lambda name: self._change(planet="" if name == NO_PLANET else name))
         self.stars = QCheckBox("Stars")
         self.stars.toggled.connect(lambda on: self._change(stars=on))
-        self._row(grid, 3, "Planet", self.planet, self.stars)
+        self.orbiting = QComboBox()
+        self.orbiting.addItems(list(theme.PLANETS))
+        self.orbiting.currentTextChanged.connect(
+            lambda name: self._change(orbiting=name))
+        self.around = QLabel("orbiting")
+        self._row(grid, 3, "Planet", self.planet, self.around, self.orbiting,
+                  self.stars)
         self.spin = self._slider("spin")
         self._row(grid, 4, "Turning speed", self.spin)
 
@@ -138,6 +144,9 @@ class AppearanceDialog(QDialog):
                 f"background:{color}; color:{theme.readable(color, color, 9)};"
                 f" border:1px solid {theme.tone('line')};")
         self.planet.setCurrentText(look.planet or NO_PLANET)
+        self.orbiting.setCurrentText(look.orbiting)
+        for widget in (self.around, self.orbiting):
+            widget.setVisible(look.planet == theme.PLATFORM)
         self.stars.setChecked(look.stars)
         self.spin.setValue(look.spin)
         self.spin.setEnabled(bool(look.planet))
