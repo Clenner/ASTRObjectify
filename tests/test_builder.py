@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui")]
 
 from PySide6.QtCore import QEvent, QSettings, QTimer  # noqa: E402
-from PySide6.QtGui import QAction, QPixmap  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit,  # noqa: E402
                                QListWidget, QMessageBox, QProgressBar, QWidget)
@@ -203,6 +203,40 @@ class BuilderTests(unittest.TestCase):
                 "logic": entry["logic"], "connectors": entry["connectors"],
                 "paint": entry["paint"]}.items():
             self.assertEqual(changes[key], wanted, key)
+
+    def test_the_icon_and_its_background_can_be_colored(self):
+        entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                 "display_name": "Lamp", "icon": ICON, "catalog_mesh": MESH}
+        window = self.make(entry, {"name_text": "Lamp",
+                                   "square_background": False})
+        self.assertEqual((window.icon_color, window.icon_background),
+                         ("#ffffff", ""))
+        with mock.patch.object(itembuilder.QColorDialog, "getColor",
+                               side_effect=[QColor("#ff8800"),
+                                            QColor("#112233"), QColor()]):
+            window.pick_icon_color()
+            window.pick_icon_background()
+            window.pick_icon_color()            # Closed without picking.
+        self.assertTrue(window.icon_tab.isChecked())
+        window.save()
+        changes = self.built[0][1]["changes"]
+        self.assertEqual((changes["icon_color"], changes["icon_background"],
+                          changes["square_icon_background"]),
+                         ("#ff8800", "#112233", True))
+        again = self.make({**entry, **changes}, {"name_text": "Lamp"})
+        self.assertEqual((again.icon_color, again.icon_background),
+                         ("#ff8800", "#112233"))
+        again.set_badge(background="")
+        self.assertFalse(again.changes()["square_icon_background"])
+
+    def test_the_badge_picture_uses_both_colors(self):
+        icon = QPixmap(32, 32)
+        icon.fill(QColor("white"))
+        shown = itembuilder.badge_picture(icon, "#ff0000", "#0000ff").toImage()
+        side = shown.width()
+        self.assertEqual(shown.pixelColor(side // 2, side // 2).name(), "#ff0000")
+        self.assertEqual(shown.pixelColor(side // 2, 6).name(), "#0000ff")
+        self.assertEqual(shown.pixelColor(0, 0).alpha(), 0)
 
     def test_the_saved_choices_show_even_if_the_built_item_lost_them(self):
         entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",

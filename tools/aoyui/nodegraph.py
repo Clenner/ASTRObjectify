@@ -160,7 +160,8 @@ HELP = {
         "Toggle",
         "A switch. Pick whether it starts on (true) or off (false); each time "
         "the white arrow reaches it, it flips. Plug 'Is on' into an If to do something only "
-        "while it's on."),
+        "while it's on. With Save state, it is remembered when the game is "
+        "saved, along with the power your IOs were moving."),
     "io": (
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
@@ -525,7 +526,7 @@ class NodeItem(QGraphicsObject):
             "math": 1,
             "bool": 1,
             "cmp": 1,
-            "toggle": 1,
+            "toggle": 2,
         }.get(self.control, 0)
         self.controls_top = (self.port_top + self.row_count * ROW_H
                              + (6.0 if control_rows else 0.0))
@@ -620,6 +621,12 @@ class NodeItem(QGraphicsObject):
             self.start_combo.addItem("Starts off", False)
             self.start_combo.addItem("Starts on", True)
             self._add_control(scene, self.start_combo, 10, self._row_y(0), w)
+            self.save_check = QCheckBox("Save state")
+            self.save_check.setChecked(True)
+            self.save_check.setToolTip(
+                "On: it is still on or off after the game is saved and loaded.\n"
+                "Off: it goes back to how it starts.")
+            self._add_control(scene, self.save_check, 10, self._row_y(1), w)
         elif self.control == "io":
             self._build_io_widget(scene, row=0)
             self.mode_combo = NodeCombo()
@@ -770,7 +777,8 @@ class NodeItem(QGraphicsObject):
         if self.control in ("math", "bool", "cmp"):
             return {"op": self.op_combo.currentData()}
         if self.control == "toggle":
-            return {"starts_on": bool(self.start_combo.currentData())}
+            return {"starts_on": bool(self.start_combo.currentData()),
+                    "save_state": self.save_check.isChecked()}
         if self.control == "io":
             return {"io_id": self.current_io_id(),
                     "io_mode": self.mode_combo.currentData()}
@@ -803,6 +811,7 @@ class NodeItem(QGraphicsObject):
                 self.op_combo.setCurrentIndex(index)
         elif self.control == "toggle":
             self.start_combo.setCurrentIndex(1 if data.get("starts_on") else 0)
+            self.save_check.setChecked(data.get("save_state") is not False)
         elif self.control == "io":
             if "io_id" in data:
                 target = str(data.get("io_id") or "").strip()

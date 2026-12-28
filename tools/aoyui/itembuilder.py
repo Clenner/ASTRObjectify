@@ -10,13 +10,13 @@ import theme
 from modelview import PreviewBox, game_icon
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
-                               QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
+                               QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea,
-                               QSpinBox, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
 PICTURE = 64
 START = "Astro/Content/Items/ItemTypes/Components/Beacon.uasset"
@@ -252,6 +252,33 @@ class Card(QPushButton):
         QTimer.singleShot(0, self, self._fit)
 
 
+def badge_picture(icon: QPixmap, color: str, background: str) -> QPixmap:
+    """An icon the way the game shows it next to an item's name."""
+    side = 256
+    inner = round(side * (0.7 if background else 1.0))
+    tinted = icon.scaled(inner, inner, Qt.KeepAspectRatio,
+                         Qt.SmoothTransformation)
+    shape = tinted.copy()
+    painter = QPainter(tinted)
+    painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+    painter.fillRect(tinted.rect(), QColor(color))
+    painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    painter.drawPixmap(0, 0, shape)
+    painter.end()
+    shown = QPixmap(side, side)
+    shown.fill(Qt.transparent)
+    painter = QPainter(shown)
+    painter.setRenderHint(QPainter.Antialiasing)
+    if background:
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(background))
+        painter.drawRoundedRect(shown.rect(), 44, 44)
+    painter.drawPixmap((side - tinted.width()) // 2,
+                       (side - tinted.height()) // 2, tinted)
+    painter.end()
+    return shown
+
+
 class ItemBuilder(QDialog):
     """Makes or edits a custom item.
 
@@ -385,6 +412,28 @@ class ItemBuilder(QDialog):
         cards.addWidget(self.model_card, 1)
         cards.addWidget(self.icon_card, 1)
         form.addLayout(cards)
+        self.color_button = QPushButton("Icon Color")
+        self.color_button.setToolTip("The color of the picture next to your "
+                                     "item's name")
+        self.back_button = QPushButton("Icon Background")
+        self.back_button.setToolTip("The color behind that picture")
+        color_menu, back_menu = QMenu(self), QMenu(self)
+        color_menu.addAction("Pick a Color...", self.pick_icon_color)
+        color_menu.addAction("Keep the Icon's Own Colors",
+                             lambda: self.set_badge(color="#ffffff"))
+        back_menu.addAction("Pick a Color...", self.pick_icon_background)
+        back_menu.addAction("No Background",
+                            lambda: self.set_badge(background=""))
+        self.color_button.setMenu(color_menu)
+        self.back_button.setMenu(back_menu)
+        for button in (self.color_button, self.back_button):
+            # Share the row evenly instead of widening the form.
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        badge = QHBoxLayout()
+        badge.setSpacing(10)
+        badge.addWidget(self.color_button, 1)
+        badge.addWidget(self.back_button, 1)
+        form.addLayout(badge)
 
         heading("How big is it?")
         self.size_box = QComboBox()
@@ -432,7 +481,6 @@ class ItemBuilder(QDialog):
                                           "same place")):
             box.setRange(0, 9999)
             box.setToolTip(words)
-        self.square = QCheckBox("Show a square behind the icon")
         self.internal = QLineEdit()
         self.internal.setToolTip("What the game calls it behind the scenes. "
                                  "It is made from the name for you.")
@@ -442,7 +490,6 @@ class ItemBuilder(QDialog):
         rows.addRow("Catalog page:", self.page)
         rows.addRow("Place on the page:", self.place)
         rows.addRow("Place in its group:", self.variant)
-        rows.addRow("Icon:", self.square)
         rows.addRow("Internal name:", self.internal)
         extra.hide()
 
@@ -494,7 +541,7 @@ class ItemBuilder(QDialog):
         first = next((i for i in items if i.get("asset_rel") == START), None)
         if first is None:
             first = next((i for i in items if i.get("catalog_mesh")), {})
-        self.square.setChecked(bool(first.get("square_background", True)))
+        self._badge_from(first.get("square_background", True))
         self.icon = str(first.get("icon_path") or "")
         self.mesh = str(first.get("catalog_mesh") or "")
         self._renamed(self.name.text())
@@ -514,7 +561,7 @@ class ItemBuilder(QDialog):
 
     def _fill(self, item: dict) -> None:
         self.description.setPlainText(str(item.get("description_text") or ""))
-        self.square.setChecked(bool(item.get("square_background")))
+        self._badge_from(item.get("square_background"))
         self.page.setCurrentIndex(
             max(0, self.page.findData(str(item.get("category") or ""))))
         self.place.setValue(int(item.get("category_sequence") or 0))
@@ -534,6 +581,7 @@ class ItemBuilder(QDialog):
         self.movable.setChecked(entry.get("movable") is not False)
         self.internal.setText(str(entry.get("class_name")
                                   or entry.get("id") or ""))
+        self._badge_from(item.get("square_background"), entry)
         self.icon_file = str(entry.get("icon_source") or "")
         self.mesh_file = str(entry.get("mesh_source") or "")
         if not self.mesh_file:
@@ -653,19 +701,59 @@ class ItemBuilder(QDialog):
             ", ".join(parts) if parts else
             "Nothing yet. It will be an item you can carry and place.")
 
+    def _badge_from(self, square, entry: dict | None = None) -> None:
+        self.icon_color, self.icon_background = core.badge_colors(
+            {"square_icon_background": bool(square),
+             "icon_color": (entry or {}).get("icon_color"),
+             "icon_background": (entry or {}).get("icon_background")})
+        self._show_badge()
+
+    def _show_badge(self) -> None:
+        for button, color in ((self.color_button, self.icon_color),
+                              (self.back_button, self.icon_background)):
+            swatch = QPixmap(16, 16)
+            swatch.fill(QColor(color) if color else Qt.transparent)
+            painter = QPainter(swatch)
+            painter.setPen(QColor("#808080"))
+            painter.drawRect(0, 0, 15, 15)
+            if not color:
+                painter.drawLine(0, 15, 15, 0)
+            painter.end()
+            button.setIcon(QIcon(swatch))
+
+    def set_badge(self, color: str | None = None,
+                  background: str | None = None) -> None:
+        if color is not None:
+            self.icon_color = color
+        if background is not None:
+            self.icon_background = background
+        self._show_badge()
+        self.show_icon()
+
+    def pick_icon_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self.icon_color), self,
+                                       "Icon Color")
+        if chosen.isValid():
+            self.set_badge(color=chosen.name())
+
+    def pick_icon_background(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self.icon_background or "#ffffff"), self, "Icon Background")
+        if chosen.isValid():
+            self.set_badge(background=chosen.name())
+
     # ---- preview -----------------------------------------------------
     def show_icon(self) -> None:
         self._preview_number += 1       # Ignore a model still being loaded.
         self.icon_tab.setChecked(True)
         self.show_slow.hide()
-        if self.icon_file:
-            self.preview.set_resolved(self.icon_file, True)
-            return
-        picture = game_icon(self.icon)
+        picture = (QPixmap(self.icon_file) if self.icon_file
+                   else game_icon(self.icon))
         if picture.isNull():
             self.preview.setText("No icon yet. Click the Icon card to pick one.")
         else:
-            self.preview.show_picture(picture)
+            self.preview.show_picture(badge_picture(
+                picture, self.icon_color, self.icon_background))
 
     def show_model(self) -> None:
         self._preview_number += 1
@@ -722,7 +810,9 @@ class ItemBuilder(QDialog):
             "movable": self.movable.isChecked(),
             "icon": self.icon,
             "icon_source": self.icon_file,
-            "square_icon_background": self.square.isChecked(),
+            "square_icon_background": bool(self.icon_background),
+            "icon_color": self.icon_color,
+            "icon_background": self.icon_background,
             "category": str(self.page.currentData() or ""),
             "category_sequence": self.place.value(),
             "variation_sequence": self.variant.value(),

@@ -5376,9 +5376,42 @@ if (command == "bp-add-function")
         };
     }
 
+    // The power an item gives or takes is not saved by the game, so it is kept
+    // in a number of the item's own.
+    UAssetAPI.Kismet.Bytecode.KismetExpression SavedPower()
+    {
+        asset.AddNameReference(new FString("AOYPower"));
+        asset.AddNameReference(new FString("FloatProperty"));
+        var known = classExport.LoadedProperties
+            ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+        if (known.All(p => p.Name.ToString() != "AOYPower"))
+            classExport.LoadedProperties = known.Append(
+                new UAssetAPI.FieldTypes.FGenericProperty
+                {
+                    SerializedType = new FName(asset, "FloatProperty"),
+                    Name = new FName(asset, "AOYPower"),
+                    Flags = EObjectFlags.RF_Public
+                        | EObjectFlags.RF_LoadCompleted,
+                    ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                    ElementSize = 4,
+                    PropertyFlags = EPropertyFlags.CPF_Edit
+                        | EPropertyFlags.CPF_BlueprintVisible
+                        | EPropertyFlags.CPF_DisableEditOnInstance
+                        | EPropertyFlags.CPF_SaveGame,
+                    RepNotifyFunc = new FName(asset, "None"),
+                    BlueprintReplicationCondition =
+                        UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                }).ToArray();
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, "AOYPower"),
+        };
+    }
+
     // A true/false variable on the item itself, saved with the game. It starts
     // out false.
     var switchesOn = new HashSet<string>();
+    var switchesUnsaved = new HashSet<string>();
     UAssetAPI.Kismet.Bytecode.KismetExpression Switch(string name)
     {
         asset.AddNameReference(new FString(name));
@@ -5399,7 +5432,8 @@ if (command == "bp-add-function")
                     PropertyFlags = EPropertyFlags.CPF_Edit
                         | EPropertyFlags.CPF_BlueprintVisible
                         | EPropertyFlags.CPF_DisableEditOnInstance
-                        | (name.StartsWith("AOYShown", StringComparison.Ordinal)
+                        | (switchesUnsaved.Contains(name)
+                            || name.StartsWith("AOYShown", StringComparison.Ordinal)
                             ? EPropertyFlags.CPF_Transient
                             : EPropertyFlags.CPF_SaveGame),
                     RepNotifyFunc = new FName(asset, "None"),
@@ -5433,6 +5467,30 @@ if (command == "bp-add-function")
             new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
 
     var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+
+    void SetPower(UAssetAPI.Kismet.Bytecode.KismetExpression amount)
+    {
+        var powerCall = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        {
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                "/Script/Astro", "PowerComponent",
+                "SetNetPowerOutput")),
+            Parameters = new[] { amount },
+        };
+        asset.AddNameReference(new FString(
+            "CallFunc_SetNetPowerOutput_ReturnValue"));
+        var tempPath = new FFieldPath(
+            new[] { new FName(asset,
+                "CallFunc_SetNetPowerOutput_ReturnValue") },
+            new FPackageIndex(classIndex), asset.Exports.Count);
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = PowerComponent(),
+            Offset = (uint)SizeOf(asset, powerCall),
+            RValuePointer = new KismetPropertyPointer(tempPath),
+            ContextExpression = powerCall,
+        });
+    }
     var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
                          int target)>();
 
@@ -5759,6 +5817,8 @@ if (command == "bp-add-function")
                     ContextExpression = show,
                 });
             }
+            else if (op.TryGetProperty("power_restore", out _))
+                SetPower(SavedPower());
             else if (op.TryGetProperty("power_set", out var powerSet))
             {
                 var amount = BuildExpr(powerSet.GetProperty("amount"));
@@ -5769,26 +5829,17 @@ if (command == "bp-add-function")
                 if (take)
                     amount = MathCall("Multiply_FloatFloat", amount,
                         FloatConst(-1f));
-                var powerCall = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                if (powerSet.TryGetProperty("keep", out _))
                 {
-                    StackNode = new FPackageIndex(EnsureFunctionImport(
-                        "/Script/Astro", "PowerComponent",
-                        "SetNetPowerOutput")),
-                    Parameters = new[] { amount },
-                };
-                asset.AddNameReference(new FString(
-                    "CallFunc_SetNetPowerOutput_ReturnValue"));
-                var tempPath = new FFieldPath(
-                    new[] { new FName(asset,
-                        "CallFunc_SetNetPowerOutput_ReturnValue") },
-                    new FPackageIndex(classIndex), asset.Exports.Count);
-                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
-                {
-                    ObjectExpression = PowerComponent(),
-                    Offset = (uint)SizeOf(asset, powerCall),
-                    RValuePointer = new KismetPropertyPointer(tempPath),
-                    ContextExpression = powerCall,
-                });
+                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+                    {
+                        Value = Pointer(classIndex, "AOYPower"),
+                        Variable = SavedPower(),
+                        Expression = amount,
+                    });
+                    amount = SavedPower();
+                }
+                SetPower(amount);
             }
             else if (op.TryGetProperty("call", out var call))
             {
@@ -5821,6 +5872,9 @@ if (command == "bp-add-function")
         if (doc.RootElement.TryGetProperty("switches_on", out var startOn))
             foreach (var name in startOn.EnumerateArray())
                 switchesOn.Add(name.GetString() ?? "");
+        if (doc.RootElement.TryGetProperty("switches_unsaved", out var unsaved))
+            foreach (var name in unsaved.EnumerateArray())
+                switchesUnsaved.Add(name.GetString() ?? "");
         if (doc.RootElement.TryGetProperty("ops", out var opsEl))
             EmitOps(opsEl);
     }
@@ -6068,6 +6122,76 @@ if (command == "mesh-bounds")
     return 0;
 }
 
+// Lets an item's cable plugs carry power: tells the game to make a power node
+// for the item and to tie it to the item's ActorStreamingPowerNode component.
+if (command == "bp-add-power-node")
+{
+    var link = asset.Exports.OfType<NormalExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == "EntityLinkComponent");
+    if (link == null)
+    {
+        Console.Error.WriteLine("The item can't be linked to a power node.");
+        return 4;
+    }
+    FName Named(string name)
+    {
+        asset.AddNameReference(new FString(name));
+        return new FName(asset, name);
+    }
+    foreach (var name in new[] { "ArrayProperty", "StructProperty",
+                                 "NameProperty", "ObjectProperty" })
+        Named(name);
+    var node = EnsureAssetImport(asset,
+        "/Script/Astro/StreamingPowerNodeComponentContainer", "Class",
+        "/Script/CoreUObject");
+    link.Data ??= new List<PropertyData>();
+    link.Data.RemoveAll(p => p.Name.ToString() == "EntityDefinition");
+    link.Data.Add(new StructPropertyData(Named("EntityDefinition"),
+        Named("AstroEntityDefinition"))
+    {
+        Value = new List<PropertyData>
+        {
+            new ArrayPropertyData(Named("Components"))
+            {
+                ArrayType = Named("StructProperty"),
+                Value = new PropertyData[]
+                {
+                    new StructPropertyData(Named("Components"),
+                        Named("NamedEntityComponentDefinition"))
+                    {
+                        Value = new List<PropertyData>
+                        {
+                            new NamePropertyData(Named("Name"))
+                            {
+                                Value = Named("StreamingPowerNode"),
+                            },
+                            new ObjectPropertyData(Named("ComponentType"))
+                            {
+                                Value = node,
+                            },
+                            new NamePropertyData(
+                                Named("LinkedActorComponentName"))
+                            {
+                                Value = Named("ActorStreamingPowerNode"),
+                            },
+                            new ArrayPropertyData(
+                                Named("ComponentSubobjectDefinitions"))
+                            {
+                                ArrayType = Named("ObjectProperty"),
+                                Value = Array.Empty<PropertyData>(),
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    });
+    AddPreloadDep(link.CreateBeforeSerializationDependencies, node);
+    SaveAsset(asset, path);
+    Console.WriteLine("{}");
+    return 0;
+}
+
 // Replaces an item's USE prompt. The tooltip's other texts and its picture are
 // copied from the item type next to the blueprint, because an override hides
 // everything the tooltip normally shows.
@@ -6081,8 +6205,11 @@ if (command == "bp-set-prompt")
     }
     using var promptDoc = System.Text.Json.JsonDocument.Parse(
         File.ReadAllText(args[2]));
-    string promptText = promptDoc.RootElement.GetProperty("text").GetString() ?? "";
-    string promptAction = promptDoc.RootElement.GetProperty("action").GetString() ?? "";
+    // Without a text only the badge changes, and the game's prompts stay.
+    bool hasPrompt = promptDoc.RootElement.TryGetProperty("text", out var textEl);
+    string promptText = hasPrompt ? textEl.GetString() ?? "" : "";
+    string promptAction = hasPrompt
+        ? promptDoc.RootElement.GetProperty("action").GetString() ?? "" : "";
     var tooltip = asset.Exports.OfType<NormalExport>()
         .FirstOrDefault(e => e.ObjectName.ToString() == "TooltipComponent");
     if (tooltip == null)
@@ -6124,9 +6251,9 @@ if (command == "bp-set-prompt")
     // Everything the tooltip shows, with its own words on the prompt.
     PropertyData[] Display(string words, NormalExport owner)
     {
-        var shown = new List<PropertyData>
-        {
-            new ArrayPropertyData(Named("InteractionPrompts"))
+        var shown = new List<PropertyData>();
+        if (hasPrompt)
+            shown.Add(new ArrayPropertyData(Named("InteractionPrompts"))
             {
                 ArrayType = Named("StructProperty"),
                 Value = new PropertyData[]
@@ -6140,11 +6267,28 @@ if (command == "bp-set-prompt")
                         Choice("InteractionType", "EInputKeyInteractionType",
                             "Press")),
                 },
-            },
-            CopiedText("Description", "Description"),
-            CopiedText("Title", "Name"),
-            CopiedText("SubTitle", "TooltipSubtitle"),
-        };
+            });
+        shown.Add(CopiedText("Description", "Description"));
+        shown.Add(CopiedText("Title", "Name"));
+        shown.Add(CopiedText("SubTitle", "TooltipSubtitle"));
+        if (promptDoc.RootElement.TryGetProperty("color", out var tint))
+        {
+            var part = tint.EnumerateArray().Select(v => v.GetSingle()).ToArray();
+            shown.Add(Struct("BadgeColor", "LinearColor",
+                new LinearColorPropertyData(Named("BadgeColor"))
+                {
+                    Value = new FLinearColor(part[0], part[1], part[2], part[3]),
+                }));
+        }
+        if (promptDoc.RootElement.TryGetProperty("background", out var back)
+            && !string.IsNullOrEmpty(back.GetString()))
+        {
+            var behind = EnsureAssetImport(asset, back.GetString()!,
+                "Texture2D", "/Script/Engine");
+            shown.Add(new ObjectPropertyData(
+                Named("ResourceObjectBadgeBackground")) { Value = behind });
+            AddPreloadDep(owner.CreateBeforeSerializationDependencies, behind);
+        }
         var iconRef = typeData.OfType<ObjectPropertyData>()
             .FirstOrDefault(p => p.Name.ToString() == "WidgetIcon")?.Value;
         if (iconRef != null && iconRef.IsImport())
@@ -6175,7 +6319,7 @@ if (command == "bp-set-prompt")
                     "ShowOnFocus"),
                 new BoolPropertyData(Named("bOverrideUseAndExaminePrompts"))
                 {
-                    Value = true,
+                    Value = hasPrompt,
                 },
                 Struct("ProximityVisibilityDataOverride",
                     "TooltipProximityBadgeVisibilityData",

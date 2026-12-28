@@ -4615,6 +4615,8 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
                            or changes.get("model") or "").strip(),
         "category": str(changes.get("category") or "").strip(),
         "square_icon_background": changes.get("square_icon_background"),
+        "icon_color": changes.get("icon_color"),
+        "icon_background": changes.get("icon_background"),
         "category_sequence": changes.get("category_sequence", 0),
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": recipe,
@@ -4622,6 +4624,49 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "creative_packaged": bool(changes.get("creative_packaged", False)),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
+
+
+# How the game itself shows most items: a blue icon on a white tile.
+BADGE_BLUE = "#129af0"
+WHITE_BADGE = "/Game/UI/Textures/Icons/Mouse-Kb/ui_kb_num_blank/ui_kb_num_blank"
+
+
+def badge_colors(item: dict) -> tuple[str, str]:
+    """An item's icon color and the color behind it ("" for nothing)."""
+    square = item.get("square_icon_background")
+    color, back = item.get("icon_color"), item.get("icon_background")
+    return (color or (BADGE_BLUE if square else "#ffffff"),
+            back if back is not None else ("#ffffff" if square else ""))
+
+
+def _badge_look(spec: dict, blueprint: str) -> dict:
+    """What the picture next to an item's name looks like in the game."""
+    color, back = badge_colors(spec)
+
+    def linear(part: str) -> float:
+        value = int(part, 16) / 255
+        return (value / 12.92 if value <= 0.04045
+                else ((value + 0.055) / 1.055) ** 2.4)
+
+    tile = blueprint.removesuffix("_BP") + "Badge"
+    return {
+        "color": [linear(color[i:i + 2]) for i in (1, 3, 5)] + [1.0],
+        "background": ("" if not back else WHITE_BADGE if back == "#ffffff"
+                       else f"{tile}/{tile.rsplit('/', 1)[-1]}"),
+        # Only then does an item without logic need a tooltip of its own.
+        "chosen": (spec.get("icon_color") is not None
+                   and (color, back) != (BADGE_BLUE, "#ffffff")),
+    }
+
+
+def _badge_tile(target: Path, color: str) -> None:
+    """Draw the rounded tile behind an icon; the game can't tint its own."""
+    from PIL import Image, ImageDraw
+    corners = Image.new("L", (512, 512), 0)
+    ImageDraw.Draw(corners).rounded_rectangle((0, 0, 511, 511), 88, fill=255)
+    tile = Image.new("RGB", (128, 128), color)
+    tile.putalpha(corners.resize((128, 128), Image.Resampling.LANCZOS))
+    tile.save(target)
 
 
 def _io_slot_name(name: str, index: int) -> str:
@@ -4696,9 +4741,10 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
     built = build_kit_item(workspace, name, spec, root)
     logic = changes.get("logic")
     connectors = spec.get("connectors") or []
-    if logic or connectors:
+    badge = _badge_look(spec, built["bp_ref"])
+    if logic or connectors or badge["chosen"]:
         apply_item_logic(workspace, name, logic or {}, root,
-                         connectors=connectors)
+                         connectors=connectors, badge=badge)
     entry = {
         "id": name,
         "class_name": name,
@@ -4720,6 +4766,8 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
         "square_icon_background": spec.get("square_icon_background"),
+        "icon_color": spec["icon_color"],
+        "icon_background": spec["icon_background"],
         "recipe": spec.get("recipe"),
         "logic": logic or None,
         "connectors": changes.get("connectors") or [],
@@ -4745,7 +4793,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "name": changes.get("name", entry.get("display_name")),
         "description": changes.get("description", entry.get("description")),
         **{key: changes.get(key, entry.get(key))
-           for key in ("tooltip_subtitle", "size", "movable")},
+           for key in ("tooltip_subtitle", "size", "movable", "icon_color",
+                       "icon_background")},
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
         "surface_source": changes.get("surface_source", entry.get("surface_source")),
@@ -4792,9 +4841,11 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         except OSError:
             pass
     built = build_kit_item(workspace, class_name, spec, root)
-    if merged.get("logic") or merged.get("connectors"):
+    badge = _badge_look(spec, built["bp_ref"])
+    if merged.get("logic") or merged.get("connectors") or badge["chosen"]:
         apply_item_logic(workspace, class_name, merged.get("logic") or {}, root,
-                         connectors=merged.get("connectors") or [])
+                         connectors=merged.get("connectors") or [],
+                         badge=badge)
     package = (workspace / str(read_mod_metafile(workspace, root).get(
         "package_folder") or "")).resolve()
     old_folders = _custom_item_folders(package, entry)
@@ -4822,6 +4873,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "model": spec.get("mesh_object") or "",
         "category": spec.get("category") or "",
         "square_icon_background": spec.get("square_icon_background"),
+        "icon_color": spec["icon_color"],
+        "icon_background": spec["icon_background"],
         "recipe": spec.get("recipe"),
         "logic": merged.get("logic"),
         "connectors": merged.get("connectors") or [],
@@ -4880,7 +4933,7 @@ def rebuild_custom_items(workspace_path, say=lambda _text: None,
 # Everything the kit build names after an item. Matching these exactly keeps
 # "Lamp" from claiming the files of "LampBig" or "Lamp_Big".
 CUSTOM_ITEM_FILE_SUFFIXES = (
-    "_BP", "_IT", "Mesh", "Body", "Icon", "Surface", "SurfaceMat")
+    "_BP", "_IT", "Mesh", "Body", "Icon", "Badge", "Surface", "SurfaceMat")
 
 
 def _custom_item_folders(package: Path, entry: dict) -> set[Path]:
@@ -6305,6 +6358,14 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         lines.append(f"    icon = unreal.load_asset({q(_kit_object_path(icon_object))})")
     else:
         lines.append("    icon = None")
+    if spec.get("badge_source"):
+        lines += [
+            f"    badge = imp({q(spec['badge_source'])}, {q(class_name + 'Badge')})",
+            "    badge.set_editor_property('never_stream', True)",
+            "    badge.set_editor_property('compression_settings', "
+            "unreal.TextureCompressionSettings.TC_BC7)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages([badge.get_outermost()], False)",
+        ]
     surface_source = str(spec.get("surface_source") or "").strip()
     low_color = spec.get("surface_low_color")
     high_color = spec.get("surface_high_color")
@@ -6681,6 +6742,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     temp_root = Path(tempfile.mkdtemp(prefix="aoy-kit-"))
     script = temp_root / "build_item.py"
     result_file = temp_root / "result.json"
+    behind = badge_colors(spec)[1]
+    if behind not in ("", "#ffffff"):
+        tile = temp_root / "badge.png"
+        _badge_tile(tile, behind)
+        spec = {**spec, "badge_source": tile.as_posix()}
     try:
         script.write_text(_kit_item_script(package, class_name, spec,
                                            result_file.as_posix()),
@@ -7171,6 +7237,12 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 "set to a number, or a Math node.")
         return amount
 
+    keeps_power = (
+        any(node.get("kind") == "toggle" and node.get("save_state") is not False
+            for node in nodes.values())
+        and any(node.get("kind") in ("io", "output_io")
+                for node in nodes.values()))
+
     def next_exec(node_id):
         port = "any" if nodes[node_id]["kind"] == "if" else "exec"
         for edge in edges:
@@ -7213,9 +7285,12 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return [{"toggle": f"AOYToggle{node_id}"}], False
         if kind in ("io", "output_io"):
             check_io(node)
-            return [{"power_set": {
+            power = {
                 "mode": "output" if node.get("io_mode") == "output" else "take",
-                "amount": io_amount(node_id, node)}}], False
+                "amount": io_amount(node_id, node)}
+            if keeps_power:
+                power["keep"] = True
+            return [{"power_set": power}], False
         if kind == "call":
             return [{"call": node.get("value")}], True
         if kind == "event":
@@ -7306,7 +7381,19 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         # list of keys. That list isn't saved and is made anew when a player
         # changes a setting, so keep the action in it.
         tick_ops = [{"add_key": key, "action": f"AOY_{key}"}] + tick_ops
+    if keeps_power:
+        # A saved Toggle comes back on, so its power has to come back too.
+        tick_ops = [{"if": {"bool": "not", "type": "bool",
+                            "a": {"toggled": "AOYShownPower", "type": "bool"}},
+                     "then": [{"power_restore": True},
+                              {"set": "AOYShownPower",
+                               "value": {"const": True, "type": "bool"}}]}
+                    ] + tick_ops
     return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt,
+            "switches_unsaved": [
+                f"AOYToggle{node_id}" for node_id, node in nodes.items()
+                if node.get("kind") == "toggle"
+                and node.get("save_state") is False],
             "switches_on": [f"AOYToggle{node_id}" for node_id, node in
                             nodes.items() if node.get("kind") == "toggle"
                             and node.get("starts_on")]}
@@ -7314,7 +7401,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
                      root: str | Path | None = None,
-                     connectors=None) -> dict:
+                     connectors=None, badge: dict | None = None) -> dict:
     """Compile this item's logic graph into its Blueprint.
 
     The On Use chain is bound to the clickable component's OnLocalUse event;
@@ -7362,6 +7449,12 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                 {"name": "StorageCapacity", "type": "float", "value": 0.0},
             ],
         }]}
+        if connectors:
+            component_spec["components"].append({
+                "name": "ActorStreamingPowerNode",
+                "class": "/Script/Astro/ActorStreamingPowerNodeComponent",
+                "props": [],
+            })
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                          encoding="utf-8") as handle:
             json.dump(component_spec, handle)
@@ -7371,8 +7464,14 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                            timeout=300)
         finally:
             component_file.unlink(missing_ok=True)
+    if connectors:
+        # Without this a cable can be plugged in but never carries power.
+        _aoytrade_json("bp-add-power-node", staged, timeout=300)
 
     prompt = body.get("prompt")
+    if badge and (prompt or badge.get("chosen")):
+        prompt = {**(prompt or {}), "color": badge["color"],
+                  "background": badge["background"]}
 
     def with_file(data, command, *names):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
@@ -7387,7 +7486,8 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
 
     def build_function(name, ops):
         return with_file(
-            {"ops": ops, "switches_on": body.get("switches_on") or []},
+            {"ops": ops, "switches_on": body.get("switches_on") or [],
+             "switches_unsaved": body.get("switches_unsaved") or []},
             "bp-add-function", name)
 
     if prompt:

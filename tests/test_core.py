@@ -12,7 +12,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
 
-ITEM_SUFFIXES = ("_BP", "_IT", "Mesh", "Body", "Icon", "Surface", "SurfaceMat")
+ITEM_SUFFIXES = ("_BP", "_IT", "Mesh", "Body", "Icon", "Badge", "Surface",
+                 "SurfaceMat")
 
 
 class WorkspaceCase(unittest.TestCase):
@@ -644,6 +645,40 @@ class KitBuildTests(WorkspaceCase):
         with self.assertRaisesRegex(OSError, "Gone"):
             self.bodied({"mesh_object": "/Game/Models/Gone/Gone"})
 
+    def badge(self, **changes):
+        spec = core._kit_spec_from_changes(changes, "Lamp")
+        return core._badge_look(spec, "/Game/Mods/AOY/Mod/Lamp_BP")
+
+    def test_the_badge_colors_reach_the_tooltip(self):
+        look = self.badge(icon_color="#ff0000", icon_background="#00ff00")
+        self.assertEqual(look["color"], [1.0, 0.0, 0.0, 1.0])
+        self.assertEqual(look["background"],
+                         "/Game/Mods/AOY/Mod/LampBadge/LampBadge")
+        self.assertTrue(look["chosen"])
+        white = self.badge(icon_color="#129af0", icon_background="#ffffff")
+        self.assertEqual(white["background"], core.WHITE_BADGE)
+        self.assertFalse(white["chosen"])       # The game does this itself.
+        self.assertEqual(self.badge(icon_color="#ffffff",
+                                    icon_background="")["background"], "")
+
+    def test_older_items_keep_the_badge_they_had(self):
+        self.assertEqual(self.badge(square_icon_background=False),
+                         {"color": [1.0] * 4, "background": "",
+                          "chosen": False})
+        self.assertEqual(self.badge(square_icon_background=True)["background"],
+                         core.WHITE_BADGE)
+
+    def test_a_colored_background_is_a_rounded_tile_of_that_color(self):
+        from PIL import Image
+        core._badge_tile(self.root / "tile.png", "#336699")
+        tile = Image.open(self.root / "tile.png")
+        self.assertEqual(tile.getpixel((64, 64)), (0x33, 0x66, 0x99, 255))
+        self.assertEqual(tile.getpixel((0, 0))[3], 0)
+        script = core._kit_item_script("/Game/Mods/AOY/Mod", "Lamp",
+                                       {"badge_source": "C:/tile.png"},
+                                       "result.json")
+        self.assertIn("imp('C:/tile.png', 'LampBadge')", script)
+
     def test_the_square_behind_the_icon_reaches_the_build(self):
         spec = core._kit_spec_from_changes(
             {"square_icon_background": False}, "Lamp")
@@ -888,6 +923,25 @@ class LogicGraphTests(unittest.TestCase):
              node(4, "toggle", starts_on=False)],
             [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec")])
         self.assertEqual(body["switches_on"], ["AOYToggle2"])
+
+    def test_a_toggle_and_its_power_are_saved_unless_turned_off(self):
+        def saved(**choice):
+            return self.compile(
+                [node(2, "toggle", **choice), node(3, "io", io_id="1"),
+                 node(4, "constant", const_type="int", const_value="5")],
+                [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec"),
+                 wire(4, "value", 3, "amount")])
+
+        for body in (saved(), saved(save_state=True)):
+            self.assertEqual(body["switches_unsaved"], [])
+            self.assertTrue(body["ops"][1]["power_set"]["keep"])
+            back = body["tick_ops"][0]
+            self.assertEqual(back["then"][0], {"power_restore": True})
+            self.assertEqual(back["then"][1]["set"], "AOYShownPower")
+        body = saved(save_state=False)
+        self.assertEqual(body["switches_unsaved"], ["AOYToggle2"])
+        self.assertFalse(body["ops"][1]["power_set"].get("keep"))
+        self.assertEqual(body["tick_ops"], [])
 
     def test_a_white_arrow_into_false_goes_on_when_it_is_false(self):
         body = self.compile(

@@ -291,12 +291,15 @@ class LogicEditorTests(unittest.TestCase):
     def test_a_toggle_starts_off_unless_you_pick_on(self):
         editor = self.make()
         switch = editor.add_node_at("toggle", QPointF(0, 0))
-        self.assertEqual(switch.control_data(), {"starts_on": False})
+        self.assertEqual(switch.control_data(),
+                         {"starts_on": False, "save_state": True})
         switch.start_combo.setCurrentIndex(
             switch.start_combo.findData(True))
+        switch.save_check.setChecked(False)
         again = self.make(editor.to_graph())
         switch = next(n for n in again._nodes.values() if n.kind == "toggle")
-        self.assertEqual(switch.control_data(), {"starts_on": True})
+        self.assertEqual(switch.control_data(),
+                         {"starts_on": True, "save_state": False})
 
     def test_not_has_no_b_pin(self):
         editor = self.make()
