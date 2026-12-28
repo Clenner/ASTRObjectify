@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui")]
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QSettings, QTimer  # noqa: E402
 from PySide6.QtGui import QAction  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit,  # noqa: E402
@@ -248,6 +248,23 @@ class WindowTests(unittest.TestCase):
     def message(self, _parent, title, text, *_rest):
         if "Could Not" in title or "Failed" in title:
             raise AssertionError(f"{title}: {text}")
+
+    def test_the_home_button_only_offers_the_last_mod_while_it_exists(self):
+        window, folder = self.window, self.window.active_mod
+        window.settings = QSettings(str(folder / "s.ini"), QSettings.IniFormat)
+        last, other = folder / "Last", folder / "Other"
+        last.mkdir()
+        other.mkdir()
+        window.settings.setValue("recentMod", str(last))
+        with mock.patch.object(interface.core, "latest_workspace", create=True,
+                               return_value=other):
+            window._refresh_recent_button()
+            self.assertEqual(window.recent_button.text(), "Last")
+            self.assertFalse(window.recent_button.isHidden())
+            last.rmdir()                # Deleted outside the app.
+            QApplication.sendEvent(window, QEvent(QEvent.ActivationChange))
+            self.assertTrue(window.recent_button.isHidden())
+            self.assertIsNone(window._get_recent_mod_path())
 
     def test_export_only_touches_the_window_from_the_main_thread(self):
         threads = {}

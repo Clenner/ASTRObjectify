@@ -18,7 +18,7 @@ try:
     import loading
     import theme
     from modelview import game_icon
-    from PySide6.QtCore import (QMimeData, QRectF, QSettings,
+    from PySide6.QtCore import (QEvent, QMimeData, QRectF, QSettings,
                             Qt, QTimer, QUrl)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag,
                             QCursor, QFont, QFontMetrics, QIcon,
@@ -977,12 +977,13 @@ class AOYWindow(QMainWindow):
             path = Path(str(stored)).expanduser()
             if not path.is_symlink() and path.is_dir():
                 return path.resolve()
-        # The saved workspace may have been moved or deleted; fall back to the
-        # newest workspace that is still present instead of hiding the button.
-        try:
-            return core.latest_workspace()
-        except Exception:
-            return None
+        return None
+
+    def changeEvent(self, event) -> None:
+        """Coming back to the app: the last mod may have been deleted."""
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange:
+            self._refresh_recent_button()
 
     def _refresh_recent_button(self) -> None:
         if self.recent_button is None:
