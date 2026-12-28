@@ -5302,10 +5302,13 @@ if (command == "bp-add-function")
                         | EObjectFlags.RF_LoadCompleted,
                     ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
                     ElementSize = 1,
+                    // Which prompt is up starts over when a game is loaded.
                     PropertyFlags = EPropertyFlags.CPF_Edit
                         | EPropertyFlags.CPF_BlueprintVisible
                         | EPropertyFlags.CPF_DisableEditOnInstance
-                        | EPropertyFlags.CPF_SaveGame,
+                        | (name.StartsWith("AOYShown", StringComparison.Ordinal)
+                            ? EPropertyFlags.CPF_Transient
+                            : EPropertyFlags.CPF_SaveGame),
                     RepNotifyFunc = new FName(asset, "None"),
                     BlueprintReplicationCondition =
                         UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
@@ -5407,14 +5410,24 @@ if (command == "bp-add-function")
         {
             var passed = BuildExpr(expr.GetProperty("a"));
             var condition = BuildExpr(onlyIf);
+            // With several Ifs on one pin, the next one gets its turn.
+            var next = expr.TryGetProperty("else", out var elseEl)
+                ? BuildExpr(elseEl) : null;
             return ExprType(expr) switch
             {
+                "bool" when next != null => MathCall("BooleanOR",
+                    MathCall("BooleanAND", condition, passed),
+                    MathCall("BooleanAND", next,
+                        MathCall("Not_PreBool", BuildExpr(onlyIf)))),
                 "bool" => MathCall("BooleanAND", condition, passed),
-                "float" => MathCall("SelectFloat", passed, FloatConst(0f),
+                "float" => MathCall("SelectFloat", passed,
+                    next ?? FloatConst(0f),
                     condition),
-                "str" => MathCall("SelectString", passed, StringConst(""),
+                "str" => MathCall("SelectString", passed,
+                    next ?? StringConst(""),
                     condition),
-                _ => MathCall("SelectInt", passed, IntConst(0), condition),
+                _ => MathCall("SelectInt", passed, next ?? IntConst(0),
+                    condition),
             };
         }
         if (expr.TryGetProperty("toggled", out var toggled))
@@ -5538,6 +5551,52 @@ if (command == "bp-add-function")
                     VariableExpression = Switch(name),
                     AssignmentExpression = MathCall("Not_PreBool",
                         Switch(name)),
+                });
+            }
+            else if (op.TryGetProperty("set", out var setName))
+            {
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                {
+                    VariableExpression = Switch(setName.GetString()!),
+                    AssignmentExpression = BuildExpr(op.GetProperty("value")),
+                });
+            }
+            else if (op.TryGetProperty("prompt", out var promptNumber))
+            {
+                int item = EnsureAssetImport(asset,
+                    "/Script/Astro/PhysicalItem", "Class",
+                    "/Script/CoreUObject").Index;
+                asset.AddNameReference(new FString("AOY_Prompt"));
+                var show = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(EnsureFunctionImport(
+                        "/Script/Astro", "TooltipComponent",
+                        "UpdateWidgetOverrideDisplayData")),
+                    Parameters = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+                    {
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+                        {
+                            Value = new FName(asset, "AOY_Prompt"),
+                        },
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                        {
+                            Variable = Pointer(classIndex,
+                                "AOYPrompt" + promptNumber.GetInt32()),
+                        },
+                    },
+                };
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                {
+                    ObjectExpression =
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                        {
+                            Variable = Pointer(item, "TooltipComponent"),
+                        },
+                    Offset = (uint)SizeOf(asset, show),
+                    RValuePointer = new KismetPropertyPointer(new FFieldPath(
+                        Array.Empty<FName>(), new FPackageIndex(0),
+                        asset.Exports.Count)),
+                    ContextExpression = show,
                 });
             }
             else if (op.TryGetProperty("power_set", out var powerSet))
@@ -5868,41 +5927,46 @@ if (command == "bp-set-prompt")
                               params PropertyData[] values)
         => new(Named(name), Named(type)) { Value = values.ToList() };
 
-    var shown = new List<PropertyData>
+    // Everything the tooltip shows, with its own words on the prompt.
+    PropertyData[] Display(string words, NormalExport owner)
     {
-        new ArrayPropertyData(Named("InteractionPrompts"))
+        var shown = new List<PropertyData>
         {
-            ArrayType = Named("StructProperty"),
-            Value = new PropertyData[]
+            new ArrayPropertyData(Named("InteractionPrompts"))
             {
-                Struct("InteractionPrompts", "InteractionPromptEntryData",
-                    new NamePropertyData(Named("ActionName"))
-                    {
-                        Value = Named(promptAction),
-                    },
-                    Text("DisplayName", promptText),
-                    Choice("InteractionType", "EInputKeyInteractionType",
-                        "Press")),
+                ArrayType = Named("StructProperty"),
+                Value = new PropertyData[]
+                {
+                    Struct("InteractionPrompts", "InteractionPromptEntryData",
+                        new NamePropertyData(Named("ActionName"))
+                        {
+                            Value = Named(promptAction),
+                        },
+                        Text("DisplayName", words),
+                        Choice("InteractionType", "EInputKeyInteractionType",
+                            "Press")),
+                },
             },
-        },
-        CopiedText("Description", "Description"),
-        CopiedText("Title", "Name"),
-        CopiedText("SubTitle", "TooltipSubtitle"),
-    };
-    var iconRef = typeData.OfType<ObjectPropertyData>()
-        .FirstOrDefault(p => p.Name.ToString() == "WidgetIcon")?.Value;
-    if (iconRef != null && iconRef.IsImport())
-    {
-        var icon = iconRef.ToImport(typeAsset);
-        var iconPackage = icon.OuterIndex.ToImport(typeAsset);
-        var iconHere = EnsureAssetImport(asset,
-            iconPackage.ObjectName + "/" + icon.ObjectName,
-            icon.ClassName.ToString(), icon.ClassPackage.ToString());
-        shown.Add(new ObjectPropertyData(Named("ResourceObjectBadge"))
+            CopiedText("Description", "Description"),
+            CopiedText("Title", "Name"),
+            CopiedText("SubTitle", "TooltipSubtitle"),
+        };
+        var iconRef = typeData.OfType<ObjectPropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == "WidgetIcon")?.Value;
+        if (iconRef != null && iconRef.IsImport())
         {
-            Value = iconHere,
-        });
-        AddPreloadDep(tooltip.CreateBeforeSerializationDependencies, iconHere);
+            var icon = iconRef.ToImport(typeAsset);
+            var iconPackage = icon.OuterIndex.ToImport(typeAsset);
+            var iconHere = EnsureAssetImport(asset,
+                iconPackage.ObjectName + "/" + icon.ObjectName,
+                icon.ClassName.ToString(), icon.ClassPackage.ToString());
+            shown.Add(new ObjectPropertyData(Named("ResourceObjectBadge"))
+            {
+                Value = iconHere,
+            });
+            AddPreloadDep(owner.CreateBeforeSerializationDependencies, iconHere);
+        }
+        return shown.ToArray();
     }
     tooltip.Data ??= new List<PropertyData>();
     tooltip.Data.RemoveAll(p => p.Name.ToString() == "WidgetOverrideStack");
@@ -5930,9 +5994,50 @@ if (command == "bp-set-prompt")
                         Value = 500f,
                     }),
                 Struct("DisplayDataOverride", "TooltipWidgetDisplayData",
-                    shown.ToArray())),
+                    Display(promptText, tooltip))),
         },
     });
+    // Prompts to switch between while playing are kept on the item itself.
+    if (promptDoc.RootElement.TryGetProperty("choices", out var choices))
+    {
+        var itemClass = asset.Exports.OfType<ClassExport>()
+            .First(e => e.ObjectName.ToString().EndsWith("_C"));
+        var itemDefaults = asset.Exports.OfType<NormalExport>()
+            .First(e => e.ObjectName.ToString().StartsWith("Default__",
+                StringComparison.Ordinal));
+        var displayStruct = EnsureAssetImport(asset,
+            "/Script/Astro/TooltipWidgetDisplayData", "ScriptStruct",
+            "/Script/CoreUObject");
+        AddPreloadDep(itemClass.SerializationBeforeSerializationDependencies,
+            displayStruct);
+        var kept = (itemClass.LoadedProperties
+                ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>())
+            .Where(p => !p.Name.ToString().StartsWith("AOYPrompt")).ToList();
+        itemDefaults.Data.RemoveAll(
+            p => p.Name.ToString().StartsWith("AOYPrompt"));
+        int number = 0;
+        foreach (var choice in choices.EnumerateArray())
+        {
+            string name = "AOYPrompt" + number++;
+            kept.Add(new UAssetAPI.FieldTypes.FStructProperty
+            {
+                SerializedType = Named("StructProperty"),
+                Name = Named(name),
+                Flags = EObjectFlags.RF_Public | EObjectFlags.RF_LoadCompleted,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 136,
+                PropertyFlags = EPropertyFlags.CPF_Edit
+                    | EPropertyFlags.CPF_BlueprintVisible,
+                RepNotifyFunc = Named("None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                Struct = displayStruct,
+            });
+            itemDefaults.Data.Add(Struct(name, "TooltipWidgetDisplayData",
+                Display(choice.GetString() ?? "", itemDefaults)));
+        }
+        itemClass.LoadedProperties = kept.ToArray();
+    }
     foreach (var name in new[]
              {
                  "ArrayProperty", "StructProperty", "NameProperty",

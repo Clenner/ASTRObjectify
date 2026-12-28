@@ -136,6 +136,7 @@ HELP = {
         "On Use",
         "Runs once every time the player uses this item. Plug in a Text to "
         "change the word USE, and a Key to change which button they press. "
+        "Send several Texts through Ifs to switch the word while playing. "
         "Leave both empty for the normal USE."),
     ("event", "tick"): (
         "On Tick",
@@ -147,7 +148,8 @@ HELP = {
         "Passes whatever you plug into Any on to its other side, but only "
         "while 'If this is true' is true. Any takes a white arrow or a value. "
         "While it's false, a white arrow stops there and a value becomes 0, "
-        "false or empty."),
+        "false or empty. Wire several Ifs into one pin to choose between "
+        "values: the topmost one that's true wins."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
@@ -977,7 +979,7 @@ class NodeView(QGraphicsView):
                 item = item.parentItem()
             if isinstance(item, PortItem) and item.is_input and item.edges:
                 # Pull the wire off; letting go on nothing removes it.
-                edge = item.edges[0]
+                edge = item.edges[-1]
                 item = edge.source
                 disconnect(edge)
             if isinstance(item, PortItem) and not item.is_input:
@@ -1117,7 +1119,13 @@ def connect(source, target):
         for edge in list(source.edges):
             disconnect(edge)
     for edge in list(target.edges):
-        disconnect(edge)
+        # Any number of arrows can lead to one place. Values only share a pin
+        # when Ifs decide which one gets through.
+        shares = flow_of(edge.source) == flow_of(source) and (
+            flows == {"exec"} or flows != {"key"}
+            and edge.source.pin_kind == source.pin_kind == "any")
+        if edge.source is source or not shares:
+            disconnect(edge)
     edge = EdgeItem(source, target)
     if source.node.scene() is not None:
         source.node.scene().addItem(edge)

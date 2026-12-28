@@ -417,6 +417,78 @@ class LogicGraphTests(unittest.TestCase):
                     "only_if": {"const": True, "type": "bool"},
                     "a": {"const": saved, "type": kind}, "type": kind})
 
+    BOOL = {"const": True, "type": "bool"}
+
+    def two_ifs(self, pin_node, pin, *extra_nodes, wires=(), values=None):
+        """Two texts (or others), each through its own If, into one pin."""
+        kind, first, second = values or ("str", "Open", "Close")
+        return self.compile(
+            [node(2, "if", y=200), node(3, "if", y=0),
+             node(4, "constant", const_type=kind, const_value=first),
+             node(5, "constant", const_type=kind, const_value=second),
+             node(6, "toggle"), node(7, "toggle"), *extra_nodes],
+            [wire(4, "value", 2, "any"), wire(5, "value", 3, "any"),
+             wire(6, "value", 2, "cond"), wire(7, "value", 3, "cond"),
+             wire(2, "any", pin_node, pin), wire(3, "any", pin_node, pin),
+             *wires])
+
+    def test_the_topmost_true_if_wins_when_several_feed_one_pin(self):
+        body = self.two_ifs(
+            8, "a", node(8, "cmp", op="eq"), node(9, "if"),
+            node(10, "destroy"),
+            node(11, "constant", const_type="int", const_value="1"),
+            values=("int", "1", "2"),
+            wires=[wire(11, "value", 8, "b"), wire(8, "value", 9, "cond"),
+                   wire(1, "exec", 9, "any"), wire(9, "any", 10, "exec")])
+        value = body["ops"][0]["if"]["a"]
+        self.assertEqual((value["only_if"]["toggled"], value["a"]["const"]),
+                         ("AOYToggle7", 2))
+        value = value["else"]
+        self.assertEqual((value["only_if"]["toggled"], value["a"]["const"]),
+                         ("AOYToggle6", 1))
+        self.assertNotIn("else", value)
+
+    def test_several_wires_need_ifs_and_one_kind_of_value(self):
+        with self.assertRaisesRegex(ValueError, "If"):
+            self.compile(
+                [node(2, "if"), node(3, "destroy"),
+                 node(4, "constant", const_type="bool", const_value="true"),
+                 node(5, "constant", const_type="bool", const_value="true")],
+                [wire(1, "exec", 2, "any"), wire(2, "any", 3, "exec"),
+                 wire(4, "value", 2, "cond"), wire(5, "value", 2, "cond")])
+
+    def test_two_white_arrows_can_lead_to_the_same_action(self):
+        body = self.compile(
+            [node(2, "event", event="tick"), node(3, "destroy")],
+            [wire(1, "exec", 3, "exec"), wire(2, "exec", 3, "exec")])
+        self.assertEqual(body["ops"], body["tick_ops"])
+
+    def test_the_use_text_switches_between_ifs_while_playing(self):
+        body = self.two_ifs(1, "text", node(8, "destroy"),
+                            node(9, "constant", const_type="key",
+                                 const_value="J"),
+                            wires=[wire(9, "value", 1, "key"),
+                                   wire(1, "exec", 8, "exec")])
+        prompt = body["prompt"]
+        self.assertEqual(prompt["text"], "[J] Use")     # While none is true.
+        self.assertEqual(prompt["choices"],
+                         ["[J] Close", "[J] Open", "[J] Use"])
+        steps = body["tick_ops"][:3]
+        self.assertEqual([step["then"][0] for step in steps],
+                         [{"prompt": 0}, {"prompt": 1}, {"prompt": 2}])
+        # Showing one marks it as shown and the others as not.
+        self.assertEqual(
+            [[op["value"]["const"] for op in step["then"][1:]]
+             for step in steps],
+            [[True, False, False], [False, True, False], [False, False, True]])
+        self.assertIn("AOYToggle7", json.dumps(steps[0]["if"]))
+        self.assertNotIn("AOYToggle6", json.dumps(steps[0]["if"]))
+        self.assertIn("AOYToggle6", json.dumps(steps[1]["if"]))
+
+    def test_the_use_text_must_be_typed_in_somewhere(self):
+        with self.assertRaisesRegex(ValueError, "On Use"):
+            self.two_ifs(1, "text", values=("int", "1", "2"))
+
     def test_the_use_prompt_cannot_change_while_playing(self):
         with self.assertRaisesRegex(ValueError, "On Use"):
             self.compile(

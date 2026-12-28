@@ -230,6 +230,39 @@ class LogicEditorTests(unittest.TestCase):
         self.assertFalse(nodegraph.connect(second.port("any", False),
                                            gone.port("exec", True)))
 
+    def test_several_ifs_can_feed_one_pin(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        add = lambda kind: editor.add_node_at(kind, QPointF(0, 0))
+        words, other, first, second = map(
+            add, ("constant", "constant", "if", "if"))
+        for value in (words, other):
+            value.restore_controls({"const_type": "str", "const_value": "a"})
+        text = use.port("text", True)
+        for value, check in ((words, first), (other, second)):
+            self.assertTrue(nodegraph.connect(value.port("value", False),
+                                              check.port("any", True)))
+            for _again in range(2):         # The same wire twice is one wire.
+                self.assertTrue(nodegraph.connect(check.port("any", False),
+                                                  text))
+        self.assertEqual(len(text.edges), 2)
+        saved = self.make(editor.to_graph()).to_graph()
+        self.assertEqual(len(saved["edges"]), 4)
+        # A plain value is always there, so it replaces them.
+        self.assertTrue(nodegraph.connect(words.port("value", False), text))
+        self.assertEqual(len(text.edges), 1)
+        self.assertTrue(nodegraph.connect(first.port("any", False), text))
+        self.assertEqual(len(text.edges), 1)
+
+    def test_several_white_arrows_can_lead_to_one_action(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        toggle = editor.add_node_at("toggle", QPointF(0, 0))
+        gone = editor.add_node_at("destroy", QPointF(0, 0))
+        for node in (use, toggle):
+            nodegraph.connect(node.port("exec", False), gone.port("exec", True))
+        self.assertEqual(len(gone.port("exec", True).edges), 2)
+
     def test_ifs_wired_in_a_circle_do_not_hang(self):
         editor = self.make()
         one = editor.add_node_at("if", QPointF(0, 0))

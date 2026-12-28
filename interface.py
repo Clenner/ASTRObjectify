@@ -544,6 +544,8 @@ editable.</p>
       To remove a wire, right-click it or drag it off its left-side pin.
       <b>If</b> passes whatever is plugged into <b>Any</b> (a white arrow or
       a value) on to its other side, but only while its true/false is true.
+      Wire several Ifs into one pin to choose between values: the topmost one
+      that is true wins. That also works for the Text on <b>On Use</b>.
       <b>Toggle</b> is a switch: it flips between on and off each time it
       runs, and an <b>If</b> can check it.
       <b>If</b>, <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Value</b> and
