@@ -51,6 +51,8 @@ string path = Path.GetFullPath(args[1]);
 
 // How many bytes follow the flags of every function the game loads.
 const int FunctionTailSize = 8;
+// And how many follow every model part: how many LODs were painted by hand.
+const int ModelTailSize = 4;
 
 if (command == "reflect")
 {
@@ -1045,6 +1047,14 @@ if (command == "audit-assets")
                 && (function.Extras?.Length ?? 0) < FunctionTailSize)
                 valueIssues.Add(new { rel, prop = "Logic", value = 0,
                     message = "This item's logic was saved by an older AOY and "
+                        + "crashes the game. Open the item and press Save "
+                        + "Item." });
+            if (export.ClassIndex.IsImport()
+                && export.ClassIndex.ToImport(auditAsset).ObjectName.ToString()
+                    == "StaticMeshComponent"
+                && ((export as NormalExport)?.Extras?.Length ?? 0) < ModelTailSize)
+                valueIssues.Add(new { rel, prop = "Model", value = 0,
+                    message = "This item's model was saved by an older AOY and "
                         + "crashes the game. Open the item and press Save "
                         + "Item." });
             if (export is NormalExport normal && normal.Data != null)
@@ -5063,6 +5073,9 @@ if (command == "bp-add-components")
                 | EObjectFlags.RF_ArchetypeObject,
             Data = templateData,
         };
+        // Without these the game reads past the end and stops while loading.
+        if (simpleClassName == "StaticMeshComponent")
+            template.Extras = new byte[ModelTailSize];
         asset.Exports.Add(template);
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
