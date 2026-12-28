@@ -141,6 +141,10 @@ use **File &rarr; Locate Game Folder...** or **Locate Unreal Engine...** (on the
 home screen they are under **Settings**). Sound effects and animations can be
 turned off under **View**.
 
+**View &rarr; Appearance...** changes the app's look: colour presets or your own
+colours, which planet turns on the home screen and how fast, stars, or a
+picture of your own as the background.
+
 These environment variables override what AOY finds:
 
 | Variable | Meaning |

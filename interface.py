@@ -12,6 +12,7 @@ try:
     _ui_path = str(Path(__file__).resolve().parent / "tools" / "aoyui")
     if _ui_path not in sys.path:
         sys.path.insert(0, _ui_path)
+    import appearance
     import effects
     import features
     import gamerules
@@ -21,7 +22,8 @@ try:
                             Qt, QThread, QTimer, QUrl, Signal)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag,
                             QCursor, QFont, QFontMetrics, QIcon, QKeySequence,
-                            QPainter, QPen, QPixmap, QShortcut)
+                            QPainter, QPen, QPixmap, QResizeEvent,
+                            QShortcut)
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -134,6 +136,7 @@ class CompatTile(QPushButton):
         super().__init__(parent)
         self.heading, self.subtitle, self.sync = heading, subtitle, sync
         self._icon = icon or QPixmap()
+        self._tint = self._tinted = None
         self._glow = 0.0
         self._appear = 1.0
         self.setAccessibleName(heading)
@@ -181,6 +184,18 @@ class CompatTile(QPushButton):
             return
         super().mousePressEvent(event)
 
+    def _tinted_icon(self) -> QPixmap:
+        """The game's icons are white, so match them to the text colour."""
+        color = theme.tone("on_button")
+        if self._tint != color:
+            icon = QPixmap(self._icon)
+            painter = QPainter(icon)
+            painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            painter.fillRect(icon.rect(), QColor(color))
+            painter.end()
+            self._tint, self._tinted = color, icon
+        return self._tinted
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
@@ -188,26 +203,27 @@ class CompatTile(QPushButton):
                                | QPainter.SmoothPixmapTransform)
         lift = 3.0 * self._glow
         if self._glow > 0.01:
-            color = QColor(theme.ACCENT)
+            color = QColor(theme.tone("accent"))
             color.setAlphaF(min(1.0, self._glow))
             painter.setPen(QPen(color, 2))
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2),
                                     15, 15)
         if not self._icon.isNull():
-            painter.drawPixmap(QRectF(16, 34 - lift, 52, 52), self._icon,
-                               QRectF(self._icon.rect()))
+            icon = self._tinted_icon()
+            painter.drawPixmap(QRectF(16, 34 - lift, 52, 52), icon,
+                               QRectF(icon.rect()))
         font = QFont(self.font())
         font.setPixelSize(16)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor("#ffffff"))
+        painter.setPen(QColor(theme.tone("on_button")))
         painter.drawText(QRectF(16, 96, self.width() - 28, 24),
                          Qt.AlignLeft | Qt.AlignVCenter,
                          painter.fontMetrics().elidedText(
                              self.heading, Qt.ElideRight, self.width() - 28))
         painter.setFont(self._small_font())
-        painter.setPen(QColor("#a9b7d3"))
+        painter.setPen(QColor(theme.tone("button_soft")))
         painter.drawText(QRectF(16, 121, self.width() - 28, 36),
                          Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
                          self.subtitle)
@@ -222,7 +238,7 @@ class CompatTile(QPushButton):
         painter.drawText(pill.adjusted(20, 0, 0, 0),
                          Qt.AlignLeft | Qt.AlignVCenter, label)
         if self._appear < 1.0:
-            cover = QColor("#151a24")
+            cover = QColor(theme.tone("bg"))
             cover.setAlphaF(1.0 - self._appear)
             painter.fillRect(self.rect(), cover)
         painter.end()
@@ -928,7 +944,7 @@ class AOYWindow(QMainWindow):
         self.settings = QSettings("AOY", "ASTRObjectify")
         self.recent_button: QPushButton | None = None
         app = QApplication.instance()
-        app.setStyleSheet(theme.STYLE)
+        theme.apply(theme.Look.load(self.settings.value(theme.SETTING)))
         effects.set_sounds(self._setting_on("soundEffects"))
         effects.set_motion(self._setting_on("animations"))
         effects.install(app)
@@ -941,7 +957,6 @@ class AOYWindow(QMainWindow):
         ws_layout = QVBoxLayout(self.workspace_screen)
         ws_layout.setContentsMargins(24, 18, 24, 18)
         ws_layout.setSpacing(14)
-        ws_layout.addLayout(self._make_workspace_header())
         self.tiles: list[CompatTile] = []
         self.tile_columns = 0
         self.tiles_scroll = QScrollArea()
@@ -1034,6 +1049,9 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogContentsView)
 
         self.view_menu = self.menuBar().addMenu("View")
+        self.appearance_action = add_action(
+            self.view_menu, "Appearance...", self.edit_appearance)
+        self.view_menu.addSeparator()
         self.sound_action = self._add_switch(
             "Sound Effects", "soundEffects", effects.set_sounds)
         self.motion_action = self._add_switch(
@@ -1047,14 +1065,8 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_MessageBoxWarning)
         add_action(self.help_menu, "GitHub Repository", self.open_repository,
                    QStyle.SP_ComputerIcon)
+        self._make_mod_corner()
         self.menuBar().hide()
-
-        # Registry entries double as the header's "Add a Change" menu.
-        self.add_menu = QMenu(self)
-        self.add_menu.addActions(self.registry_menu.actions())
-        self.add_menu.addSeparator()
-        self.add_menu.addActions(self.advanced_menu.actions())
-        self.add_button.setMenu(self.add_menu)
         self._make_home_settings()
         self.show_home()
 
@@ -1124,39 +1136,45 @@ class AOYWindow(QMainWindow):
         menu.addActions([action for action in self.file_menu.actions()
                          if action.text().startswith("Locate")])
         menu.addSeparator()
-        menu.addActions([self.sound_action, self.motion_action])
+        menu.addActions([self.appearance_action, self.sound_action,
+                         self.motion_action])
         self.settings_button.setMenu(menu)
 
-    def _make_workspace_header(self):
-        header = QHBoxLayout()
-        words = QVBoxLayout()
-        words.setSpacing(2)
+    def edit_appearance(self) -> None:
+        appearance.AppearanceDialog(self.settings, self).exec()
+
+    def _make_mod_corner(self) -> None:
+        """The open mod's name and compatibility, right of the menus."""
+        corner = self._mod_corner = QWidget(self.menuBar())
+        corner.setStyleSheet("background: transparent;")
+        row = QHBoxLayout(corner)
+        row.setContentsMargins(8, 0, 8, 0)
+        row.setSpacing(10)
         self.page_title = QLabel()
         self.page_title.setObjectName("pageTitle")
-        self.page_hint = QLabel()
-        self.page_hint.setObjectName("detailHint")
         self.compat_summary = QLabel()
         self.compat_summary.setObjectName("sync")
-        name_row = QHBoxLayout()
-        name_row.setSpacing(8)
-        name_row.addWidget(self.page_title)
-        name_row.addWidget(self.compat_summary)
-        name_row.addStretch(1)
-        words.addLayout(name_row)
-        words.addWidget(self.page_hint)
-        header.addLayout(words)
-        header.addStretch(1)
-        self.add_button = QPushButton("Add a Change")
-        validate = QPushButton("Validate")
-        validate.setToolTip("Check the mod for problems")
-        validate.clicked.connect(self.validate_mod)
-        export = QPushButton("Export")
-        export.setObjectName("primary")
-        export.setToolTip("Build the mod file and install it")
-        export.clicked.connect(self.export_mod)
-        for button in (self.add_button, validate, export):
-            header.addWidget(button)
-        return header
+        row.addWidget(self.page_title)
+        row.addWidget(self.compat_summary)
+        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
+
+    def _fit_title(self) -> None:
+        """Shorten a long mod name so the menus always keep their room."""
+        if self.active_mod is None:
+            return
+        bar, corner = self.menuBar(), self._mod_corner
+        metrics = self.page_title.fontMetrics()
+        menus = sum(bar.fontMetrics().horizontalAdvance(action.text()) + 30
+                    for action in bar.actions())
+        room = (self.width() - menus - 50
+                - self.compat_summary.sizeHint().width())
+        self.page_title.setText(metrics.elidedText(
+            self.active_mod.name, Qt.ElideRight, max(40, room)))
+        corner.setFixedSize(
+            corner.sizeHint().width(),
+            bar.actionGeometry(bar.actions()[0]).height())
+        # The menu bar only places its corner when it is resized.
+        QApplication.sendEvent(bar, QResizeEvent(bar.size(), bar.size()))
 
     def _make_empty_state(self):
         """Shown while a mod has no changes yet: where to begin."""
@@ -1166,7 +1184,8 @@ class AOYWindow(QMainWindow):
         title = QLabel("What do you want to change?")
         title.setObjectName("detailTitle")
         title.setAlignment(Qt.AlignCenter)
-        hint = QLabel("Pick one to start. Everything else is under Add a Change.")
+        hint = QLabel("Pick one to start. Everything else is in the\n"
+                       "Registry and Advanced menus.")
         hint.setObjectName("detailHint")
         hint.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
@@ -1291,7 +1310,6 @@ class AOYWindow(QMainWindow):
         effects.crossfade(self.screens)
         self.screens.setCurrentWidget(self.workspace_screen)
         self.menuBar().show()
-        self.page_title.setText(mod_folder.name)
         self.page_title.setToolTip(str(mod_folder))
         self._refresh_workspace()
         for index, tile in enumerate(self.tiles):
@@ -1852,15 +1870,11 @@ class AOYWindow(QMainWindow):
         self._place_tiles(force=True)
         self.empty_state.setVisible(not self.tiles)
         self.tiles_scroll.setVisible(bool(self.tiles))
-        count = len(self.tiles)
-        self.page_hint.setText(
-            f"{count} part{'s' if count != 1 else ''} changed. Right-click a "
-            "tile for more options." if count else "No changes yet.")
-
         label, color, meaning = SYNC_INFO[self.mod_sync()]
         self.compat_summary.setText(
             f"<span style='color:{color}'>\u25cf</span> {label}")
         self.compat_summary.setToolTip(f"Whole mod: {label}. {meaning}")
+        self._fit_title()
         self._refresh_undo_action()
 
     def mod_sync(self) -> str:
@@ -1885,6 +1899,7 @@ class AOYWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._fit_title()
         # The scroll area gets its new size after this event.
         QTimer.singleShot(0, self, self._place_tiles)
 

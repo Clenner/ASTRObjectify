@@ -100,18 +100,22 @@ def play(name: str) -> None:
 
 
 def animate(owner: QObject, step, duration: int = 160, start: float = 0.0,
-            end: float = 1.0, done=None) -> QVariantAnimation:
+            end: float = 1.0, done=None) -> None:
     """Call ``step(value)`` smoothly from start to end, or jump to the end."""
+    if not motion_on():         # Qt skips the value of a zero-length one.
+        step(float(end))
+        if done is not None:
+            done()
+        return
     animation = QVariantAnimation(owner)
     animation.setStartValue(float(start))
     animation.setEndValue(float(end))
-    animation.setDuration(duration if motion_on() else 0)
+    animation.setDuration(duration)
     animation.setEasingCurve(QEasingCurve.OutCubic)
     animation.valueChanged.connect(step)
     if done is not None:
         animation.finished.connect(done)
     animation.start(QVariantAnimation.DeleteWhenStopped)
-    return animation
 
 
 class _Snapshot(QWidget):

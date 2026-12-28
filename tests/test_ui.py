@@ -13,7 +13,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
 
 from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
+                               QComboBox, QDialog, QLabel)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
@@ -156,6 +157,46 @@ class WindowTests(unittest.TestCase):
         self.assertEqual([tile.sync for tile in self.window.tiles], ["client"])
         self.assertEqual(self.window.mod_sync(), "client")
         self.assertIn("Client", self.window.compat_summary.text())
+
+    def test_title_and_status_sit_at_the_right_of_the_top_bar(self):
+        window = self.window
+        window.resize(900, 600)
+        window.show()
+        window.open_mod_workspace(self.workspace)
+        APP.processEvents()
+        bar = window.menuBar()
+        self.assertTrue(bar.isAncestorOf(window.page_title))
+        self.assertTrue(bar.isAncestorOf(window.compat_summary))
+        right = window.compat_summary.mapTo(
+            bar, window.compat_summary.rect().topRight()).x()
+        self.assertGreater(right, bar.width() - 30)
+        self.assertEqual(window.page_title.text(), "Dots")
+        words = [w.text() for w in window.workspace_screen.findChildren(
+            QAbstractButton)] + [w.text() for w in
+                                 window.workspace_screen.findChildren(QLabel)]
+        for gone in ("Add a Change", "Validate", "Export", "No changes yet."):
+            self.assertNotIn(gone, words)
+
+    def test_a_long_title_leaves_room_for_the_menus(self):
+        window = self.window
+        window.resize(900, 440)
+        window.show()
+        window.open_mod_workspace(core.create_mod_workspace("W" * 60, self.root))
+        APP.processEvents()
+        bar = window.menuBar()
+        left = window.page_title.mapTo(bar, QPoint(0, 0)).x()
+        last = bar.actionGeometry(window.help_menu.menuAction())
+        self.assertGreater(last.width(), 0)
+        self.assertGreaterEqual(left, last.right())
+
+    def test_tiles_show_when_animations_are_off(self):
+        self.addCleanup(self.window.motion_action.setChecked, True)
+        self.window.motion_action.setChecked(False)
+        core.mark_workspace_editor(self.workspace, "printers", ["a/b.uasset"])
+        self.window.show()
+        self.window.open_mod_workspace(self.workspace)
+        QTest.qWait(150)
+        self.assertEqual([tile._appear for tile in self.window.tiles], [1.0])
 
     def test_sounds_and_animations_can_be_turned_off(self):
         self.window.sound_action.setChecked(False)

@@ -9,6 +9,7 @@ Only Astroneer item logic is offered: two events (On Use / On Tick) and a
 handful of friendly action and value nodes.
 """
 import core
+import theme
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
@@ -949,7 +950,7 @@ class NodeGraphDialog(QDialog):
             "decimal number, blue = whole number, red = true/false, pink = "
             "text). Right-click the canvas to add a node.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#c9d2e3;")
+        hint.setObjectName("detailHint")
         layout.addWidget(hint)
 
         bar = QHBoxLayout()
@@ -1014,7 +1015,7 @@ class NodeGraphDialog(QDialog):
     def show_status(self, text):
         self.status.setText(text)
         if text:
-            self.status.setStyleSheet("color:#ff9b8a;")
+            self.status.setStyleSheet(f"color:{theme.tone('bad')};")
 
     def show_help_for(self, node):
         if node is not None:
