@@ -5396,6 +5396,21 @@ if (command == "bp-add-function")
                 },
             };
         }
+        // The value itself while the condition is true, otherwise an empty one.
+        if (expr.TryGetProperty("only_if", out var onlyIf))
+        {
+            var passed = BuildExpr(expr.GetProperty("a"));
+            var condition = BuildExpr(onlyIf);
+            return ExprType(expr) switch
+            {
+                "bool" => MathCall("BooleanAND", condition, passed),
+                "float" => MathCall("SelectFloat", passed, FloatConst(0f),
+                    condition),
+                "str" => MathCall("SelectString", passed, StringConst(""),
+                    condition),
+                _ => MathCall("SelectInt", passed, IntConst(0), condition),
+            };
+        }
         if (expr.TryGetProperty("toggled", out var toggled))
             return Switch(toggled.GetString()!);
         if (expr.TryGetProperty("local_player", out _))

@@ -6348,6 +6348,7 @@ NODE_TITLES = {
 PORT_TITLES = {
     "exec": "the white arrow pin",
     "cond": "the 'If this is true' pin",
+    "any": "the 'Any' pin",
     "a": "pin A",
     "b": "pin B",
 }
@@ -6421,7 +6422,13 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     point at one of them.
     """
     nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
-    edges = graph.get("edges") or []
+    # An If used to have white arrow pins of its own; now they are its Any pins.
+    edges = [
+        {end: [edge[end][0], "any"]
+         if edge[end][1] == "exec"
+         and nodes.get(edge[end][0], {}).get("kind") == "if"
+         else list(edge[end]) for end in ("from", "to")}
+        for edge in graph.get("edges") or []]
     validate_io = io_ids is not None
     io_ids = {str(value) for value in io_ids or ()}
 
@@ -6498,8 +6505,20 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             raise ValueError(
                 "The On Tick node only gives a value through its 'Seconds "
                 "since last frame' (dt) pin, and On Use gives no values.")
+        if str(_port) == "exec":
+            raise ValueError(
+                "A white arrow is plugged into a value pin through an If. "
+                "White arrows can only lead to other white arrow pins.")
         if kind == "constant":
             return _constant(node)
+        if kind == "if":
+            passed = value_expr(source_of(node_id, "any"))
+            if passed["type"] == "key":
+                raise ValueError(
+                    "On Use's key is fixed when the item is built, so it "
+                    "can't go through an If. Plug the Key straight in.")
+            return {"only_if": if_condition(node_id), "a": passed,
+                    "type": passed["type"]}
         if kind in ("io", "input_io"):
             check_io(node)
             amount_type = str(node.get("amount_type") or "float")
@@ -6584,9 +6603,18 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             "be plugged into a value pin. Use the white arrow pins for "
             "actions instead.")
 
+    def if_condition(node_id):
+        condition = value_expr(source_of(node_id, "cond"))
+        if condition["type"] != "bool":
+            raise ValueError(
+                "An If node needs a true/false value on its 'If this is "
+                "true' pin. Plug a Compare node into it.")
+        return condition
+
     def next_exec(node_id):
+        port = "any" if nodes[node_id]["kind"] == "if" else "exec"
         for edge in edges:
-            if edge["from"] == [node_id, "exec"]:
+            if edge["from"] == [node_id, port]:
                 return edge["to"]
         return None
 
@@ -6612,12 +6640,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         node = nodes[node_id]
         kind = node["kind"]
         if kind == "if":
-            condition = value_expr(source_of(node_id, "cond"))
-            if condition["type"] != "bool":
-                raise ValueError(
-                    "An If node needs a true/false value on its 'If this is "
-                    "true' pin. Plug a Compare node into it.")
-            return [{"if": condition,
+            return [{"if": if_condition(node_id),
                      "then": exec_chain(next_exec(node_id), depth + 1,
                                          visited)}], True
         if kind == "destroy":
@@ -6676,7 +6699,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 if value["type"] != wanted or "const" not in value:
                     raise ValueError(
                         f"On Use needs a {title} on its '{title}' pin. Plug a "
-                        f"Value node set to {title} into it.")
+                        f"Value node set to {title} straight into it.")
                 return str(value["const"]).strip()
         return None
 

@@ -81,9 +81,11 @@
   to change what the prompt says and which button it waits for) and/or **On Tick** (every
   frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
   **IO** (pick a cable plug to give, take or read power), **Toggle** (an on/off
-  switch that flips each time it runs), **If**, **Compare**,
+  switch that flips each time it runs), **If** (passes any wire
+  on while its true/false is true), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
-  true/false) and **Destroy Item**. Arrow keys move around the graph; the mouse
+  true/false) and **Destroy Item**. To remove a wire, right-click it or drag
+  it off its pin. Arrow keys move around the graph; the mouse
   wheel or `-` and `=` zoom. All sockets on one item share the same power, so any of
   them gives the same result. Items with IO connectors automatically get a power
   component so cables join them to the power network.

@@ -15,7 +15,7 @@ import theme
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
-                           QPainterPath, QPen)
+                           QPainterPath, QPainterPathStroker, QPen)
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGraphicsItem,
     QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
@@ -38,7 +38,7 @@ CATALOG = (
          "label": "On Tick — every frame (gives dt, seconds since last frame)"},
     )),
     ("Actions — things the item does", (
-        {"kind": "if", "label": "If — only continue when something is true"},
+        {"kind": "if", "label": "If — only let something through while a true/false is true"},
         {"kind": "destroy", "label": "Destroy Item — remove this item from the world"},
         {"kind": "toggle",
          "label": "Toggle — switch between on and off each time it runs"},
@@ -64,7 +64,7 @@ IO_TYPES = {
 # kind -> (title, inputs, outputs, header colour)
 KINDS = {
     "event": ("Event", [], ["exec"], "#b03a2e"),
-    "if": ("If", ["exec", "cond"], ["exec"], "#3d6fa8"),
+    "if": ("If", ["cond", "any"], ["any"], "#3d6fa8"),
     "destroy": ("Destroy Item", ["exec"], [], "#a94442"),
     "toggle": ("Toggle", ["exec"], ["exec", "value"], "#9b59b6"),
     "call": ("Call", ["exec"], [], "#a94442"),
@@ -88,8 +88,8 @@ EVENT_PORTS = {
                   ("dt", "Seconds since last frame", "float")]),
 }
 PORT_LAYOUT = {
-    "if": ([("exec", "", "exec"), ("cond", "If this is true", "bool")],
-           [("exec", "", "exec")]),
+    "if": ([("cond", "If this is true", "bool"), ("any", "Any", "any")],
+           [("any", "Any", "any")]),
     "destroy": ([("exec", "", "exec")], []),
     "toggle": ([("exec", "", "exec")],
                [("exec", "", "exec"), ("value", "Is on (true/false)", "bool")]),
@@ -144,8 +144,10 @@ HELP = {
         "you want something to change smoothly over time."),
     "if": (
         "If",
-        "Only continues along its white arrow pin when 'If this is true' is "
-        "true. Plug a Compare (like 'Power available > 0') into that pin."),
+        "Passes whatever you plug into Any on to its other side, but only "
+        "while 'If this is true' is true. Any takes a white arrow or a value. "
+        "While it's false, a white arrow stops there and a value becomes 0, "
+        "false or empty."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
@@ -345,7 +347,7 @@ class PortItem(QGraphicsItem):
 
     @property
     def is_exec(self):
-        return self.pin_kind == "exec"
+        return flow_of(self) == "exec"
 
     def color(self):
         kind = self.node.pin_kind(self)
@@ -428,6 +430,15 @@ class EdgeItem(QGraphicsPathItem):
         dx = max(42.0, abs(b.x() - a.x()) * 0.5)
         path.cubicTo(a + QPointF(dx, 0), b - QPointF(dx, 0), b)
         self.setPath(path)
+
+    def shape(self):
+        """A wider strip than the wire itself, so it's easy to click."""
+        stroker = QPainterPathStroker()
+        stroker.setWidth(14.0)
+        return stroker.createStroke(self.path())
+
+    def boundingRect(self):
+        return super().boundingRect().adjusted(-7, -7, 7, 7)
 
 
 class NodeItem(QGraphicsObject):
@@ -650,8 +661,7 @@ class NodeItem(QGraphicsObject):
     def _pins_changed(self, *_args):
         if self.scene() is not None:
             for port in self.ports:
-                for edge in port.edges:
-                    edge.refresh()
+                refresh_wires(port)
             self.scene().update()
         self.update()
 
@@ -791,6 +801,12 @@ class NodeItem(QGraphicsObject):
 
     # ---- pin helpers ------------------------------------------------
     def pin_kind(self, port):
+        if port.pin_kind == "any":
+            _pins, ends = through_ifs(port)
+            sources = [end for end in ends if not end.is_input]
+            if sources:
+                return sources[0].node.pin_kind(sources[0])
+            return "exec" if flow_of(port) == "exec" else "dynamic"
         if port.pin_kind != "dynamic":
             return port.pin_kind
         if self.kind == "constant" and self.type_combo is not None:
@@ -852,7 +868,7 @@ class NodeItem(QGraphicsObject):
         font.setPointSizeF(8.4)
         painter.setFont(font)
         for port in self.ports:
-            if port.is_exec or not port.label or not port.isVisible():
+            if port.pin_kind == "exec" or not port.label or not port.isVisible():
                 continue
             y = self.port_top + port.index * ROW_H
             label_rect = QRectF(14 if port.is_input else NODE_W - 190,
@@ -959,6 +975,11 @@ class NodeView(QGraphicsView):
             item = self.itemAt(event.pos())
             while item is not None and not isinstance(item, PortItem):
                 item = item.parentItem()
+            if isinstance(item, PortItem) and item.is_input and item.edges:
+                # Pull the wire off; letting go on nothing removes it.
+                edge = item.edges[0]
+                item = edge.source
+                disconnect(edge)
             if isinstance(item, PortItem) and not item.is_input:
                 self._drag_port = item
                 self._rubber = QGraphicsPathItem()
@@ -1013,6 +1034,17 @@ class NodeView(QGraphicsView):
             "QMenu { background:#151820; color:#eef1f7; border:1px solid #33405a; }"
             " QMenu::item { padding:6px 18px; }"
             " QMenu::item:selected { background:#1b2e52; }")
+        while item is not None and not isinstance(item, (PortItem, EdgeItem)):
+            item = item.parentItem()
+        wires = [item] if isinstance(item, EdgeItem) else (
+            list(item.edges) if item is not None else [])
+        if wires:
+            action = menu.addAction(
+                "Remove wire" if len(wires) == 1 else "Remove these wires")
+            action.triggered.connect(
+                lambda: [disconnect(edge) for edge in wires])
+            menu.exec(event.globalPos())
+            return
         if isinstance(node, NodeItem):
             if node.kind == "call":
                 edit = menu.addAction("Set engine function path...")
@@ -1038,13 +1070,50 @@ class NodeView(QGraphicsView):
         menu.exec(event.globalPos())
 
 
+def through_ifs(port, ignore=()):
+    """Follow wires through Ifs: their Any pins, and the real pins beyond."""
+    pins, ends, waiting = [], [], [port]
+    while waiting:
+        pin = waiting.pop()
+        if pin in pins or pin in ends:
+            continue
+        if pin.pin_kind != "any":
+            ends.append(pin)
+            continue
+        pins.append(pin)
+        waiting.append(pin.node.port("any", not pin.is_input))
+        waiting += [edge.source if pin.is_input else edge.target
+                    for edge in pin.edges if edge not in ignore]
+    return pins, ends
+
+
+def flow_of(port, ignore=()):
+    """Whether a pin carries "exec", a "key" or a "value"; None if open."""
+    if port.pin_kind == "any":
+        ends = through_ifs(port, ignore)[1]
+        return flow_of(ends[0]) if ends else None
+    kind = port.node.pin_kind(port)
+    return kind if kind in ("exec", "key") else "value"
+
+
+def refresh_wires(port):
+    """Redraw a pin's wires, and those behind any If it leads to."""
+    ports = {port}
+    for edge in port.edges:
+        ports.update(through_ifs(edge.target if port is edge.source
+                                 else edge.source)[0])
+    for each in ports:
+        for edge in each.edges:
+            edge.refresh()
+
+
 def connect(source, target):
-    if source.is_exec != target.is_exec:
+    # Arrows only fit arrows, and a key is only ever a key. The wire that is
+    # about to be replaced has no say in what an Any pin is.
+    flows = {flow_of(source), flow_of(target, target.edges)} - {None}
+    if len(flows) > 1:
         return False
-    kinds = {source.node.pin_kind(source), target.node.pin_kind(target)}
-    if kinds & {"key"} and len(kinds) > 1:      # A key is only ever a key.
-        return False
-    if source.is_exec:
+    if flows == {"exec"}:
         for edge in list(source.edges):
             disconnect(edge)
     for edge in list(target.edges):
@@ -1054,6 +1123,12 @@ def connect(source, target):
         source.node.scene().addItem(edge)
     source.edges.append(edge)
     target.edges.append(edge)
+    if flows == {"exec"}:           # An arrow only ever leads to one place.
+        for pin in through_ifs(target)[0]:
+            for extra in [] if pin.is_input else pin.edges[1:]:
+                disconnect(extra)
+    refresh_wires(source)
+    refresh_wires(target)
     return True
 
 
@@ -1064,6 +1139,8 @@ def disconnect(edge):
         edge.target.edges.remove(edge)
     if edge.scene() is not None:
         edge.scene().removeItem(edge)
+    refresh_wires(edge.source)
+    refresh_wires(edge.target)
 
 
 def compile_graph(graph, io_ids=None):
@@ -1087,7 +1164,9 @@ class NodeGraphDialog(QDialog):
             "connect nodes. <b>White arrow pins</b> are the order things "
             "happen in; <b>coloured round pins</b> are values (green = "
             "decimal number, blue = whole number, red = true/false, pink = "
-            "text, yellow = key). Right-click to add a node. <b>Arrow keys</b> "
+            "text, yellow = key); <b>Any</b> takes either. Right-click to add a node. <b>To remove a "
+            "wire</b>, right-click it or drag it off its left-side pin. "
+            "<b>Arrow keys</b> "
             "move around; the <b>mouse wheel</b> or <b>-</b> and <b>=</b> "
             "zoom.")
         hint.setWordWrap(True)
@@ -1289,8 +1368,14 @@ class NodeGraphDialog(QDialog):
             src_port_name = str(edge["from"][1])
             if src_raw in ("and", "or", "not") and src_port_name == "bool":
                 src_port_name = "value"
+            dst_port_name = str(edge["to"][1])
+            # An If had white arrow pins before it had Any pins.
+            if src.kind == "if" and src_port_name == "exec":
+                src_port_name = "any"
+            if dst.kind == "if" and dst_port_name == "exec":
+                dst_port_name = "any"
             source_port = src.port(src_port_name, False)
-            target_port = dst.port(str(edge["to"][1]), True)
+            target_port = dst.port(dst_port_name, True)
             if source_port and target_port:
                 connect(source_port, target_port)
 

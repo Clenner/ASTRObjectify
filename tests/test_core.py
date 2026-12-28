@@ -336,6 +336,39 @@ class LogicGraphTests(unittest.TestCase):
         self.assertEqual(body["tick_ops"][0]["if"],
                          {"toggled": first["toggle"], "type": "bool"})
 
+    def test_an_if_passes_on_whatever_is_plugged_into_any(self):
+        yes = node(3, "constant", const_type="bool", const_value="true")
+        body = self.compile(
+            [node(2, "if"), yes, node(4, "destroy")],
+            [wire(1, "exec", 2, "any"), wire(3, "value", 2, "cond"),
+             wire(2, "any", 4, "exec")])
+        self.assertEqual(body["ops"], [
+            {"if": {"const": True, "type": "bool"},
+             "then": [{"destroy": True}]}])
+        for kind, value, saved in (("int", "7", 7), ("float", "1.5", 1.5),
+                                   ("str", "hi", "hi"), ("bool", "true", True)):
+            with self.subTest(kind=kind):
+                body = self.compile(
+                    [node(2, "if"), yes, node(4, "destroy"),
+                     node(5, "if"), node(6, "cmp", op="eq"),
+                     node(7, "constant", const_type=kind, const_value=value)],
+                    [wire(1, "exec", 2, "any"), wire(6, "value", 2, "cond"),
+                     wire(2, "any", 4, "exec"), wire(7, "value", 5, "any"),
+                     wire(3, "value", 5, "cond"), wire(5, "any", 6, "a"),
+                     wire(7, "value", 6, "b")])
+                self.assertEqual(body["ops"][0]["if"]["a"], {
+                    "only_if": {"const": True, "type": "bool"},
+                    "a": {"const": saved, "type": kind}, "type": kind})
+
+    def test_the_use_prompt_cannot_change_while_playing(self):
+        with self.assertRaisesRegex(ValueError, "On Use"):
+            self.compile(
+                [node(2, "if"), node(3, "constant", const_type="bool",
+                                     const_value="true"),
+                 node(4, "constant", const_type="key", const_value="G")],
+                [wire(4, "value", 2, "any"), wire(3, "value", 2, "cond"),
+                 wire(2, "any", 1, "key")])
+
     def test_unusable_amounts_are_rejected(self):
         for amount, kind in (("nan", "float"), ("inf", "float"),
                              ("1e39", "float"), ("9999999999", "int")):

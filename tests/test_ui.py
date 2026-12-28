@@ -12,9 +12,10 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
-                               QComboBox, QDialog, QLabel, QLineEdit)
+                               QComboBox, QDialog, QLabel, QLineEdit, QMenu)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
@@ -143,6 +144,109 @@ class LogicEditorTests(unittest.TestCase):
         again = self.make(editor.to_graph()).to_graph()
         self.assertIn("toggle", [item["kind"] for item in again["nodes"]])
         self.assertEqual(len(again["edges"]), 2)
+
+    def wired(self):
+        """An editor on screen with On Use wired to a Toggle."""
+        editor = self.make()
+        editor.resize(1000, 700)
+        editor.show()
+        use = next(iter(editor._nodes.values()))
+        use.setPos(0, 0)
+        toggle = editor.add_node_at("toggle", QPointF(0, 0))
+        toggle.setPos(350, 60)
+        out, into = use.port("exec", False), toggle.port("exec", True)
+        self.assertTrue(nodegraph.connect(out, into))
+        out.edges[0].refresh()
+        editor.view.centerOn(290, 60)
+        return editor, out, into
+
+    def drag(self, view, start, end):
+        QTest.mousePress(view.viewport(), Qt.LeftButton, pos=start)
+        QTest.mouseMove(view.viewport(), end)
+        QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=end)
+
+    def test_pulling_a_wire_off_its_pin_removes_it(self):
+        editor, out, into = self.wired()
+        view = editor.view
+        pin = view.mapFromScene(into.scene_center())
+        self.drag(view, pin, pin)               # Let go on the same pin.
+        self.assertEqual(len(editor.to_graph()["edges"]), 1)
+        self.drag(view, pin, view.mapFromScene(QPointF(290, 260)))
+        self.assertEqual(editor.to_graph()["edges"], [])
+        self.assertEqual((out.edges, into.edges), ([], []))
+
+    def test_right_clicking_a_wire_or_pin_offers_to_remove_it(self):
+        for spot in ("wire", "pin"):
+            with self.subTest(spot=spot):
+                editor, out, into = self.wired()
+                view = editor.view
+                place = view.mapFromScene(
+                    out.edges[0].path().pointAtPercent(0.5) + QPointF(0, 4)
+                    if spot == "wire" else into.scene_center())
+                shown = []
+
+                class Menu(QMenu):
+                    def exec(self, *_args):     # A real one would wait.
+                        shown.extend(a.text() for a in self.actions())
+                        self.actions()[0].trigger()
+
+                with mock.patch.object(nodegraph, "QMenu", Menu):
+                    view.contextMenuEvent(QContextMenuEvent(
+                        QContextMenuEvent.Mouse, place,
+                        view.viewport().mapToGlobal(place)))
+                self.assertEqual(shown[0], "Remove wire")
+                self.assertEqual(editor.to_graph()["edges"], [])
+
+    def test_an_if_has_a_bool_and_an_any_in_and_an_any_out(self):
+        editor = self.make()
+        check = editor.add_node_at("if", QPointF(0, 0))
+        self.assertEqual([(p.name, p.is_input) for p in check.ports],
+                         [("cond", True), ("any", True), ("any", False)])
+
+    def test_the_any_pins_become_what_is_plugged_in(self):
+        editor = self.make()
+        use = next(iter(editor._nodes.values()))
+        add = lambda kind: editor.add_node_at(kind, QPointF(0, 0))
+        first, second, gone, value, sums = map(
+            add, ("if", "if", "destroy", "constant", "math"))
+        into, out = first.port("any", True), first.port("any", False)
+        self.assertTrue(nodegraph.connect(out, second.port("any", True)))
+        # White arrows go through both Ifs...
+        self.assertTrue(nodegraph.connect(use.port("exec", False), into))
+        self.assertTrue(second.port("any", False).is_exec)
+        self.assertFalse(nodegraph.connect(second.port("any", False),
+                                           sums.port("a", True)))
+        self.assertTrue(nodegraph.connect(second.port("any", False),
+                                          gone.port("exec", True)))
+        # ...and a number can't replace them while an action waits behind.
+        number = value.port("value", False)
+        self.assertFalse(nodegraph.connect(number, into))
+        nodegraph.disconnect(gone.port("exec", True).edges[0])
+        self.assertTrue(nodegraph.connect(number, into))
+        self.assertFalse(second.port("any", False).is_exec)
+        self.assertEqual(second.port("any", False).color(), number.color())
+        self.assertTrue(nodegraph.connect(second.port("any", False),
+                                          sums.port("a", True)))
+        self.assertFalse(nodegraph.connect(second.port("any", False),
+                                           gone.port("exec", True)))
+
+    def test_ifs_wired_in_a_circle_do_not_hang(self):
+        editor = self.make()
+        one = editor.add_node_at("if", QPointF(0, 0))
+        two = editor.add_node_at("if", QPointF(0, 0))
+        nodegraph.connect(one.port("any", False), two.port("any", True))
+        nodegraph.connect(two.port("any", False), one.port("any", True))
+        self.assertFalse(one.port("any", True).is_exec)
+
+    def test_a_saved_white_arrow_if_still_opens(self):
+        editor = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "use"},
+            {"id": 2, "kind": "if"}, {"id": 3, "kind": "destroy"}],
+            "edges": [{"from": [2, "exec"], "to": [3, "exec"]},
+                      {"from": [1, "exec"], "to": [2, "exec"]}]})
+        self.assertCountEqual(editor.to_graph()["edges"], [
+            {"from": [1, "exec"], "to": [2, "any"]},
+            {"from": [2, "any"], "to": [3, "exec"]}])
 
     def test_a_key_value_only_plugs_into_the_key_pin(self):
         editor = self.make()
