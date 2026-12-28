@@ -177,6 +177,10 @@ class Picker(QDialog):
             else str(item.data(Qt.UserRole))
 
 
+SIZES = ("Tiny", "Small, like a beacon", "Medium, like a medium battery",
+         "Large, like a large battery", "Extra large, like an XL canister")
+
+
 def pick(title: str, entries, current: str = "", parent=None) -> str | None:
     """Ask for one of ``entries``; None if nothing was picked."""
     picker = Picker(title, list(entries), current, parent)
@@ -350,12 +354,18 @@ class ItemBuilder(QDialog):
         self.name.setMaxLength(80)
         self.name.textChanged.connect(self._renamed)
         form.addWidget(self.name)
+        self.subtitle = QLineEdit()
+        self.subtitle.setPlaceholderText(
+            "Small text under the name (optional), such as Power Source")
+        self.subtitle.setMaxLength(60)
+        form.addWidget(self.subtitle)
         self.description = QPlainTextEdit()
         self.description.setPlaceholderText(
             "Description (optional), shown when you look at the item")
         self.description.setFixedHeight(66)
         self.description.setTabChangesFocus(True)
         form.addWidget(self.description)
+
 
         heading("What does it look like?")
         model_menu, icon_menu = QMenu(self), QMenu(self)
@@ -376,11 +386,29 @@ class ItemBuilder(QDialog):
         cards.addWidget(self.icon_card, 1)
         form.addLayout(cards)
 
+        heading("How big is it?")
+        self.size_box = QComboBox()
+        for number, words in enumerate(SIZES):
+            self.size_box.addItem(f"T{number}  -  {words}", number)
+        self.size_box.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.size_box.setMinimumContentsLength(12)
+        self.size_box.setCurrentIndex(1)
+        self.size_box.setToolTip("The model is resized to this, and the item fits "
+                             "into slots of this size.")
+        form.addWidget(self.size_box)
+        self.movable = QCheckBox("Can be picked up")
+        self.movable.setToolTip("Turn this off for an item that can't be "
+                                "grabbed with the cursor.")
+        self.movable.setChecked(True)
+        form.addWidget(self.movable)
+
         heading("What does it do?")
         self.feature_button = QPushButton("Paint, Power and Logic...")
         self.feature_button.clicked.connect(self._edit_features)
         form.addWidget(self.feature_button)
         self.feature_text = QLabel()
+        self.feature_text.setWordWrap(True)
         self.feature_text.setObjectName("detailHint")
         form.addWidget(self.feature_text)
 
@@ -501,6 +529,9 @@ class ItemBuilder(QDialog):
                     "category": item.get("category") or entry.get("category")})
         self.name.setText(str(item.get("name_text")
                               or entry.get("display_name") or ""))
+        self.subtitle.setText(str(entry.get("tooltip_subtitle") or ""))
+        self.size_box.setCurrentIndex(core._item_size(entry.get("size")))
+        self.movable.setChecked(entry.get("movable") is not False)
         self.internal.setText(str(entry.get("class_name")
                                   or entry.get("id") or ""))
         self.icon_file = str(entry.get("icon_source") or "")
@@ -671,7 +702,8 @@ class ItemBuilder(QDialog):
     def _edit_features(self) -> None:
         editor = features.FeaturesDialog(
             self.mesh_file or self.mesh, self.logic, self,
-            connectors=self.connectors, paint=self.paint)
+            connectors=self.connectors, paint=self.paint,
+            size=self.size_box.currentData())
         if editor.exec() == QDialog.Accepted:
             self.logic = getattr(editor, "graph", None)
             self.connectors = [
@@ -685,6 +717,9 @@ class ItemBuilder(QDialog):
         return {
             "name": self.name.text().strip(),
             "description": self.description.toPlainText().strip(),
+            "tooltip_subtitle": self.subtitle.text().strip(),
+            "size": self.size_box.currentData(),
+            "movable": self.movable.isChecked(),
             "icon": self.icon,
             "icon_source": self.icon_file,
             "square_icon_background": self.square.isChecked(),

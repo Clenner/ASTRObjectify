@@ -4739,6 +4739,22 @@ if (command == "bp-add-child-slots")
             && nameEl.ValueKind == System.Text.Json.JsonValueKind.String
             ? nameEl.GetString() ?? "" : $"PowerInput{added + 1}";
         string varName = NextVariableName(desired);
+        var ownClass = slotEl.TryGetProperty("slot_class", out var ownClassEl)
+            ? EnsureBlueprintClassImport(asset, ownClassEl.GetString()!)
+            : slotClassRef;
+        // Functions can only use the slot if the item has a variable for it.
+        if (slotEl.TryGetProperty("variable", out var variableEl)
+            && variableEl.GetBoolean())
+        {
+            classExport.LoadedProperties = (classExport.LoadedProperties
+                    ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>())
+                .Append(MakeObjectVariable(asset, varName, childSlotClass,
+                    EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_InstancedReference
+                    | EPropertyFlags.CPF_NonTransactional)).ToArray();
+            AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+                childSlotClass);
+        }
         double[] loc = ReadTriple(slotEl, "location", new[] { 0.0, 0.0, 0.0 });
         double[] rot = ReadTriple(slotEl, "rotation", new[] { 0.0, 0.0, 0.0 });
 
@@ -4752,7 +4768,7 @@ if (command == "bp-add-child-slots")
                 | EObjectFlags.RF_ArchetypeObject,
             Data = new List<PropertyData>
             {
-                new ObjectPropertyData(new FName(asset, "ChildSlotClass")) { Value = slotClassRef },
+                new ObjectPropertyData(new FName(asset, "ChildSlotClass")) { Value = ownClass },
                 MakeVectorStruct(asset, "RelativeLocation", loc[0], loc[1], loc[2]),
                 MakeRotatorStruct(asset, "RelativeRotation", rot[0], rot[1], rot[2]),
             },
@@ -4761,7 +4777,7 @@ if (command == "bp-add-child-slots")
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
         WireComponentExport(template, childSlotClass, defaultChildSlot,
-            classIndex, new[] { slotClassRef });
+            classIndex, new[] { ownClass });
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -5027,12 +5043,13 @@ if (command == "bp-add-components")
             "Default__SCS_Node", "SCS_Node", "/Script/Engine", "/Script/Engine");
 
         var templateData = new List<PropertyData>();
+        var needed = new List<FPackageIndex>();
         if (componentEl.TryGetProperty("props", out var propsEl)
             && propsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
         {
             foreach (var propEl in propsEl.EnumerateArray())
             {
-                var prop = MakeComponentProp(asset, propEl);
+                var prop = MakeComponentProp(asset, propEl, needed);
                 if (prop != null) templateData.Add(prop);
             }
         }
@@ -5050,7 +5067,7 @@ if (command == "bp-add-components")
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
         WireComponentExport(template, componentClass, defaultObject,
-            classIndex, Array.Empty<FPackageIndex>());
+            classIndex, needed.ToArray());
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -5313,7 +5330,8 @@ if (command == "bp-add-function")
         asset.AddNameReference(new FString(name));
         return new KismetPropertyPointer(new FFieldPath(
             new[] { new FName(asset, name) }, new FPackageIndex(owner),
-            asset.Exports.Count));
+            // The function being made isn't in the file yet.
+            asset.Exports.Count + 1));
     }
 
     // target->function(parameters), for a function that returns a value.
@@ -5607,6 +5625,63 @@ if (command == "bp-add-function")
                     Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
                 });
             }
+            else if (op.TryGetProperty("add_key", out var addedKey))
+            {
+                // Adds to the list of keys in use, unless it is in there.
+                int options = EnsureAssetImport(asset,
+                    "/Script/Astro/AstroGameUserSettings", "Class",
+                    "/Script/CoreUObject").Index;
+                FName Word(string text)
+                {
+                    asset.AddNameReference(new FString(text));
+                    return new FName(asset, text);
+                }
+                UAssetAPI.Kismet.Bytecode.KismetExpression Name(string text)
+                    => new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+                    {
+                        Value = Word(text),
+                    };
+                UAssetAPI.Kismet.Bytecode.KismetExpression No()
+                    => new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
+                var list = new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_InstanceVariable
+                {
+                    Variable = Pointer(options, "ActiveActionMappings"),
+                };
+                body.Add(PureCall("/Script/Engine", "KismetArrayLibrary",
+                    "Array_AddUnique",
+                    new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                    {
+                        ObjectExpression = PureCall("/Script/Astro",
+                            "AstroGameUserSettings",
+                            "GetAstroGameUserSettings"),
+                        Offset = (uint)SizeOf(asset, list),
+                        RValuePointer = Pointer(options, "ActiveActionMappings"),
+                        ContextExpression = list,
+                    },
+                    new UAssetAPI.Kismet.Bytecode.Expressions.EX_StructConst
+                    {
+                        Struct = EnsureAssetImport(asset,
+                            "/Script/Engine/InputActionKeyMapping",
+                            "ScriptStruct", "/Script/CoreUObject"),
+                        StructSize = 40,
+                        // Its name, Shift, Ctrl, Alt, Cmd and the key.
+                        Value = new[]
+                        {
+                            Name(op.GetProperty("action").GetString()!),
+                            No(), No(), No(), No(),
+                            new UAssetAPI.Kismet.Bytecode.Expressions
+                                .EX_StructConst
+                            {
+                                Struct = EnsureAssetImport(asset,
+                                    "/Script/InputCore/Key", "ScriptStruct",
+                                    "/Script/CoreUObject"),
+                                StructSize = 24,
+                                Value = new[] { Name(addedKey.GetString()!) },
+                            },
+                        },
+                    }));
+            }
             else if (op.TryGetProperty("toggle", out var toggle))
             {
                 string name = toggle.GetString()!;
@@ -5725,7 +5800,8 @@ if (command == "bp-add-function")
         if (doc.RootElement.TryGetProperty("switches_on", out var startOn))
             foreach (var name in startOn.EnumerateArray())
                 switchesOn.Add(name.GetString() ?? "");
-        EmitOps(doc.RootElement.GetProperty("ops"));
+        if (doc.RootElement.TryGetProperty("ops", out var opsEl))
+            EmitOps(opsEl);
     }
     else if (bodySpec == "gt-destroy")
     {
@@ -5743,9 +5819,39 @@ if (command == "bp-add-function")
         jumps.Add((jump, body.Count));
     }
 
+    // GetBodySlotLegacy hands back one of the item's own slots.
+    UAssetAPI.Kismet.Bytecode.KismetExpression result =
+        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing();
+    string? returnedSlot = null;
+    if (bodyJson != null)
+    {
+        using var returned = System.Text.Json.JsonDocument.Parse(bodyJson);
+        if (returned.RootElement.TryGetProperty("return_slot", out var slotEl))
+            returnedSlot = slotEl.GetString();
+    }
+    if (returnedSlot != null)
+    {
+        asset.AddNameReference(new FString("ReturnValue"));
+        int functionIndex = existingFunction != null
+            ? asset.Exports.IndexOf(existingFunction) + 1
+            : asset.Exports.Count + 1;
+        result = new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalOutVariable
+        {
+            Variable = Pointer(functionIndex, "ReturnValue"),
+        };
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj
+        {
+            VariableExpression = result,
+            AssignmentExpression =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                {
+                    Variable = Pointer(classIndex, returnedSlot),
+                },
+        });
+    }
     body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
     {
-        ReturnExpression = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
+        ReturnExpression = result,
     });
     body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript());
 
@@ -5768,6 +5874,15 @@ if (command == "bp-add-function")
         functionFlags = EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
             | EFunctionFlags.FUNC_BlueprintEvent;
     }
+    if (returnedSlot != null)
+    {
+        superFunctionRef = EnsureFunctionImport("/Script/Astro",
+            "PhysicalItem", fnName);
+        functionFlags = EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_HasOutParms
+            | EFunctionFlags.FUNC_BlueprintCallable
+            | EFunctionFlags.FUNC_BlueprintEvent | EFunctionFlags.FUNC_Const;
+    }
     var defaultFunction = EnsureDefaultObjectImport(asset,
         "Default__Function", "Function", "/Script/CoreUObject",
         "/Script/CoreUObject");
@@ -5786,6 +5901,19 @@ if (command == "bp-add-function")
     };
     functionExport.Children ??= Array.Empty<FPackageIndex>();
     functionExport.LoadedProperties ??= Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+    if (returnedSlot != null)
+    {
+        var slotType = EnsureAssetImport(asset,
+            "/Script/Astro/ChildSlotComponent", "Class", "/Script/CoreUObject");
+        functionExport.LoadedProperties = new[]
+        {
+            (UAssetAPI.FieldTypes.FProperty)MakeObjectVariable(asset,
+                "ReturnValue", slotType, EPropertyFlags.CPF_Parm
+                | EPropertyFlags.CPF_OutParm | EPropertyFlags.CPF_ReturnParm
+                | EPropertyFlags.CPF_InstancedReference),
+        };
+        functionExport.LoadedProperties[0].Flags = EObjectFlags.RF_Public;
+    }
     functionExport.ScriptBytecode = body.ToArray();
     functionExport.ScriptBytecodeSize = totalSize;
     functionExport.SuperIndex = new FPackageIndex(superFunctionRef);
@@ -5797,6 +5925,10 @@ if (command == "bp-add-function")
     // Everything the bytecode mentions has to be loaded before it is.
     functionExport.CreateBeforeSerializationDependencies.Clear();
     functionExport.SerializationBeforeSerializationDependencies.Clear();
+    foreach (var value in functionExport.LoadedProperties
+                 .OfType<UAssetAPI.FieldTypes.FObjectProperty>())
+        AddPreloadDep(functionExport.CreateBeforeSerializationDependencies,
+            value.PropertyClass);
     AddPreloadDep(functionExport.SerializationBeforeSerializationDependencies,
         new FPackageIndex(superFunctionRef));
     var mentioned = new SortedSet<int>();
@@ -5888,75 +6020,29 @@ if (command == "bp-add-function")
     return 0;
 }
 
-// Gives an item's body one of the game's models, optionally with a material of
-// the mod's own on every part of it.
-if (command == "bp-set-mesh")
+// How big a cooked model is: its middle and half size.
+if (command == "mesh-bounds")
 {
-    if (args.Length < 3)
+    var bounds = asset.Exports.OfType<NormalExport>().SelectMany(e => e.Data)
+        .OfType<StructPropertyData>()
+        .FirstOrDefault(p => p.Name.ToString() == "ExtendedBounds");
+    if (bounds == null)
     {
-        Console.Error.WriteLine(
-            "Usage: AOYTrade bp-set-mesh <item_BP.uasset> <mesh.json>");
-        return 2;
-    }
-    using var meshDoc = System.Text.Json.JsonDocument.Parse(
-        File.ReadAllText(args[2]));
-    string Setting(string name)
-        => meshDoc.RootElement.GetProperty(name).GetString() ?? "";
-    var bodyRef = asset.Exports.OfType<NormalExport>()
-        .First(e => e.ObjectName.ToString().StartsWith("Default__",
-            StringComparison.Ordinal))
-        .Data.OfType<ObjectPropertyData>()
-        .FirstOrDefault(p => p.Name.ToString() == "StaticMeshComponent")?.Value;
-    if (bodyRef == null || !bodyRef.IsExport()
-        || bodyRef.ToExport(asset) is not NormalExport bodyExport)
-    {
-        Console.Error.WriteLine("The item has no body to give a model.");
+        Console.Error.WriteLine("This model doesn't say how big it is.");
         return 4;
     }
-    foreach (var name in new[]
-             {
-                 "StaticMesh", "OverrideMaterials", "ObjectProperty",
-                 "ArrayProperty",
-             })
-        asset.AddNameReference(new FString(name));
-    bodyExport.Data.RemoveAll(p => p.Name.ToString()
-        is "StaticMesh" or "OverrideMaterials");
-    var meshRef = EnsureAssetImport(asset, Setting("mesh"), "StaticMesh",
-        "/Script/Engine");
-    AddPreloadDep(bodyExport.CreateBeforeSerializationDependencies, meshRef);
-    bodyExport.Data.Add(new ObjectPropertyData(new FName(asset, "StaticMesh"))
+    float[] Measure(string name)
     {
-        Value = meshRef,
-    });
-    int parts = 0;
-    if (Setting("material").Length > 0)
-    {
-        var meshAsset = new UAsset(Setting("mesh_file"),
-            EngineVersion.VER_UE4_27);
-        parts = Math.Max(1, meshAsset.Exports.OfType<NormalExport>()
-            .SelectMany(e => e.Data).OfType<ArrayPropertyData>()
-            .FirstOrDefault(p => p.Name.ToString() == "StaticMaterials")
-            ?.Value.Length ?? 1);
-        var materialRef = EnsureAssetImport(asset, Setting("material"),
-            "Material", "/Script/Engine");
-        AddPreloadDep(bodyExport.CreateBeforeSerializationDependencies,
-            materialRef);
-        bodyExport.Data.Add(
-            new ArrayPropertyData(new FName(asset, "OverrideMaterials"))
-            {
-                ArrayType = new FName(asset, "ObjectProperty"),
-                Value = Enumerable.Range(0, parts).Select(i =>
-                    (PropertyData)new ObjectPropertyData(
-                        new FName(asset, i.ToString()))
-                    {
-                        Value = materialRef,
-                    }).ToArray(),
-            });
+        // A vector that is all zero can be left out of the file.
+        var at = bounds.Value.OfType<StructPropertyData>()
+            .FirstOrDefault(p => p.Name.ToString() == name)
+            ?.Value.OfType<VectorPropertyData>().FirstOrDefault()?.Value;
+        return at is FVector v
+            ? new[] { (float)v.X, (float)v.Y, (float)v.Z } : new float[3];
     }
-    SaveAsset(asset, path);
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
     {
-        file = path, parts,
+        origin = Measure("Origin"), extent = Measure("BoxExtent"),
     }));
     return 0;
 }
@@ -7249,8 +7335,21 @@ void WireScsNodeExport(Export node, FPackageIndex templateRef,
 }
 
 PropertyData? MakeComponentProp(UAsset target,
-                                System.Text.Json.JsonElement prop)
+                                System.Text.Json.JsonElement prop,
+                                List<FPackageIndex> needed)
 {
+    FName Named(string text)
+    {
+        target.AddNameReference(new FString(text));
+        return new FName(target, text);
+    }
+    FPackageIndex Asset(string objectPath, string className)
+    {
+        var found = EnsureAssetImport(target, objectPath, className,
+            "/Script/Engine");
+        needed.Add(found);
+        return found;
+    }
     if (prop.ValueKind != System.Text.Json.JsonValueKind.Object)
         return null;
     string name = prop.TryGetProperty("name", out var nameEl)
@@ -7281,9 +7380,84 @@ PropertyData? MakeComponentProp(UAsset target,
             {
                 Value = new FName(target, value.GetString() ?? ""),
             };
+        case "object":
+            return new ObjectPropertyData(Named(name))
+            {
+                Value = Asset(value.GetString() ?? "",
+                    prop.GetProperty("class").GetString() ?? ""),
+            };
+        case "vector":
+            Named("Vector");
+            Named(name);
+            return MakeVectorStruct(target, name, value[0].GetDouble(),
+                value[1].GetDouble(), value[2].GetDouble());
+        // One material on every part of a model.
+        case "materials":
+        {
+            var model = new UAsset(prop.GetProperty("mesh_file").GetString(),
+                EngineVersion.VER_UE4_27);
+            int parts = Math.Max(1, model.Exports.OfType<NormalExport>()
+                .SelectMany(e => e.Data).OfType<ArrayPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "StaticMaterials")
+                ?.Value.Length ?? 1);
+            var material = Asset(value.GetString() ?? "", "Material");
+            return new ArrayPropertyData(Named(name))
+            {
+                ArrayType = Named("ObjectProperty"),
+                Value = Enumerable.Range(0, parts).Select(i =>
+                    (PropertyData)new ObjectPropertyData(Named(i.ToString()))
+                    {
+                        Value = material,
+                    }).ToArray(),
+            };
+        }
+        // Only there to be looked at, set up the way the game does it.
+        case "no_collision":
+        {
+            BytePropertyData Choice(string field, string type, string choice)
+                => new(Named(field))
+                {
+                    ByteType = BytePropertyType.FName, EnumType = Named(type),
+                    EnumValue = Named(choice),
+                };
+            Named("ByteProperty");
+            return new StructPropertyData(Named(name), Named("BodyInstance"))
+            {
+                Value = new List<PropertyData>
+                {
+                    Choice("ObjectType", "ECollisionChannel", "ECC_WorldStatic"),
+                    Choice("CollisionEnabled", "ECollisionEnabled",
+                        "ECollisionEnabled::NoCollision"),
+                    new NamePropertyData(Named("CollisionProfileName"))
+                    {
+                        Value = Named("NoCollision"),
+                    },
+                },
+            };
+        }
         default:
             return null;
     }
+}
+
+UAssetAPI.FieldTypes.FObjectProperty MakeObjectVariable(UAsset target,
+    string name, FPackageIndex type, EPropertyFlags flags)
+{
+    foreach (var used in new[] { "ObjectProperty", "None", name })
+        target.AddNameReference(new FString(used));
+    return new UAssetAPI.FieldTypes.FObjectProperty
+    {
+        SerializedType = new FName(target, "ObjectProperty"),
+        Name = new FName(target, name),
+        Flags = EObjectFlags.RF_Public | EObjectFlags.RF_LoadCompleted,
+        ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+        ElementSize = 8,
+        PropertyFlags = flags,
+        RepNotifyFunc = new FName(target, "None"),
+        BlueprintReplicationCondition =
+            UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+        PropertyClass = type,
+    };
 }
 
 StructPropertyData MakeVectorStruct(UAsset target, string name,

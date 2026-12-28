@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
 
-ITEM_SUFFIXES = ("_BP", "_IT", "Mesh", "Icon", "Surface", "SurfaceMat")
+ITEM_SUFFIXES = ("_BP", "_IT", "Mesh", "Body", "Icon", "Surface", "SurfaceMat")
 
 
 class WorkspaceCase(unittest.TestCase):
@@ -442,21 +442,14 @@ class KitBuildTests(WorkspaceCase):
 
     def looked(self, spec):
         """What the helper is asked to put on a freshly built item."""
-        model = self.root / "game" / "Astro/Content/Models/Rock.uasset"
-        model.parent.mkdir(parents=True, exist_ok=True)
-        model.write_bytes(b"x")
         asked = {}
 
         def helper(command, _asset, data, **_options):
             asked[command] = json.loads(Path(data).read_text("utf-8"))
             return {}
 
-        with mock.patch.object(core, "_aoytrade_json", helper), \
-                mock.patch.object(core, "get_extracted_game_path",
-                                  lambda *_args: self.root / "game"):
-            core._apply_item_look(self.root / "Lamp_IT.uasset",
-                                  self.root / "Lamp_BP.uasset",
-                                  "/Game/Mods/AOY/Mod", "Lamp", spec)
+        with mock.patch.object(core, "_aoytrade_json", helper):
+            core._apply_item_look(self.root / "Lamp_IT.uasset", spec)
         return asked
 
     def test_game_icons_and_models_are_put_on_the_built_item(self):
@@ -466,9 +459,123 @@ class KitBuildTests(WorkspaceCase):
             "catalog_mesh": "/Game/Models/Rock/Rock",
             "category": "/Game/Pages/Tools/Tools",
             "square_icon_background": True})
-        self.assertEqual(asked["bp-set-mesh"]["mesh"], "/Game/Models/Rock/Rock")
-        self.assertEqual(asked["bp-set-mesh"]["material"],
+
+    def bodied(self, spec, bounds=((0, 0, 10), (350, 175, 100))):
+        """What the helper is asked to add so the item can stand and plug in."""
+        model = self.root / "game" / "Astro/Content/Models/Rock.uasset"
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(b"x")
+        asked = {}
+
+        def helper(command, _asset, *data, **_options):
+            if command == "mesh-bounds":
+                return {"origin": list(bounds[0]), "extent": list(bounds[1])}
+            asked[command] = json.loads(Path(data[-1]).read_text("utf-8"))
+            return {}
+
+        with mock.patch.object(core, "_aoytrade_json", helper), \
+                mock.patch.object(core, "get_extracted_game_path",
+                                  lambda *_args: self.root / "game"):
+            core._add_item_body(self.root / "Lamp_BP.uasset",
+                                "/Game/Mods/AOY/Mod", "Lamp", spec, self.root)
+        return asked
+
+    def test_a_huge_model_is_shrunk_to_the_chosen_size(self):
+        small = core.fit_model((0, 0, 10), (350, 175, 100), 1)
+        self.assertAlmostEqual(small["half"][0] * 2, 100)
+        self.assertAlmostEqual(small["scale"], 1 / 7)
+        # Its lowest point ends up on the ground.
+        self.assertAlmostEqual(small["offset"][2], 90 / 7)
+        widths = [core.fit_model((0, 0, 0), (1, 1, .1), n)["half"][0]
+                  for n in range(5)]
+        self.assertEqual(widths, sorted(set(widths)))
+        tall = core.fit_model((0, 0, 0), (1, 1, 100), 1)
+        self.assertLess(tall["half"][2] * 2, 130)
+
+    def test_the_model_is_only_for_looks_and_sits_in_a_solid_body(self):
+        asked = self.bodied({**self.LOOK, "size": 1})
+        part, = asked["bp-add-components"]["components"]
+        props = {p["name"]: p for p in part["props"]}
+        self.assertEqual(props["StaticMesh"]["value"], "/Game/Models/Rock/Rock")
+        self.assertAlmostEqual(props["RelativeScale3D"]["value"][0], 1 / 7)
+        self.assertEqual(props["BodyInstance"]["type"], "no_collision")
+        self.assertEqual(props["OverrideMaterials"]["value"],
                          "/Game/Mods/AOY/Mod/LampSurfaceMat/LampSurfaceMat")
+
+    def test_every_item_gets_a_base_of_its_size_to_stand_on(self):
+        bases = set()
+        for size in range(1, 5):
+            asked = self.bodied({**self.LOOK, "size": size})
+            base = asked["bp-add-child-slots"]["slots"][0]
+            self.assertEqual(base["name"], "BodySlot")
+            self.assertEqual(base["rotation"], [0, 0, 180])
+            bases.add(base["slot_class"])
+            self.assertEqual(asked["bp-add-function"],
+                             {"return_slot": "BodySlot"})
+        self.assertEqual(len(bases), 4)
+
+    def test_an_io_is_a_real_cable_plug_and_follows_the_shrunk_model(self):
+        asked = self.bodied({**self.LOOK, "size": 1,
+                             "connectors": [[70, 0, 10, 90, 0, 0, "1"]]})
+        plug = asked["bp-add-child-slots"]["slots"][1]
+        self.assertEqual(plug["name"], "IO1")
+        self.assertEqual(plug["slot_class"],
+                         "/Game/Slots/PowerSlot_StreamingCable")
+        for got, wanted in zip(plug["location"], (10, 0, 100 / 7)):
+            self.assertAlmostEqual(got, wanted)
+        self.assertEqual(plug["rotation"], [90, 0, 0])
+
+    def test_plugs_on_your_own_model_go_where_unreal_puts_the_model(self):
+        # Unreal mirrors .obj files: (x, y, z) becomes (x, -y, z).
+        (point, rotation, _id), = core._connector_slot_specs(
+            "C:/m.obj", [[1, 2, 3, 10, 20, 30, "1"]])
+        self.assertEqual((point, rotation), ((1, -2, 3), (10, -20, -30)))
+        (point, rotation, _id), = core._connector_slot_specs(
+            "C:/m.fbx", [[1, 2, 3, 10, 20, 30, "1"]])
+        self.assertEqual((point, rotation), ((1, 2, 3), (10, 20, 30)))
+
+    def test_models_unreal_exports_stand_upright(self):
+        # Its .obj files are written as X, Z, Y.
+        exported = self.root / "preview.obj"
+        exported.write_text("v 1 3 2\nvt 0 1\nv 4 6 5\nv 7 9 8\nf 1/1 2/1 3/1\n",
+                            encoding="utf-8")
+        core._stand_up_obj(exported, self.root / "up.obj")
+        self.assertEqual(
+            core._load_preview_mesh(self.root / "up.obj").tolist(),
+            [[[1, 2, 3], [4, 5, 6], [7, 8, 9]]])
+
+    def test_size_pickup_and_subtitle_reach_the_build(self):
+        spec = core._kit_spec_from_changes({}, "Lamp")
+        self.assertEqual((spec["size"], spec["movable"],
+                          spec["tooltip_subtitle"]), (1, True, ""))
+        script = core._kit_item_script("/Game/Mods/AOY/Mod", "Lamp",
+                                       core._kit_spec_from_changes({
+                                           "size": 3, "movable": False,
+                                           "tooltip_subtitle": "Lamp thing",
+                                       }, "Lamp"), "result.json")
+        for line in ("'ToolMoveTier', 3", "'IsMovable', False",
+                     "'TooltipSubtitle', unreal.Text('Lamp thing')"):
+            self.assertIn(line, script)
+        self.assertNotIn("AOY Item", core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp", spec, "result.json"))
+
+    def test_size_pickup_and_subtitle_are_remembered(self):
+        workspace = core.create_mod_workspace("Sizes", self.root)
+        chosen = {"name": "Lamp", "size": 2, "movable": False,
+                  "tooltip_subtitle": "Glowy"}
+
+        def build(ws, name, spec, *_args):
+            self.spec = spec
+            return self.stage_item(ws, name, "Sizes")
+
+        with mock.patch.object(core, "build_kit_item", build), \
+                mock.patch.object(core, "sync_custom_item_integrator"):
+            core.create_custom_item(workspace, "", "AOY_Lamp", chosen, self.root)
+            entry = core.update_custom_item(
+                workspace, "AOY_Lamp", {"name": "Lamp 2"}, self.root)
+        for where in (self.spec, entry):
+            self.assertEqual((where["size"], where["movable"],
+                              where["tooltip_subtitle"]), (2, False, "Glowy"))
 
     def test_the_users_own_files_are_left_to_unreal(self):
         asked = self.looked({"icon_source": "C:/i.png",
@@ -478,7 +585,7 @@ class KitBuildTests(WorkspaceCase):
 
     def test_a_missing_game_model_is_an_error_instead_of_an_invisible_item(self):
         with self.assertRaisesRegex(OSError, "Gone"):
-            self.looked({"mesh_object": "/Game/Models/Gone/Gone"})
+            self.bodied({"mesh_object": "/Game/Models/Gone/Gone"})
 
     def test_the_square_behind_the_icon_reaches_the_build(self):
         spec = core._kit_spec_from_changes(
@@ -491,6 +598,11 @@ class KitBuildTests(WorkspaceCase):
         for path in ("/Game/UI/Star.Star", "/Game/Models/Rock.Rock",
                      "/Game/Pages/Tools.Tools"):
             self.assertIn(repr(path), script)
+
+    def test_everything_the_build_makes_is_staged(self):
+        cooked = [Path(f"Lamp{suffix}.uasset") for suffix in ITEM_SUFFIXES]
+        self.assertEqual(core._own_cooked_files(cooked, "Lamp", ["Lamp"]),
+                         cooked)
 
     def test_staging_skips_files_of_items_with_a_longer_name(self):
         cooked = [Path(n + ".uasset") for n in (
@@ -590,8 +702,8 @@ class LogicGraphTests(unittest.TestCase):
         step = step["then"][0]
         self.assertEqual(step["if"], {"key_pressed": "G", "type": "bool"})
         self.assertEqual(step["then"], [{"destroy": True}])
-        self.assertEqual(body["prompt"]["text"], "[G] Open")
-        self.assertNotEqual(body["prompt"]["action"], "Use")
+        self.assertEqual(body["prompt"]["text"], "Open")
+        self.assertEqual(body["prompt"]["action"], "AOY_G")
         self.assertEqual(self.use(("key", "key", "ThumbMouseButton"))
                          ["prompt"]["text"], "[Mouse 4] Use")
 
@@ -733,12 +845,21 @@ class LogicGraphTests(unittest.TestCase):
         body = self.choose("text", ("true", "str", "Turn off"),
                            ("false", "str", "Turn on"))
         prompt = body["prompt"]
-        self.assertEqual(prompt["text"], "[J] Turn on")
-        self.assertEqual(prompt["choices"], ["[J] Turn off", "[J] Turn on"])
-        self.assertEqual([step["then"][0] for step in body["tick_ops"][:2]],
+        self.assertEqual(prompt["text"], "Turn on")
+        self.assertEqual((prompt["action"], body["tick_ops"][0]),
+                         ("AOY_J", {"add_key": "J", "action": "AOY_J"}))
+        self.assertEqual(prompt["choices"], ["Turn off", "Turn on"])
+        self.assertEqual([step["then"][0] for step in body["tick_ops"][1:3]],
                          [{"prompt": 0}, {"prompt": 1}])
         only_true = self.choose("text", ("true", "str", "Turn off"))["prompt"]
-        self.assertEqual(only_true["choices"], ["[J] Turn off", "[J] Use"])
+        self.assertEqual(only_true["choices"], ["Turn off", "Use"])
+
+    def test_a_key_without_a_picture_is_said_in_words(self):
+        for key, words in (("J", "Use"), ("Tilde", "[~] Use")):
+            body = self.compile(
+                [node(2, "constant", const_type="key", const_value=key)],
+                [wire(2, "value", 1, "key")])
+            self.assertEqual(body["prompt"]["text"], words)
 
     def test_the_use_text_must_be_typed_in_somewhere(self):
         with self.assertRaisesRegex(ValueError, "On Use"):

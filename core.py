@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -4556,6 +4557,41 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     _write_json(path, data)
 
 
+# How big an item of each size is (width and height in game units), and the base
+# the game puts under items of that size so they stand and fit into slots.
+ITEM_SIZES = {
+    0: (55.0, 70.0, "/Game/Slots/ResourceSlotBody"),
+    1: (100.0, 120.0, "/Game/Slots/ResourceSlotBody"),
+    2: (275.0, 330.0, "/Game/Slots/ChassisSlots/Chassis_BodySlot"),
+    3: (530.0, 640.0, "/Game/Slots/ChassisSlots/LargeChassis_BodySlot"),
+    4: (1070.0, 1300.0, "/Game/Slots/ChassisSlots/XLChassis_BodySlot"),
+}
+ITEM_BASE = "BodySlot"
+
+
+def _item_size(value) -> int:
+    """The chosen size (T0 to T4). Items from before the choice are T1."""
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return size if size in ITEM_SIZES else 1
+
+
+def fit_model(origin, extent, size) -> dict:
+    """How to shrink or grow a model to its size and stand it on the ground.
+
+    ``origin`` and ``extent`` are the middle and half size of the model. A point
+    p of the model ends up at p * scale + offset.
+    """
+    width, height, _base = ITEM_SIZES[_item_size(size)]
+    x, y, z = (max(abs(float(v)), 1e-3) for v in extent)
+    scale = min(width / (2 * max(x, y)), height / (2 * z))
+    middle = [float(v) * scale for v in origin]
+    return {"scale": scale, "half": [x * scale, y * scale, z * scale],
+            "offset": [-middle[0], -middle[1], z * scale - middle[2]]}
+
+
 def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     """Normalise UI create/edit changes into a kit build spec."""
     recipe = changes.get("recipe")
@@ -4565,7 +4601,9 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     return {
         "display_name": str(changes.get("name") or name),
         "description": str(changes.get("description") or ""),
-        "tooltip_subtitle": changes.get("tooltip_subtitle"),
+        "tooltip_subtitle": str(changes.get("tooltip_subtitle") or "").strip(),
+        "size": _item_size(changes.get("size")),
+        "movable": changes.get("movable") is not False,
         "icon_source": str(changes.get("icon_source") or "").strip(),
         "surface_source": str(changes.get("surface_source") or "").strip(),
         "surface_low_color": changes.get("surface_low_color"),
@@ -4602,8 +4640,8 @@ def _connector_slot_specs(
                                   tuple[float, float, float], str]]:
     """IO points/rotations converted into the imported mesh's local space.
 
-    The preview reads an .obj file verbatim, but Unreal's OBJ importer rotates
-    it into the mesh (x, z, -y). FBX previews are already the kit's re-export of
+    The preview reads an .obj file verbatim, but Unreal's OBJ importer mirrors
+    it into the mesh (x, -y, z). FBX previews are already the kit's re-export of
     the imported mesh, and /Game/ meshes come straight from the cooked asset, so
     both already match the mesh's local space. Older saves store only a point;
     newer ones append pitch/yaw/roll and an IO ID.
@@ -4623,7 +4661,8 @@ def _connector_slot_specs(
                 rotation = (0.0, 0.0, 0.0)
         io_id = str(item[6]) if len(item) > 6 and isinstance(item[6], str) else ""
         if is_obj:
-            x, y, z = x, z, -y
+            y = -y
+            rotation = (rotation[0], -rotation[1], -rotation[2])
         result.append(((x, y, z), rotation, io_id))
     return result
 
@@ -4669,6 +4708,9 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "bp_ref": built["bp_ref"],
         "display_name": spec["display_name"],
         "description": spec["description"],
+        "tooltip_subtitle": spec["tooltip_subtitle"],
+        "size": spec["size"],
+        "movable": spec["movable"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -4702,7 +4744,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     merged = {
         "name": changes.get("name", entry.get("display_name")),
         "description": changes.get("description", entry.get("description")),
-        "tooltip_subtitle": changes.get("tooltip_subtitle"),
+        **{key: changes.get(key, entry.get(key))
+           for key in ("tooltip_subtitle", "size", "movable")},
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
         "surface_source": changes.get("surface_source", entry.get("surface_source")),
@@ -4767,6 +4810,9 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "bp_ref": built["bp_ref"],
         "display_name": spec["display_name"],
         "description": spec["description"],
+        "tooltip_subtitle": spec["tooltip_subtitle"],
+        "size": spec["size"],
+        "movable": spec["movable"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -4798,7 +4844,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
 # Everything the kit build names after an item. Matching these exactly keeps
 # "Lamp" from claiming the files of "LampBig" or "Lamp_Big".
 CUSTOM_ITEM_FILE_SUFFIXES = (
-    "_BP", "_IT", "Mesh", "Icon", "Surface", "SurfaceMat")
+    "_BP", "_IT", "Mesh", "Body", "Icon", "Surface", "SurfaceMat")
 
 
 def _custom_item_folders(package: Path, entry: dict) -> set[Path]:
@@ -6329,14 +6375,47 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         f"    gen = unreal.load_object(None, PKG + '/{class_name}_BP.{class_name}_BP_C')",
         "    cdo = unreal.get_default_object(gen)",
         "    smc = cdo.get_editor_property('StaticMeshComponent')",
-        "    if mesh is not None:",
-        "        smc.set_editor_property('static_mesh', mesh)",
-        "    if mesh is not None and material is not None:",
-        "        try:",
-        "            smc.set_material(0, material)",
-        "        except Exception:",
-        "            pass",
+        f"    cdo.set_editor_property('ToolMoveTier', "
+        f"{max(1, _item_size(spec.get('size')))})",
+        f"    cdo.set_editor_property('IsMovable', "
+        f"{spec.get('movable') is not False})",
     ]
+    # What the item is made of is a plain box around the model that nobody
+    # sees. The game's models come in any size and some are solid as a ball,
+    # so an item made of one would roll over.
+    if mesh_source or mesh_object:
+        bounds = spec.get("mesh_bounds")
+        lines += [
+            f"    ITEM_SIZES = {ITEM_SIZES!r}",
+            *("    " + line for line in (
+                inspect.getsource(_item_size)
+                + inspect.getsource(fit_model)).splitlines()),
+            f"    bounds = {bounds!r}",
+            "    if bounds is None:",
+            "        around = mesh.get_bounds()",
+            "        o, e = around.origin, around.box_extent",
+            "        bounds = [[o.x, o.y, o.z], [e.x, e.y, e.z]]",
+            f"    x, y, z = fit_model(*bounds, {_item_size(spec.get('size'))})"
+            "['half']",
+            f"    box = os.path.join(os.path.dirname({q(result_path)}), "
+            f"{q(class_name + 'Body.obj')})",
+            "    with open(box, 'w') as handle:",
+            "        for i in range(8):",
+            "            handle.write('v %f %f %f\\n' % (x if i & 1 else -x, "
+            "y if i & 2 else -y, 2 * z if i & 4 else 0))",
+            "        for face in ('1 3 4 2', '5 6 8 7', '1 2 6 5', "
+            "'3 7 8 4', '1 5 7 3', '2 4 8 6'):",
+            "            handle.write('f ' + face + '\\n')",
+            f"    body = imp(box, {q(class_name + 'Body')})",
+            "    shapes = unreal.EditorStaticMeshLibrary",
+            "    shapes.remove_collisions(body)",
+            "    shapes.add_simple_collisions("
+            "body, unreal.ScriptingCollisionShapeType.BOX)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages("
+            "[body.get_outermost()], False)",
+            "    smc.set_editor_property('static_mesh', body)",
+            "    smc.set_editor_property('visible', False)",
+        ]
     # Only a mesh of the user's own is changed; the kit's copies of the game's
     # models are shared by every item.
     lines += [] if not mesh_source else [
@@ -6376,7 +6455,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "        itcdo.set_editor_property('CrateOverlayTexture', icon)",
         f"    itcdo.set_editor_property('Name', unreal.Text({q(spec.get('display_name') or class_name)}))",
         f"    itcdo.set_editor_property('AllCapsName', unreal.Text({q(str(spec.get('display_name') or class_name).upper())}))",
-        f"    itcdo.set_editor_property('TooltipSubtitle', unreal.Text({q(spec.get('tooltip_subtitle') or 'AOY Item')}))",
+        f"    itcdo.set_editor_property('TooltipSubtitle', unreal.Text({q(spec.get('tooltip_subtitle') or '')}))",
         f"    itcdo.set_editor_property('Description', unreal.Text({q(spec.get('description') or '')}))",
         "    itcdo.set_editor_property('bCanBeScrapped', True)",
         "    cat = unreal.new_object(unreal.ItemCatalogData, itcdo)",
@@ -6430,22 +6509,21 @@ def _own_cooked_files(cooked: list[Path], class_name: str,
                       item_names: Sequence[str]) -> list[Path]:
     """The cooked files of one item, minus those of similarly named items."""
     own_file = re.compile(r"^" + re.escape(class_name)
-                          + r"(?:_|Mesh|Icon|Surface|Paint)")
+                          + "(?:_|" + "|".join(
+                              s for s in CUSTOM_ITEM_FILE_SUFFIXES
+                              if s[0] != "_") + "|Paint)")
     others = {name + suffix for name in item_names if name != class_name
               for suffix in CUSTOM_ITEM_FILE_SUFFIXES}
     return [path for path in cooked
             if own_file.match(path.stem) and path.stem not in others]
 
 
-def _apply_item_look(item_type: Path, blueprint: Path, package: str,
-                     class_name: str, spec: dict,
-                     root: str | Path | None = None) -> None:
+def _apply_item_look(item_type: Path, spec: dict) -> None:
     """Point a cooked item at the game icon, model and page it should use.
 
     The ModdingKit only has a few of the game's assets, and Unreal leaves out
     whatever it can't find, so these are filled in on the cooked files.
     """
-    import tempfile
     icon = "" if spec.get("icon_source") else str(spec.get("icon_object") or "")
     mesh = "" if spec.get("mesh_source") else str(spec.get("mesh_object") or "")
     look: dict = {}
@@ -6459,24 +6537,82 @@ def _apply_item_look(item_type: Path, blueprint: Path, package: str,
         look["square_icon_background"] = bool(spec["square_icon_background"])
     if look:
         _write_item_settings(item_type, look)
-    if not mesh:
-        return
+
+
+def _mesh_bounds(asset: Path) -> list[list[float]]:
+    """The middle and half size of a cooked model."""
+    found = _aoytrade_json("mesh-bounds", asset, timeout=300)
+    return [found["origin"], found["extent"]]
+
+
+def _game_model_file(mesh: str, root: str | Path | None = None) -> Path:
     model = (get_extracted_game_path(root) / "Astro" / "Content"
              / (mesh[len("/Game/"):].rpartition("/")[0] + ".uasset"))
     if not model.is_file():
         raise OSError(f"The game has no model called {mesh.rsplit('/', 1)[-1]}. "
                       "Pick another model.")
-    wrapped = f"{class_name}SurfaceMat" if spec.get("surface_source") else ""
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as handle:
-        json.dump({"mesh": mesh, "mesh_file": str(model),
-                   "material": wrapped and f"{package}/{wrapped}/{wrapped}"},
-                  handle)
-        data_file = Path(handle.name)
-    try:
-        _aoytrade_json("bp-set-mesh", blueprint, data_file, timeout=300)
-    finally:
-        data_file.unlink(missing_ok=True)
+    return model
+
+
+def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
+                   root: str | Path | None = None) -> None:
+    """Give a cooked item its model, the base it stands on and its cable plugs.
+
+    The cooked files are changed because the kit lacks most of the game's
+    assets, and Unreal can't open files changed by hand before cooking.
+    """
+    import tempfile
+
+    def ask(command, *words, **data):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(data, handle)
+            data_file = Path(handle.name)
+        try:
+            return _aoytrade_json(command, blueprint, *words, data_file,
+                                  timeout=300)
+        finally:
+            data_file.unlink(missing_ok=True)
+
+    size = _item_size(spec.get("size"))
+    own = bool(spec.get("mesh_source"))
+    mesh = (f"{package}/{class_name}Mesh/{class_name}Mesh" if own
+            else str(spec.get("mesh_object") or ""))
+    scale, offset = 1.0, [0.0, 0.0, 0.0]
+    if mesh:
+        model = (blueprint.with_name(f"{class_name}Mesh.uasset") if own
+                 else _game_model_file(mesh, root))
+        fit = fit_model(*(spec.get("mesh_bounds") or _mesh_bounds(model)), size)
+        scale, offset = fit["scale"], fit["offset"]
+        props = [
+            {"name": "StaticMesh", "type": "object", "class": "StaticMesh",
+             "value": mesh},
+            {"name": "RelativeLocation", "type": "vector", "value": offset},
+            {"name": "RelativeScale3D", "type": "vector", "value": [scale] * 3},
+            {"name": "BodyInstance", "type": "no_collision", "value": True},
+        ]
+        if spec.get("surface_source"):
+            wrapped = f"{class_name}SurfaceMat"
+            props.append({"name": "OverrideMaterials", "type": "materials",
+                          "mesh_file": str(model),
+                          "value": f"{package}/{wrapped}/{wrapped}"})
+        ask("bp-add-components", components=[{
+            "name": "Model", "class": "/Script/Engine/StaticMeshComponent",
+            "props": props}])
+
+    slots = [{"name": ITEM_BASE, "slot_class": ITEM_SIZES[size][2],
+              "location": [0, 0, 0], "rotation": [0, 0, 180],
+              "variable": True}]
+    for index, (point, rotation, io_id) in enumerate(_connector_slot_specs(
+            spec.get("mesh_source") or mesh, spec.get("connectors"))):
+        slots.append({
+            "name": _io_slot_name(io_id, index),
+            "slot_class": "/Game/Slots/PowerSlot_StreamingCable",
+            "location": [v * scale + o for v, o in zip(point, offset)],
+            "rotation": list(rotation)})
+    ask("bp-add-child-slots", parent="Root", slots=slots)
+    # The game asks every item for its base through this function.
+    ask("bp-add-function", "GetBodySlotLegacy", return_slot=ITEM_BASE)
 
 
 def build_kit_item(workspace_path, class_name: str, spec: dict,
@@ -6498,6 +6634,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     package = _kit_package_path(mod_name)
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
+
+    if spec.get("mesh_object") and not spec.get("mesh_source"):
+        # The kit may not have this model, so Unreal is told how big it is.
+        spec = {**spec, "mesh_bounds": _mesh_bounds(
+            _game_model_file(spec["mesh_object"], root))}
 
     temp_root = Path(tempfile.mkdtemp(prefix="aoy-kit-"))
     script = temp_root / "build_item.py"
@@ -6553,45 +6694,9 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     if not cooked:
         raise OSError("ModdingKit cooked no files for the custom item.")
 
-    _apply_item_look(cooked_root / f"{class_name}_IT.uasset",
-                     cooked_root / f"{class_name}_BP.uasset",
-                     package, class_name, spec, root)
-
-    # Placed connector points become real line slots on the item blueprint so a
-    # power cable can physically attach. The cooked blueprint is patched after
-    # the cook because the cooker refuses to load a byte-edited source package.
-    connectors = list(spec.get("connectors") or [])
-    slots_data = _connector_slot_specs(
-        spec.get("mesh_source") or spec.get("mesh_object") or "", connectors)
-    if slots_data:
-        bp_asset = next((path for path in cooked
-                         if path.name == f"{class_name}_BP.uasset"), None)
-        if bp_asset is None:
-            raise OSError(
-                "ModdingKit cooked no item blueprint to add the connectors to.")
-        slots = {
-            "parent": "Root",
-            # Body power socket: the same class generators, solar panels and
-            # batteries use for their cable connection.
-            "slot_class": "/Game/Slots/PowerSlot_Body_Drilled",
-            "slots": [{"name": _io_slot_name(io_id, index),
-                       "location": list(point),
-                       "rotation": list(rotation)}
-                      for index, (point, rotation, io_id)
-                      in enumerate(slots_data)],
-        }
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                         encoding="utf-8") as handle:
-            json.dump(slots, handle)
-            slots_file = Path(handle.name)
-        try:
-            _aoytrade_json("bp-add-child-slots", bp_asset, slots_file,
-                           timeout=300)
-        except OSError as exc:
-            raise OSError(
-                f"Could not add the power connectors to the item: {exc}") from exc
-        finally:
-            slots_file.unlink(missing_ok=True)
+    _apply_item_look(cooked_root / f"{class_name}_IT.uasset", spec)
+    _add_item_body(cooked_root / f"{class_name}_BP.uasset", package,
+                   class_name, spec, root)
 
     dest_rel = f"Astro/Content/{rel}"
     dest_dir = mod_game_asset(workspace, dest_rel + "/" + cooked[0].name,
@@ -6675,6 +6780,8 @@ LOGIC_KEYS = {
     "ThumbMouseButton2": "Mouse 5", "MouseScrollUp": "Scroll Up",
     "MouseScrollDown": "Scroll Down",
 }
+KEYS_WITHOUT_PICTURE = {"Pause", "ScrollLock", "Period", "Tilde",
+                        "ThumbMouseButton", "ThumbMouseButton2"}
 USE_KEY = "F"               # What the game uses for USE.
 
 
@@ -7138,10 +7245,10 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             "button on that node, then press the key you want.")
     prompt = None
     if key and key != USE_KEY:
-        # The game has no picture for keys it doesn't use, so say it in words.
         def label(words):
-            return f"[{LOGIC_KEYS[key]}] {words or 'Use'}"
-        prompt = {"text": label(text), "action": "AOY_Use"}
+            named = f"[{LOGIC_KEYS[key]}] " if key in KEYS_WITHOUT_PICTURE else ""
+            return named + (words or "Use")
+        prompt = {"text": label(text), "action": f"AOY_{key}"}
         if ops:
             for test in ({"key_pressed": key}, {"looked_at": True},
                          {"local_player": True}):
@@ -7156,6 +7263,11 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         prompt["choices"].append(prompt["text"])
         tick_ops = _prompt_switch(
             [tests for tests, _words in choices]) + tick_ops
+    if key and key != USE_KEY:
+        # The game finds a prompt's picture by looking its action up in the
+        # list of keys. That list isn't saved and is made anew when a player
+        # changes a setting, so keep the action in it.
+        tick_ops = [{"add_key": key, "action": f"AOY_{key}"}] + tick_ops
     return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt,
             "switches_on": [f"AOYToggle{node_id}" for node_id, node in
                             nodes.items() if node.get("kind") == "toggle"
@@ -7648,13 +7760,25 @@ def _preview_cache_key(source: str) -> str:
     return digest[:20]
 
 
+def _stand_up_obj(source: Path, target: Path) -> None:
+    """Copy a model Unreal exported, which it writes as X, Z, Y."""
+    lines = []
+    for line in source.read_text("utf-8", "replace").splitlines():
+        parts = line.split()
+        if parts and parts[0] in ("v", "vn"):
+            line = " ".join((parts[0], parts[1], parts[3], parts[2]))
+        lines.append(line)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def _export_fbx_for_preview(mesh_path: str | Path, root=None,
                             timeout: int = 900) -> Path:
     """Import an FBX with the ModdingKit and re-export it as OBJ."""
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
-    cached = _preview_cache_dir() / (_preview_cache_key(str(mesh_path)) + ".obj")
+    cached = _preview_cache_dir() / (
+        _preview_cache_key(str(mesh_path)) + "-up.obj")
     if cached.is_file():
         return cached
     out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
@@ -7706,7 +7830,7 @@ def _export_fbx_for_preview(mesh_path: str | Path, root=None,
     result = json.loads(result_file.read_text(encoding="utf-8"))
     if not result.get("ok"):
         raise OSError(f"FBX preview export failed: {result.get('error')}")
-    shutil.copy2(out_obj, cached)
+    _stand_up_obj(out_obj, cached)
     return cached
 
 
@@ -7717,7 +7841,8 @@ def _export_object_for_preview(object_path: str, root=None,
     import tempfile
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
-    cached = _preview_cache_dir() / (_preview_cache_key(str(object_path)) + ".obj")
+    cached = _preview_cache_dir() / (
+        _preview_cache_key(str(object_path)) + "-up.obj")
     if cached.is_file():
         return cached
     out_dir = Path(tempfile.mkdtemp(prefix="aoy-preview-"))
@@ -7761,7 +7886,7 @@ def _export_object_for_preview(object_path: str, root=None,
     result = json.loads(result_file.read_text(encoding="utf-8"))
     if not result.get("ok"):
         raise OSError(f"Preview export failed: {result.get('error')}")
-    shutil.copy2(out_obj, cached)
+    _stand_up_obj(out_obj, cached)
     return cached
 
 

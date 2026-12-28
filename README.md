@@ -72,7 +72,10 @@
   ModdingKit, cooks them and stages them in the mod. Items are never clones of
   a vanilla item. A name is all it needs. From there, pick a model and an icon
   by picture from the game, or use your own FBX/OBJ and PNG, and copy the
-  details of a game item as a starting point. Each custom item gets its own workspace tile, and
+  details of a game item as a starting point. **How big is it?** (T0 to T4)
+  resizes the model and gives the item the matching base, so it stands up and
+  fits into slots of that size; **Can be picked up** decides if the cursor can
+  grab it. Each custom item gets its own workspace tile, and
   it is added to the game's item lists through the mod loader's integrator.
   Astroneer only spends vanilla materials on crafting costs, so custom items
   cannot be used as recipe ingredients.

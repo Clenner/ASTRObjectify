@@ -531,6 +531,11 @@ editable.</p>
   <li>Click the <b>Model</b> or <b>Icon</b> card to pick one from the game, or
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
       (<b>.png</b>). The preview on the right follows along.</li>
+  <li><b>How big is it?</b> resizes the model and decides which slots the item
+      fits into, from <b>T0</b> (tiny, goes into small slots) to <b>T4</b>
+      (extra large). Turn off <b>Can be picked up</b> if nobody should be able
+      to grab it with the cursor. The small text under the name in the game is
+      yours to write as well.</li>
   <li><b>Copy a Game Item...</b> fills everything in from an item in the game.
       It copies the look and the words, not what the item does.</li>
   <li>Click <b>Paint, Power and Logic...</b> to paint faces, place <b>IO</b> points and

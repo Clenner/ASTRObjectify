@@ -216,6 +216,34 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual((changes["icon"], changes["catalog_mesh"],
                           changes["category"]), (ICON, MESH, PAGE))
 
+    def test_size_pickup_and_subtitle_can_be_chosen(self):
+        window = self.make()
+        first = window.changes()
+        self.assertEqual((first["size"], first["movable"],
+                          first["tooltip_subtitle"]), (1, True, ""))
+        self.assertEqual([window.size_box.itemText(n)[:2]
+                          for n in range(window.size_box.count())],
+                         ["T0", "T1", "T2", "T3", "T4"])
+        window.size_box.setCurrentIndex(3)
+        window.movable.setChecked(False)
+        window.subtitle.setText(" Shiny ")
+        changed = window.changes()
+        self.assertEqual((changed["size"], changed["movable"],
+                          changed["tooltip_subtitle"]), (3, False, "Shiny"))
+        entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp", "size": 4,
+                 "movable": False, "tooltip_subtitle": "Glowy"}
+        again = self.make(entry, {"name_text": "Lamp"}).changes()
+        self.assertEqual((again["size"], again["movable"],
+                          again["tooltip_subtitle"]), (4, False, "Glowy"))
+
+    def test_the_form_is_never_wider_than_its_side_of_the_window(self):
+        window = self.make()
+        window.size_box.addItem("A size with a very long name " * 5, 9)
+        window.show()
+        QTest.qWait(30)
+        self.assertLessEqual(window._scroll.widget().minimumSizeHint().width(),
+                             window._scroll.viewport().width())
+
     def test_a_long_choice_is_not_cut_off(self):
         window = self.make()
         window.resize(820, 560)

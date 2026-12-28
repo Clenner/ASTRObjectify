@@ -463,6 +463,23 @@ class ModelCanvasTests(unittest.TestCase):
         self.assertAlmostEqual(x, features.RENDER_SIZE / 2, delta=1.5)
         self.assertAlmostEqual(y, features.RENDER_SIZE / 2, delta=1.5)
 
+    def test_plugs_are_shown_as_big_as_they_will_be_on_the_item(self):
+        plug = CUBE * 0.5
+        for tall, wanted in ((1, 7.0), (.1, 7.0), (2, 1400 / 120)):
+            canvas = features.ModelCanvas()
+            canvas.item_size = 1
+            low, high = CUBE.reshape(-1, 3).min(0), CUBE.reshape(-1, 3).max(0)
+            shape = (CUBE - (low + high) / 2) / (high - low) * 700
+            shape = shape * (1, 1, tall)
+            with mock.patch.object(core, "load_mesh_triangles",
+                                   return_value=shape):
+                canvas.set_mesh("cube.obj")
+            canvas._marker_tri, canvas._marker_tried = plug, True
+            canvas.set_connectors([[0, 0, 350, 0, 0, 0, "1"]])
+            marker, = canvas.markers()
+            self.assertAlmostEqual(marker["scale"], wanted, places=4)
+            self.assertEqual(list(marker["point"]), [0, 0, 350])
+
     def test_many_mouse_moves_draw_one_picture(self):
         with mock.patch.object(core.MeshView, "render", autospec=True,
                                side_effect=core.MeshView.render) as render:

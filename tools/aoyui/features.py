@@ -133,6 +133,8 @@ class ModelCanvas(ModelView):
         self._gizmo = None
         self._stroke = None
         self.io_edit_requested = None
+        self.item_size = None
+        self._plug_scale = 1.0
 
     # ---- data -------------------------------------------------------
     def set_mesh(self, source: str) -> None:
@@ -148,6 +150,7 @@ class ModelCanvas(ModelView):
         try:
             self._tri = core.load_mesh_triangles(str(source))
             self.show_mesh(self._tri)
+            self._plug_scale = self._find_plug_scale()
         except Exception as exc:  # noqa: BLE001
             self._tri = None
             self.setText(str(exc))
@@ -276,26 +279,21 @@ class ModelCanvas(ModelView):
                 self._marker_tri = None
         return self._marker_tri
 
+    def _find_plug_scale(self) -> float:
+        """How big a plug looks on the model, which is made to fit its size."""
+        if self.item_size is None or not self.has_mesh():
+            return 1.0
+        corners = self._tri.reshape(-1, 3)
+        low, high = corners.min(0), corners.max(0)
+        half = (high - low) / 2
+        return 1.0 / core.fit_model((0, 0, 0), half, self.item_size)["scale"]
+
     def _marker_layout(self):
-        """Marker mesh, scale and slightly surface-raised points for each IO."""
+        """Marker mesh, its scale and the point of each IO."""
         marker = self._marker_mesh()
         if marker is None or not len(marker) or not self.has_mesh():
             return None
-        m_flat = marker.reshape(-1, 3)
-        marker_extent = max(float((m_flat.max(0) - m_flat.min(0)).max()), 1e-6)
-        factor = 1.0  # Native game size: both meshes are in the same units.
-        center = self._mesh.center
-        points = []
-        for io in self._ios:
-            direction = io.point - center
-            distance = float(np.linalg.norm(direction))
-            if distance > 1e-9:
-                # Nudge the plug out of the surface so it is not half-buried.
-                direction = direction / distance * (marker_extent * 0.25)
-            else:
-                direction = np.zeros(3)
-            points.append(io.point + direction)
-        return marker, factor, points
+        return marker, self._plug_scale, [io.point for io in self._ios]
 
     def markers(self):
         layout = self._marker_layout()
@@ -669,7 +667,7 @@ class FeaturesDialog(QDialog):
     """Tabs: Model (viewport + paint + IO) and Logic (node graph)."""
 
     def __init__(self, mesh_source="", graph=None, parent=None, connectors=None,
-                 paint=None):
+                 paint=None, size=None):
         super().__init__(parent)
         self.setWindowTitle("Edit Features")
         # A real window frame: minimise, maximise, system menu and close.
@@ -685,6 +683,7 @@ class FeaturesDialog(QDialog):
         layout.addWidget(self.tabs, 1)
 
         self.canvas = ModelCanvas()
+        self.canvas.item_size = size
         self.canvas.io_edit_requested = self._open_edit_io
 
         model_tab = QWidget()
