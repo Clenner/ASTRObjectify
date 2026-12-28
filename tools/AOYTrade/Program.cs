@@ -49,6 +49,9 @@ if (args.Length < 2)
 string command = args[0];
 string path = Path.GetFullPath(args[1]);
 
+// How many bytes follow the flags of every function the game loads.
+const int FunctionTailSize = 8;
+
 if (command == "reflect")
 {
     if (args.Length < 3)
@@ -1014,6 +1017,12 @@ if (command == "audit-assets")
         }
         foreach (var export in auditAsset.Exports)
         {
+            if (export is FunctionExport function
+                && (function.Extras?.Length ?? 0) < FunctionTailSize)
+                valueIssues.Add(new { rel, prop = "Logic", value = 0,
+                    message = "This item's logic was saved by an older AOY and "
+                        + "crashes the game. Open the item and press Save "
+                        + "Item." });
             if (export is NormalExport normal && normal.Data != null)
             {
                 foreach (var prop in normal.Data)
@@ -4752,6 +4761,7 @@ if (command == "bp-add-child-slots")
         int nodeIndex = asset.Exports.Count;
         WireScsNodeExport(node, new FPackageIndex(templateIndex), childSlotClass,
             scsNodeClass, defaultScsNodeSlot, scsIndex);
+        WireDefaults(asset, nodeIndex, templateIndex);
         AddPreloadDep(scs.CreateBeforeSerializationDependencies,
             new FPackageIndex(nodeIndex));
 
@@ -5054,6 +5064,7 @@ if (command == "bp-add-components")
         int nodeIndex = asset.Exports.Count;
         WireScsNodeExport(node, new FPackageIndex(templateIndex), componentClass,
             scsNodeClass, defaultScsNode, scsIndex);
+        WireDefaults(asset, nodeIndex, templateIndex);
         AddPreloadDep(scs.CreateBeforeSerializationDependencies,
             new FPackageIndex(nodeIndex));
         rootNodes ??= GetOrAddObjectArray(asset, scs, "RootNodes");
@@ -5179,7 +5190,8 @@ if (command == "bp-add-function")
     {
         using var ms = new MemoryStream();
         using var writer = new AssetBinaryWriter(ms, a);
-        return e.Write(writer);
+        // Write leaves out the byte that says which instruction it is.
+        return e.Write(writer) + 1;
     }
 
     UAssetAPI.Kismet.Bytecode.KismetExpression IntConst(int value)
@@ -5735,6 +5747,26 @@ if (command == "bp-add-function")
     functionExport.LoadedProperties ??= Array.Empty<UAssetAPI.FieldTypes.FProperty>();
     functionExport.ScriptBytecode = body.ToArray();
     functionExport.ScriptBytecodeSize = totalSize;
+    functionExport.SuperIndex = new FPackageIndex(superFunctionRef);
+    functionExport.ObjectFlags = EObjectFlags.RF_Public;
+    // UFunction::Serialize ends with EventGraphFunction and
+    // EventGraphCallOffset. Without them the game reads past the function and
+    // crashes while loading.
+    functionExport.Extras = new byte[FunctionTailSize];
+    // Everything the bytecode mentions has to be loaded before it is.
+    functionExport.CreateBeforeSerializationDependencies.Clear();
+    functionExport.SerializationBeforeSerializationDependencies.Clear();
+    AddPreloadDep(functionExport.SerializationBeforeSerializationDependencies,
+        new FPackageIndex(superFunctionRef));
+    var mentioned = new SortedSet<int>();
+    foreach (var expression in body)
+        CollectImports(expression, mentioned);
+    foreach (int index in mentioned.Reverse())
+        AddPreloadDep(
+            asset.Imports[-index - 1].ClassName.ToString() == "ScriptStruct"
+                ? functionExport.SerializationBeforeSerializationDependencies
+                : functionExport.CreateBeforeSerializationDependencies,
+            new FPackageIndex(index));
     AddPreloadDep(functionExport.CreateBeforeCreateDependencies,
         new FPackageIndex(classIndex));
     if (superFunctionRef != 0)
@@ -7067,6 +7099,32 @@ FPackageIndex EnsureDefaultObjectImport(UAsset target, string objectName,
         objectName, false, target));
 }
 
+// Finds every import a piece of bytecode refers to.
+void CollectImports(object? node, SortedSet<int> found)
+{
+    switch (node)
+    {
+        case null or string:
+            return;
+        case FPackageIndex index:
+            if (index.Index < 0) found.Add(index.Index);
+            return;
+        case FFieldPath path:
+            CollectImports(path.ResolvedOwner, found);
+            return;
+        case System.Collections.IEnumerable many:
+            foreach (var item in many) CollectImports(item, found);
+            return;
+    }
+    var type = node.GetType();
+    if (!type.IsClass
+        || type.Namespace?.StartsWith("UAssetAPI.Kismet") != true) return;
+    foreach (var field in type.GetFields(
+        System.Reflection.BindingFlags.Public
+        | System.Reflection.BindingFlags.Instance))
+        CollectImports(field.GetValue(node), found);
+}
+
 void AddPreloadDep(List<FPackageIndex> list, FPackageIndex dep)
 {
     if (dep == null || dep.Index == 0) return;
@@ -7086,6 +7144,17 @@ void WireComponentExport(Export template, FPackageIndex componentClass,
     foreach (var extra in extraCreateDeps)
         AddPreloadDep(template.CreateBeforeSerializationDependencies, extra);
     AddPreloadDep(template.CreateBeforeCreateDependencies, new FPackageIndex(classIndex));
+}
+
+// UBlueprintGeneratedClass::GetDefaultObjectPreloadDependencies: added
+// components have to be loaded before the item's defaults are.
+void WireDefaults(UAsset target, int nodeIndex, int templateIndex)
+{
+    var defaults = target.Exports.First(e => e.ObjectName.ToString()
+        .StartsWith("Default__", StringComparison.Ordinal));
+    foreach (int index in new[] { nodeIndex, templateIndex })
+        AddPreloadDep(defaults.SerializationBeforeSerializationDependencies,
+            new FPackageIndex(index));
 }
 
 void WireScsNodeExport(Export node, FPackageIndex templateRef,

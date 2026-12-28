@@ -8204,6 +8204,21 @@ def install_mod_to_game(pak_path: str | Path,
     return destination
 
 
+def _refuse_crashing_items(package: Path) -> None:
+    """Stop before exporting an item whose logic would crash the game."""
+    items = package / "Astro/Content/Mods/AOY"
+    if not items.is_dir():
+        return
+    try:
+        audit = _aoytrade_json("audit-assets", items, timeout=300)
+    except (ValueError, OSError):
+        return
+    for finding in audit.get("value_issues") or []:
+        if finding.get("prop") == "Logic":
+            name = Path(str(finding.get("rel"))).stem.removesuffix("_BP")
+            raise ValueError(f"{name}: {finding.get('message')}")
+
+
 def pack_pak(input_directory: str | Path, output_pak: str | Path,
              repak_path: str | Path | None = None,
              version: str = "V4",
@@ -8219,6 +8234,7 @@ def pack_pak(input_directory: str | Path, output_pak: str | Path,
         raise FileNotFoundError(f"Pak input directory not found: {source}")
     if destination.suffix.lower() != ".pak":
         raise ValueError("output_pak must have a .pak extension")
+    _refuse_crashing_items(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="aoy-pack-") as tmp:
         clean = Path(tmp) / source.name

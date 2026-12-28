@@ -567,6 +567,29 @@ class LogicGraphTests(unittest.TestCase):
         self.assertEqual(len(body["ops"]), count)
 
 
+class ExportTests(WorkspaceCase):
+    def pack(self, findings):
+        source = self.root / "mod"
+        (source / "Astro/Content/Mods/AOY/M").mkdir(parents=True,
+                                                    exist_ok=True)
+        repak = self.root / "repak.exe"
+        repak.write_bytes(b"")
+        with mock.patch.object(core, "_aoytrade_json", side_effect=findings), \
+                mock.patch.object(core, "_run") as run:
+            core.pack_pak(source, self.root / "out.pak", repak)
+        return run
+
+    def test_an_item_that_would_crash_the_game_is_not_exported(self):
+        broken = {"rel": "M/A_BP.uasset", "prop": "Logic",
+                  "message": "Open the item and press Save Item."}
+        with self.assertRaisesRegex(ValueError, "A: .*Save Item"):
+            self.pack([{"value_issues": [broken]}])
+
+    def test_other_mods_still_export(self):
+        self.pack([{"value_issues": []}]).assert_called_once()
+        self.pack(OSError("no helper")).assert_called_once()
+
+
 class ToolLookupTests(WorkspaceCase):
     def setUp(self):
         super().setUp()
