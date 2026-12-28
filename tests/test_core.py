@@ -218,7 +218,7 @@ def wire(source, port, target, target_port):
 
 
 class LogicGraphTests(unittest.TestCase):
-    IOS = {"1": "power_io"}
+    IOS = ["1"]
 
     def compile(self, nodes, edges):
         return core.compile_logic_graph({

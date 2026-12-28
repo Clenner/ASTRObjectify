@@ -12,12 +12,16 @@ try:
     _ui_path = str(Path(__file__).resolve().parent / "tools" / "aoyui")
     if _ui_path not in sys.path:
         sys.path.insert(0, _ui_path)
-    import gamerules
+    import effects
     import features
-    from PySide6.QtCore import (QMimeData, QSettings, Qt, QThread, QTimer,
-                            QUrl, Signal)
-    from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QKeySequence,
-                            QPainter, QPixmap, QShortcut)
+    import gamerules
+    import theme
+    from modelview import ModelView
+    from PySide6.QtCore import (QMimeData, QPoint, QRectF, QSettings, QSize,
+                            Qt, QThread, QTimer, QUrl, Signal)
+    from PySide6.QtGui import (QColor, QDesktopServices, QDrag,
+                            QCursor, QFont, QFontMetrics, QIcon, QKeySequence,
+                            QPainter, QPen, QPixmap, QShortcut)
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -79,75 +83,150 @@ ACTIONS = ("Create New Mod", "Edit Existing Mod", "Import Mod", "About", "Exit")
 # The in-game printer shows a vertical carousel of rows and a horizontal
 # carousel of columns; the editor mirrors that with a pair of dot bars.
 MARKER_COLUMNS = 10
+TILE_SIZE = 170
+TILE_GAP = 12
 
-# Compatibility blobs: blue needs the host only, green needs clients only,
-# red needs everyone. Modules are mapped to the side of the game they touch.
-COMPAT_COLORS = {
-    "server": "#3b82f6",
-    "client": "#22c55e",
-    "both": "#ef4444",
+# Compatibility dots: who needs the mod (or one part of it) installed.
+SYNC_INFO = {
+    "client": ("Client", "#22c55e", "Only players who want it need the mod."),
+    "common": ("Common", "#ef4444", "The host and every player need the mod."),
+    "server": ("Server", "#3b82f6", "Only the host needs the mod."),
+    "none": ("None", "#8b93a3", "Nobody needs it; it changes nothing in game."),
 }
 
-MODULE_SYNC = {
-    "trade": "server",
-    # Recipe, power and drop data is read by clients for their own UI and
-    # simulation, so these need to exist on both sides.
-    "printers": "both",
-    "generators": "both",
-    "plants": "both",
-    "missions": "both",
-    "research": "both",
-    "canisters": "both",
-    "catalog": "both",
-    "items": "both",
-    "power": "both",
-    "stations": "both",
-    "gamerules": "both",
+# Game icons shown on the workspace tiles, below /Game/UI/Textures/Icons/.
+TILE_ICONS = {
+    "trade": "Actions/ui_action_trade",
+    "printers": "Menu/Tab/ui_icon_fabricator_T2",
+    "generators": "Modules-Components/ui_icon_comp_generator",
+    "gamerules": "Megatech/ui_icon_save_SettingsEditing",
+    "plants": "Items/ui_icon_comp_tapper",
+    "canisters": "Canisters/ui_icon_canister_hydrogen",
+    "missions": "Items/ui_icon_missionlog",
+    "items": "Actions/ui_action_build",
+    "research": "Items/ui_icon_item_research",
+    "catalog": "Actions/ui_action_research1",
+    "power": "Modules-Components/ui_icon_comp_solar_panel",
+    "stations": "Modules-Components/ui_icon_comp_smelter",
+    "files": "Modules-Components/ui_icon_comp_package",
 }
+
+
+def game_icon(object_path: str) -> QPixmap:
+    """A game texture as a pixmap; empty when it can't be read."""
+    if not str(object_path).startswith("/Game/"):
+        return QPixmap()
+    try:
+        return QPixmap(str(core.preview_texture_path(object_path, use_kit=False)))
+    except Exception:  # Pictures are a bonus; never let one block the editor.
+        return QPixmap()
+
 
 # Shared item registry assets edited when a custom item is created. They are
 # internal bookkeeping, so keep them out of the generic Files list.
 REGISTRY_ASSET_STEMS = {"MasterItemList", "BaseGameInitialKnownItemList"}
 
-MODULE_SYNC_LABELS = {
-    "server": "Server only",
-    "client": "Client only",
-    "both": "Server and client",
-}
-
-
-def aggregate_sync(values) -> str:
-    """Combine tile compatibility into one overall value."""
-    unique = {value for value in values if value}
-    if not unique:
-        return "both"
-    if unique == {"server"}:
-        return "server"
-    if unique == {"client"}:
-        return "client"
-    return "both"
-
-
 class CompatTile(QPushButton):
-    """Module tile with a small compatibility blob in its top-right corner."""
+    """Module tile: icon, name and a clickable compatibility dot."""
 
-    def __init__(self, text: str, sync: str = "both", parent=None):
-        super().__init__(text, parent)
-        self.sync = sync
+    def __init__(self, heading: str, subtitle: str, sync: str,
+                 icon: QPixmap | None = None, parent=None):
+        super().__init__(parent)
+        self.heading, self.subtitle, self.sync = heading, subtitle, sync
+        self._icon = icon or QPixmap()
+        self._glow = 0.0
+        self._appear = 1.0
+        self.setAccessibleName(heading)
+        self.setObjectName("module")
+        self.setFixedSize(TILE_SIZE, TILE_SIZE)
+        self.setCursor(Qt.PointingHandCursor)
+        self.sync_clicked = None
+
+    def appear(self, delay: int) -> None:
+        """Fade in after ``delay`` milliseconds."""
+        self._appear = 0.0
+        QTimer.singleShot(delay, self, lambda: effects.animate(
+            self, self._set_appear, 220))
+
+    def _set_appear(self, value) -> None:
+        self._appear = value
+        self.update()
+
+    def _set_glow(self, value) -> None:
+        self._glow = value
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        effects.animate(self, self._set_glow, 140, self._glow, 1.0)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        effects.animate(self, self._set_glow, 220, self._glow, 0.0)
+
+    def _dot_rect(self) -> QRectF:
+        label = SYNC_INFO[self.sync][0]
+        width = QFontMetrics(self._small_font()).horizontalAdvance(label) + 28
+        return QRectF(self.width() - width - 10, 10, width, 20)
+
+    def _small_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        return font
+
+    def mousePressEvent(self, event) -> None:
+        if (event.button() == Qt.LeftButton and self.sync_clicked is not None
+                and self._dot_rect().contains(event.position())):
+            self.sync_clicked()
+            return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        color = COMPAT_COLORS.get(self.sync)
-        if color is None:
-            return
-        size = max(12, int(self.width() * 0.09))
-        margin = 7
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHints(QPainter.Antialiasing
+                               | QPainter.SmoothPixmapTransform)
+        lift = 3.0 * self._glow
+        if self._glow > 0.01:
+            color = QColor(theme.ACCENT)
+            color.setAlphaF(min(1.0, self._glow))
+            painter.setPen(QPen(color, 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2),
+                                    15, 15)
+        if not self._icon.isNull():
+            painter.drawPixmap(QRectF(16, 34 - lift, 52, 52), self._icon,
+                               QRectF(self._icon.rect()))
+        font = QFont(self.font())
+        font.setPixelSize(16)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(QRectF(16, 96, self.width() - 28, 24),
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(
+                             self.heading, Qt.ElideRight, self.width() - 28))
+        painter.setFont(self._small_font())
+        painter.setPen(QColor("#a9b7d3"))
+        painter.drawText(QRectF(16, 121, self.width() - 28, 36),
+                         Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
+                         self.subtitle)
+        label, color, _meaning = SYNC_INFO[self.sync]
+        pill = self._dot_rect()
         painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(8, 12, 22, 170))
+        painter.drawRoundedRect(pill, 10, 10)
         painter.setBrush(QColor(color))
-        painter.drawEllipse(self.width() - size - margin, margin, size, size)
+        painter.drawEllipse(QRectF(pill.x() + 6, pill.y() + 5, 10, 10))
+        painter.setPen(QColor("#dbe4f5"))
+        painter.drawText(pill.adjusted(20, 0, 0, 0),
+                         Qt.AlignLeft | Qt.AlignVCenter, label)
+        if self._appear < 1.0:
+            cover = QColor("#151a24")
+            cover.setAlphaF(1.0 - self._appear)
+            painter.fillRect(self.rect(), cover)
         painter.end()
+
 
 ABOUT_BODY = """
 <h2>ASTRObjectify</h2>
@@ -235,12 +314,13 @@ editing; right-click it for its options.</p>
       files the mod ships. These are for looking around.</li>
 </ul>
 
-<h3>Compatibility blobs</h3>
-<p>Each tile has a small dot in its top-right corner, and the workspace has one
-overall dot above the tiles. They show which side of a multiplayer game needs
-the mod: <b>blue = host/server only</b>, <b>green = clients only</b>,
-<b>red = both</b>. A mixture of server and client edits makes the overall dot
-red. Hover a dot to see its label.</p>
+<h3>Compatibility dots</h3>
+<p>The dot on each tile shows who needs that part of the mod, and the dot next
+to the mod's name shows it for the whole mod: <b>green = Client</b>,
+<b>red = Common</b> (the host and every player), <b>blue = Server</b> (host
+only) and <b>gray = None</b>. AOY picks a value for you. Click a dot to change
+it, or choose <b>Automatic</b> to go back. The mod's value is written into the
+mod when you export.</p>
 
 <h3>The Registry menu</h3>
 <ul>
@@ -461,8 +541,8 @@ cloned from a vanilla item (renamed copies do not load in game).</p>
       build the item's <b>Logic</b> graph. Each IO becomes a real power-cable
       socket on the item, and items with any IO get a power component so
       cables connect them to the power network. Click <b>IO</b> then
-      <b>Edit IO</b> and click a socket to change its number, its type
-      (<b>Cable Plug</b> or <b>Power IO</b>) or its default power action.
+      <b>Edit IO</b> and click a socket to change its number or its
+      default power action.
       In <b>Logic</b>, drag from a right-side pin to a left-side pin to
       connect nodes: white arrow pins are the order actions happen in, and
       coloured round pins are values. Start from <b>On Use</b> (when the player
@@ -642,143 +722,61 @@ class _MeshCookWorker(QThread):
             self.finished_ok.emit(result)
 
 
-class PreviewBox(QLabel):
-    """Inline preview; drag to rotate. Renders with Qt only (no extra libs)."""
+class PreviewBox(ModelView):
+    """Inline preview of a model or image; drag to rotate a model."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignCenter)
+        super().__init__("Upload a model to see it here", parent)
         self.setMinimumSize(340, 380)
-        self.setStyleSheet(
-            "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
-        self.setScaledContents(False)
-        self.setCursor(Qt.OpenHandCursor)
-        self._obj = ""
-        self._tri = None
-        self._texture = False
-        self._yaw = 35.0
-        self._pitch = 22.0
         self._last = None
         self._dark = True
-        self._pixmap = None
-        self._zoom = 1.0
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(16)
-        self._timer.timeout.connect(lambda: self._redraw(200))
-        self.setText("Upload a model to see it here")
         self.setFocusPolicy(Qt.StrongFocus)
         # Keyboard zoom for people without a mouse wheel.
-        for sequence, handler in (
-                ("=", self.zoom_in), ("+", self.zoom_in),
-                ("-", self.zoom_out), ("_", self.zoom_out)):
+        for sequence, factor in (("=", 1.2), ("+", 1.2),
+                                 ("-", 1 / 1.2), ("_", 1 / 1.2)):
             shortcut = QShortcut(QKeySequence(sequence), self)
-            shortcut.setContext(Qt.WindowShortcut)
-            shortcut.activated.connect(handler)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(
+                lambda f=factor: self.set_zoom(self._zoom * f))
 
     def set_resolved(self, target: str, texture: bool) -> None:
         """Show a prepared asset: a PNG for textures, a mesh for geometry."""
-        self._texture = texture
-        self._obj = "" if texture else target
-        self._tri = None
         if texture:
-            self._show(target)
+            self.show_image(target)
             return
         try:
-            # Parse once; dragging then only re-rasterises the cached triangles.
-            self._tri = core.load_mesh_triangles(target)
+            self.show_mesh(core.load_mesh_triangles(target))
+            self.setCursor(Qt.OpenHandCursor)
         except Exception as exc:  # noqa: BLE001
             self.setText(str(exc))
-            return
-        self._redraw()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setCursor(Qt.ArrowCursor)
 
     def toggle_background(self) -> None:
-        """Swap the preview backdrop between black and white."""
+        """Swap the preview backdrop between dark and white."""
         self._dark = not self._dark
-        shade = "#000000" if self._dark else "#ffffff"
-        self.setStyleSheet(
-            "background:%s; border:1px solid #2b2d36; color:#8b909c;" % shade)
-
-    def _show(self, target: str) -> None:
-        pixmap = QPixmap(target)
-        if pixmap.isNull():
-            self.setText("Could not decode that image.")
-            return
-        self._pixmap = pixmap
-        self._apply_zoom()
-
-    def _apply_zoom(self) -> None:
-        if self._pixmap is None or self._pixmap.isNull():
-            return
-        target = self.size() * self._zoom
-        self.setPixmap(self._pixmap.scaled(target, Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation))
-
-    def zoom_in(self) -> None:
-        self._set_zoom(self._zoom * 1.2)
-
-    def zoom_out(self) -> None:
-        self._set_zoom(self._zoom / 1.2)
-
-    def _set_zoom(self, value: float) -> None:
-        if self._pixmap is None or self._pixmap.isNull():
-            return
-        self._zoom = max(0.25, min(8.0, value))
-        self._apply_zoom()
-
-    def wheelEvent(self, event):
-        if self._pixmap is None or self._pixmap.isNull():
-            return
-        if event.angleDelta().y() > 0:
-            self.zoom_in()
-        else:
-            self.zoom_out()
-        event.accept()
-
-    def _redraw(self, size: int = 420) -> None:
-        if self._texture or self._tri is None:
-            return
-        try:
-            out = core.render_mesh_preview(
-                self._obj, Path(tempfile.gettempdir()) / "aoy_rotate.png",
-                (0.62, 0.62, 0.66), (0.86, 0.87, 0.92), size=size,
-                yaw=self._yaw, pitch=self._pitch, triangles=self._tri)
-        except Exception as exc:  # noqa: BLE001
-            self.setText(str(exc))
-            return
-        self._show(str(out))
+        self.set_backdrop("#191c21" if self._dark else "#ffffff")
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._obj:
+        if event.button() == Qt.LeftButton and self._mesh is not None:
             self._last = event.position().toPoint()
             self.setCursor(Qt.ClosedHandCursor)
 
     def mouseMoveEvent(self, event):
         if self._last is not None:
             point = event.position().toPoint()
-            # Drag right/up turns the model the same way the cursor moves.
-            self._yaw -= (point.x() - self._last.x()) * 0.6
-            self._pitch = max(-89.0, min(89.0,
-                self._pitch - (point.y() - self._last.y()) * 0.4))
+            self.orbit(point - self._last)
             self._last = point
-            if not self._timer.isActive():
-                self._timer.start()
 
-    def mouseReleaseEvent(self, event):
-        self._last = None
-        self.setCursor(Qt.OpenHandCursor)
-        self._redraw(420)          # settle on the full-quality frame
+    def mouseReleaseEvent(self, _event):
+        if self._last is not None:
+            self._last = None
+            self.setCursor(Qt.OpenHandCursor)
 
-    def mouseDoubleClickEvent(self, event):
-        self._yaw, self._pitch = 35.0, 22.0
-        self._zoom = 1.0
-        self._apply_zoom()
-        self._redraw(420)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self._pixmap is not None and not self._pixmap.isNull():
-            self._apply_zoom()
+    def mouseDoubleClickEvent(self, _event):
+        self.reset_view()
 
 
 class _ItemDataWorker(QThread):
@@ -929,6 +927,11 @@ class AOYWindow(QMainWindow):
         self.active_mod = None
         self.settings = QSettings("AOY", "ASTRObjectify")
         self.recent_button: QPushButton | None = None
+        app = QApplication.instance()
+        app.setStyleSheet(theme.STYLE)
+        effects.set_sounds(self._setting_on("soundEffects"))
+        effects.set_motion(self._setting_on("animations"))
+        effects.install(app)
         self._prepare_game_files()
 
         self.screens = QStackedWidget()
@@ -937,15 +940,20 @@ class AOYWindow(QMainWindow):
         self.workspace_screen = QWidget()
         ws_layout = QVBoxLayout(self.workspace_screen)
         ws_layout.setContentsMargins(24, 18, 24, 18)
-        self.compat_summary = QLabel()
-        self.compat_summary.setFixedSize(16, 16)
-        self.compat_summary.setToolTip("Overall mod compatibility")
+        ws_layout.setSpacing(14)
+        ws_layout.addLayout(self._make_workspace_header())
+        self.tiles: list[CompatTile] = []
+        self.tile_columns = 0
         self.tiles_scroll = QScrollArea()
         self.tiles_scroll.setWidgetResizable(True)
         self.tiles_host = QWidget()
         self.tiles_grid = QGridLayout(self.tiles_host)
+        self.tiles_grid.setContentsMargins(0, 0, 0, 0)
+        self.tiles_grid.setSpacing(TILE_GAP)
         self.tiles_scroll.setWidget(self.tiles_host)
         ws_layout.addWidget(self.tiles_scroll, 1)
+        self.empty_state = self._make_empty_state()
+        ws_layout.addWidget(self.empty_state, 1)
         self._part_groups: dict = {}
         self.screens.addWidget(self.home_screen)
         self.screens.addWidget(self.workspace_screen)
@@ -966,6 +974,11 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_DialogApplyButton)
         add_action(self.file_menu, "Export...", self.export_mod,
                    QStyle.SP_DialogSaveButton)
+        self.file_menu.addSeparator()
+        add_action(self.file_menu, "Locate Game Folder...",
+                   self.locate_game_folder, QStyle.SP_DirOpenIcon)
+        add_action(self.file_menu, "Locate Unreal Engine...",
+                   self.locate_unreal_folder, QStyle.SP_DirOpenIcon)
         self.file_menu.addSeparator()
         add_action(self.file_menu, "Close Mod", self.return_home,
                    QStyle.SP_ArrowBack)
@@ -1020,11 +1033,11 @@ class AOYWindow(QMainWindow):
         add_action(self.advanced_menu, "Edit Item...", self.edit_items,
                    QStyle.SP_FileDialogContentsView)
 
-        self.advanced_menu.addSeparator()
-        add_action(self.advanced_menu, "Locate Game Folder...",
-                   self.locate_game_folder, QStyle.SP_DirOpenIcon)
-        add_action(self.advanced_menu, "Locate Unreal Engine...",
-                   self.locate_unreal_folder, QStyle.SP_DirOpenIcon)
+        self.view_menu = self.menuBar().addMenu("View")
+        self.sound_action = self._add_switch(
+            "Sound Effects", "soundEffects", effects.set_sounds)
+        self.motion_action = self._add_switch(
+            "Animations", "animations", effects.set_motion)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
@@ -1034,99 +1047,151 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_MessageBoxWarning)
         add_action(self.help_menu, "GitHub Repository", self.open_repository,
                    QStyle.SP_ComputerIcon)
-        self.mod_label = QLabel("")
-        self.mod_label.setObjectName("modname")
-        self.mod_label.setFont(self.menuBar().font())
-        # Keep a Python reference and parent the widget to the menu bar. Without
-        # either, PySide can garbage-collect the corner and delete its children
-        # (the mod name label and compatibility dot) after startup.
-        corner = QWidget(self.menuBar())
-        self._menu_corner = corner
-        corner_layout = QHBoxLayout(corner)
-        corner_layout.setContentsMargins(0, 0, 0, 0)
-        corner_layout.setSpacing(6)
-        corner_layout.addWidget(self.compat_summary)
-        corner_layout.addWidget(self.mod_label)
-        self.menuBar().setCornerWidget(corner, Qt.TopRightCorner)
         self.menuBar().hide()
 
-        self.setStyleSheet("""
-            QMainWindow, QWidget { background-color: #191d26; color: #eef1f7; }
-            QLabel#title { font-size: 30px; font-weight: 600; }
-            QLabel#modname { color: #eef1f7; padding: 4px 10px; }
-            QPushButton { background-color: #101d38; color: #eef1f7; border: 1px solid #263b63; border-radius: 10px; padding: 12px 18px; font-size: 16px; }
-            QPushButton:hover { background-color: #1b2e52; }
-            QPushButton:pressed { background-color: #0b1427; }
-            QPushButton:checked { background-color: #1b2e52; border: 2px solid #4d6fb5; }
-            QPushButton#recent { padding: 6px 12px; font-size: 13px; }
-            QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
-            QPushButton#rowbtn:disabled { color: #6b7280; border-color: #2a3040; }
-            QPushButton#navbtn { padding: 8px 12px; font-size: 14px; border-radius: 8px; text-align: left; }
-            QPushButton#navbtn:checked { background-color: #1b2e52; border: 2px solid #4d6fb5; }
-            QPushButton#module { text-align: left; padding: 16px; font-size: 15px; border-radius: 14px; }
-            QPushButton#module:hover { background-color: #1b2e52; }
-            QPushButton#square { border-radius: 6px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
-            QPushButton#square:hover { background-color: #1b2e52; }
-            QPushButton#square:checked { background-color: #6f93e0; border: 1px solid #a9c1f0; }
-            QPushButton#pip { border-radius: 9px; padding: 0px; border: 1px solid #4d6fb5; background-color: #101d38; }
-            QPushButton#pip:hover { background-color: #1b2e52; }
-            QPushButton#pip:checked { background-color: #eef1f7; border: 1px solid #eef1f7; }
-            QLabel#detailHint { color: #8e9bb3; }
-            QLabel#warning { color: #e8c46a; }
-            QLabel#detailTitle { font-size: 22px; font-weight: 600; }
-            QLabel#detailRecipe { font-size: 15px; color: #c7d2e6; }
-            QMenuBar { background-color: #171b24; color: #eef1f7; padding: 2px 6px; border-bottom: 1px solid #2b3242; }
-            QMenuBar::item { background: transparent; padding: 6px 12px; border-radius: 6px; margin: 2px; }
-            QMenuBar::item:selected { background-color: #2a3345; }
-            QMenuBar::item:pressed { background-color: #34405a; }
-            QMenu { background-color: #1d2330; color: #eef1f7; border: 1px solid #33405a; padding: 6px; }
-            QMenu::item { padding: 7px 28px 7px 30px; border-radius: 6px; }
-            QMenu::item:selected { background-color: #2e436b; }
-            QMenu::item:disabled { color: #6b7280; }
-            QMenu::separator { height: 1px; background: #33405a; margin: 6px 10px; }
-            QMenu::icon { padding-left: 8px; }
-        """)
+        # Registry entries double as the header's "Add a Change" menu.
+        self.add_menu = QMenu(self)
+        self.add_menu.addActions(self.registry_menu.actions())
+        self.add_menu.addSeparator()
+        self.add_menu.addActions(self.advanced_menu.actions())
+        self.add_button.setMenu(self.add_menu)
+        self._make_home_settings()
         self.show_home()
 
+    def _setting_on(self, key: str) -> bool:
+        value = self.settings.value(key, True)
+        return str(value).strip().lower() not in ("0", "false", "no", "off")
+
+    def _add_switch(self, text: str, key: str, apply):
+        action = self.view_menu.addAction(text)
+        action.setCheckable(True)
+        action.setChecked(self._setting_on(key))
+
+        def changed(enabled: bool) -> None:
+            self.settings.setValue(key, enabled)
+            apply(enabled)
+            effects.play("click")
+
+        action.toggled.connect(changed)
+        return action
+
     def _make_home_screen(self):
-        page = QWidget()
+        page = theme.SpaceBackdrop()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(32, 32, 32, 32)
+        layout.setContentsMargins(32, 24, 32, 20)
+        layout.setSpacing(10)
         layout.addStretch(1)
 
-        title = QLabel("ASTRObjectify")
-        title.setObjectName("title")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
-        layout.addSpacing(28)
+        layout.addWidget(theme.Title(), alignment=Qt.AlignHCenter)
+        subtitle = QLabel("Make Astroneer mods without the headache")
+        subtitle.setObjectName("subtitle")
+        subtitle.setAlignment(Qt.AlignCenter)
+        layout.addWidget(subtitle)
+        layout.addSpacing(18)
 
+        slots = {"Create New Mod": self.create_new_mod,
+                 "Edit Existing Mod": self.edit_existing_mod,
+                 "Import Mod": self.import_mod,
+                 "About": self.show_about,
+                 "Exit": self.exit_app}
         for label in ACTIONS:
             button = QPushButton(label)
-            button.setMinimumSize(250, 56)
-            button.setMaximumWidth(360)
-            if label == "Create New Mod":
-                button.clicked.connect(self.create_new_mod)
-            elif label == "Edit Existing Mod":
-                button.clicked.connect(self.edit_existing_mod)
-            elif label == "Import Mod":
-                button.clicked.connect(self.import_mod)
-            elif label == "About":
-                button.clicked.connect(self.show_about)
-            elif label == "Exit":
-                button.clicked.connect(self.exit_app)
+            button.setObjectName(
+                "homePrimary" if label == "Create New Mod" else "home")
+            button.setFixedWidth(300)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(slots[label])
             layout.addWidget(button, alignment=Qt.AlignHCenter)
 
         layout.addStretch(1)
 
         footer = QHBoxLayout()
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setObjectName("recent")
         self.recent_button = QPushButton()
         self.recent_button.setObjectName("recent")
-        self.recent_button.setMinimumSize(120, 32)
-        self.recent_button.setMaximumWidth(220)
+        self.recent_button.setMaximumWidth(260)
         self.recent_button.clicked.connect(self.open_recent_mod)
+        footer.addWidget(self.settings_button)
         footer.addStretch(1)
-        footer.addWidget(self.recent_button, alignment=Qt.AlignRight)
+        footer.addWidget(self.recent_button)
         layout.addLayout(footer)
+        return page
+
+    def _make_home_settings(self) -> None:
+        """The menu bar is hidden at home, so offer its settings there."""
+        menu = QMenu(self)
+        menu.addActions([action for action in self.file_menu.actions()
+                         if action.text().startswith("Locate")])
+        menu.addSeparator()
+        menu.addActions([self.sound_action, self.motion_action])
+        self.settings_button.setMenu(menu)
+
+    def _make_workspace_header(self):
+        header = QHBoxLayout()
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        self.page_title = QLabel()
+        self.page_title.setObjectName("pageTitle")
+        self.page_hint = QLabel()
+        self.page_hint.setObjectName("detailHint")
+        self.compat_summary = QLabel()
+        self.compat_summary.setObjectName("sync")
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(self.page_title)
+        name_row.addWidget(self.compat_summary)
+        name_row.addStretch(1)
+        words.addLayout(name_row)
+        words.addWidget(self.page_hint)
+        header.addLayout(words)
+        header.addStretch(1)
+        self.add_button = QPushButton("Add a Change")
+        validate = QPushButton("Validate")
+        validate.setToolTip("Check the mod for problems")
+        validate.clicked.connect(self.validate_mod)
+        export = QPushButton("Export")
+        export.setObjectName("primary")
+        export.setToolTip("Build the mod file and install it")
+        export.clicked.connect(self.export_mod)
+        for button in (self.add_button, validate, export):
+            header.addWidget(button)
+        return header
+
+    def _make_empty_state(self):
+        """Shown while a mod has no changes yet: where to begin."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addStretch(1)
+        title = QLabel("What do you want to change?")
+        title.setObjectName("detailTitle")
+        title.setAlignment(Qt.AlignCenter)
+        hint = QLabel("Pick one to start. Everything else is under Add a Change.")
+        hint.setObjectName("detailHint")
+        hint.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addSpacing(14)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        starters = (("Trade values", self.edit_trade_platform),
+                    ("Printer recipes", self.edit_printer_recipes),
+                    ("Generators", self.edit_generators),
+                    ("Missions", self.edit_missions),
+                    ("Rename an item", self.edit_items),
+                    ("Make a new item", self.add_item))
+        for index, (label, slot) in enumerate(starters):
+            button = QPushButton(label)
+            button.setObjectName("home")
+            button.setMinimumWidth(190)
+            button.clicked.connect(lambda _checked=False, run=slot: run())
+            grid.addWidget(button, index // 3, index % 3)
+        centered = QHBoxLayout()
+        centered.addStretch(1)
+        centered.addLayout(grid)
+        centered.addStretch(1)
+        layout.addLayout(centered)
+        layout.addStretch(2)
         return page
 
     def _prepare_game_files(self) -> None:
@@ -1200,9 +1265,9 @@ class AOYWindow(QMainWindow):
                 pass
         self.active_mod = None
         self.setWindowTitle("ASTRObjectify")
+        effects.crossfade(self.screens)
         self.screens.setCurrentWidget(self.home_screen)
         self.menuBar().hide()
-        self.mod_label.clear()
         self._refresh_recent_button()
         self._refresh_undo_action()
 
@@ -1223,11 +1288,14 @@ class AOYWindow(QMainWindow):
         except Exception:
             pass
         self.setWindowTitle(f"ASTRObjectify - {mod_folder.name}")
-        self.mod_label.setText(mod_folder.name)
-        self.mod_label.setToolTip(str(mod_folder))
+        effects.crossfade(self.screens)
         self.screens.setCurrentWidget(self.workspace_screen)
         self.menuBar().show()
+        self.page_title.setText(mod_folder.name)
+        self.page_title.setToolTip(str(mod_folder))
         self._refresh_workspace()
+        for index, tile in enumerate(self.tiles):
+            tile.appear(index * 35)
 
     def create_new_mod(self):
         name, accepted = QInputDialog.getText(self, "Create New Mod", "Enter the name of the mod:")
@@ -1571,18 +1639,6 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError):
             metafile = {}
             package_name = ""
-        while self.tiles_grid.count():
-            item = self.tiles_grid.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        for column in range(8):
-            self.tiles_grid.setColumnStretch(column, 0)
-        for row in range(32):
-            self.tiles_grid.setRowStretch(row, 0)
-        self.tiles_grid.setSpacing(12)
         self._part_groups = {}
         package = self.active_mod / package_name if package_name else None
         if package is not None and package.is_dir():
@@ -1709,7 +1765,8 @@ class AOYWindow(QMainWindow):
         file_bases = [base for base in other_bases
                       if base not in item_bases and base not in blueprint_bases]
 
-        modules: list[tuple[str, str, object, str | None]] = []
+        modules: list[tuple[str, str, object, str]] = []
+        icon_paths: dict[str, str] = {}
         if trade_base in parts:
             modules.append(("Trade Platform", "Trade values",
                             self._open_trade_module, "trade"))
@@ -1741,7 +1798,9 @@ class AOYWindow(QMainWindow):
             modules.append((
                 label, "Custom item",
                 lambda _checked=False, ident=item_id: self.edit_custom_item(ident),
-                None))
+                f"custom:{item_id}"))
+            icon_paths[f"custom:{item_id}"] = str(
+                plan_entry.get("icon_source") or plan_entry.get("icon") or "")
         if research_bases or editors.get("research"):
             modules.append(("Research", "Byte values",
                             self.edit_research_items, "research"))
@@ -1756,42 +1815,114 @@ class AOYWindow(QMainWindow):
                             self.edit_station_recipes, "stations"))
         if item_bases:
             modules.append(("Item Files", f"{len(item_bases)} item file(s)",
-                            lambda: self.show_part_list("Item Files", item_bases), None))
+                            lambda: self.show_part_list("Item Files", item_bases),
+                            "files:items"))
         if blueprint_bases:
             modules.append(("Blueprints", f"{len(blueprint_bases)} blueprint file(s)",
-                            lambda: self.show_part_list("Blueprints", blueprint_bases), None))
+                            lambda: self.show_part_list("Blueprints", blueprint_bases),
+                            "files:blueprints"))
         if file_bases:
             modules.append(("Files", f"{len(file_bases)} asset(s)",
-                            lambda: self.show_part_list("Files", file_bases), None))
+                            lambda: self.show_part_list("Files", file_bases), "files"))
 
-        columns = 4
-        tile_syncs = []
-        for index, (heading, subtitle, action, kind) in enumerate(modules):
-            sync = MODULE_SYNC.get(kind, "both")
-            tile_syncs.append(sync)
-            tile = CompatTile(f"{heading}\n\n{subtitle}", sync=sync)
-            tile.setObjectName("module")
-            tile.setFixedSize(170, 170)
-            tile.setToolTip(
-                f"{heading.replace(chr(10), ' ')} \u2014 {subtitle}"
-                f"\nCompatibility: {MODULE_SYNC_LABELS.get(sync, sync)}")
+        for tile in self.tiles:
+            self.tiles_grid.removeWidget(tile)
+            tile.hide()
+            tile.deleteLater()
+        self.tiles = []
+        for heading, subtitle, action, key in modules:
+            source = icon_paths.get(key, "")
+            icon = (QPixmap(source) if source and Path(source).is_file()
+                    else game_icon(source))
+            if icon.isNull():
+                name = TILE_ICONS.get(key.partition(":")[0], TILE_ICONS["items"])
+                icon = game_icon("/Game/UI/Textures/Icons/" + name)
+            tile = CompatTile(heading, subtitle,
+                              core.module_sync(self.active_mod, key), icon)
+            label, _color, meaning = SYNC_INFO[tile.sync]
+            tile.setToolTip(f"{heading}: {subtitle}\n{label}: {meaning}\n"
+                            "Click the dot to change who needs this part.")
             tile.clicked.connect(lambda _checked=False, a=action: a())
-            if kind:
-                tile.setContextMenuPolicy(Qt.CustomContextMenu)
-                tile.customContextMenuRequested.connect(
-                    lambda pos, t=tile, k=kind: self._show_tile_menu(t, pos, k))
+            tile.sync_clicked = (
+                lambda k=key: self._sync_menu(k).exec(QCursor.pos()))
+            tile.setContextMenuPolicy(Qt.CustomContextMenu)
+            tile.customContextMenuRequested.connect(
+                lambda pos, t=tile, k=key: self._show_tile_menu(t, pos, k))
+            self.tiles.append(tile)
+        self._place_tiles(force=True)
+        self.empty_state.setVisible(not self.tiles)
+        self.tiles_scroll.setVisible(bool(self.tiles))
+        count = len(self.tiles)
+        self.page_hint.setText(
+            f"{count} part{'s' if count != 1 else ''} changed. Right-click a "
+            "tile for more options." if count else "No changes yet.")
+
+        label, color, meaning = SYNC_INFO[self.mod_sync()]
+        self.compat_summary.setText(
+            f"<span style='color:{color}'>\u25cf</span> {label}")
+        self.compat_summary.setToolTip(f"Whole mod: {label}. {meaning}")
+        self._refresh_undo_action()
+
+    def mod_sync(self) -> str:
+        """Who needs the whole mod, worked out from its tiles."""
+        return core.combine_sync([tile.sync for tile in self.tiles])
+
+    def _place_tiles(self, force: bool = False) -> None:
+        """Fit as many tiles per row as the window allows."""
+        room = self.tiles_scroll.viewport().width() + TILE_GAP
+        columns = max(1, room // (TILE_SIZE + TILE_GAP))
+        if columns == self.tile_columns and not force:
+            return
+        for column in range(self.tiles_grid.columnCount() + 1):
+            self.tiles_grid.setColumnStretch(column, 0)
+        for row in range(self.tiles_grid.rowCount() + 1):
+            self.tiles_grid.setRowStretch(row, 0)
+        for index, tile in enumerate(self.tiles):
             self.tiles_grid.addWidget(tile, index // columns, index % columns)
         self.tiles_grid.setColumnStretch(columns, 1)
-        self.tiles_grid.setRowStretch((len(modules) + columns - 1) // columns, 1)
+        self.tiles_grid.setRowStretch(len(self.tiles) // columns + 1, 1)
+        self.tile_columns = columns
 
-        overall = aggregate_sync(tile_syncs)
-        color = COMPAT_COLORS.get(overall, COMPAT_COLORS["both"])
-        self.compat_summary.setStyleSheet(
-            f"background-color: {color}; border-radius: 8px;")
-        self.compat_summary.setToolTip(
-            "Overall mod compatibility: "
-            + MODULE_SYNC_LABELS.get(overall, overall))
-        self._refresh_undo_action()
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # The scroll area gets its new size after this event.
+        QTimer.singleShot(0, self, self._place_tiles)
+
+    def _set_tile_sync(self, key: str, sync: str | None) -> None:
+        try:
+            core.set_module_sync(self.active_mod, key, sync)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Save Compatibility", str(exc))
+            return
+        self._refresh_workspace()
+
+    def _sync_menu(self, key: str, parent=None) -> QMenu:
+        """Pick who needs one part of the mod."""
+        menu = QMenu("Compatibility", parent or self)
+        menu.setToolTipsVisible(True)
+        current = core.module_sync(self.active_mod, key)
+        for sync, (label, color, meaning) in SYNC_INFO.items():
+            dot = QPixmap(14, 14)
+            dot.fill(Qt.transparent)
+            painter = QPainter(dot)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(1, 1, 12, 12)
+            painter.end()
+            action = menu.addAction(QIcon(dot), label)
+            action.setToolTip(meaning)
+            if sync == current:
+                font = action.font()
+                font.setBold(True)
+                action.setFont(font)
+                action.setText(f"{label} (now)")
+            action.triggered.connect(
+                lambda _checked=False, value=sync: self._set_tile_sync(key, value))
+        menu.addSeparator()
+        menu.addAction("Automatic").triggered.connect(
+            lambda _checked=False: self._set_tile_sync(key, None))
+        return menu
 
     def _refresh_undo_action(self) -> None:
         """Enable Undo while this mod has in-session history."""
@@ -1906,9 +2037,12 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError):
             saved = False
         menu = QMenu(self)
-        revert = menu.addAction("Revert Changes")
-        revert.setEnabled(saved)
-        revert.triggered.connect(lambda _checked=False: self._revert_tile_editor(kind))
+        menu.addMenu(self._sync_menu(kind, menu))
+        if ":" not in kind and kind != "files":
+            revert = menu.addAction("Revert Changes")
+            revert.setEnabled(saved)
+            revert.triggered.connect(
+                lambda _checked=False: self._revert_tile_editor(kind))
         if kind in ("printers", "trade"):
             menu.addSeparator()
             compat = menu.addAction("Compatibility Mode")
@@ -4079,6 +4213,8 @@ class AOYWindow(QMainWindow):
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
         dialog.setWindowTitle("Missions")
         dialog.setMinimumSize(860, 660)
+        room = self.screen().availableGeometry().height() - 60
+        dialog.resize(900, min(840, room))
         layout = QVBoxLayout(dialog)
 
         top = QHBoxLayout()
@@ -5441,7 +5577,8 @@ class AOYWindow(QMainWindow):
         dialog.exec()
 
     def _pick_item_asset(self, parent, title: str, entries: list,
-                         current: str = "") -> str | None:
+                         current: str = "", pictures: bool = False
+                         ) -> str | None:
         """Searchable picker used by the custom item builder."""
         if not entries:
             QMessageBox.information(parent, title,
@@ -5483,6 +5620,39 @@ class AOYWindow(QMainWindow):
 
         search.textChanged.connect(apply_search)
         listing.itemDoubleClicked.connect(lambda _item: picker.accept())
+        if pictures:
+            listing.setIconSize(QSize(40, 40))
+            listing.setUniformItemSizes(True)
+            blank = QPixmap(40, 40)
+            blank.fill(Qt.transparent)
+            for row in range(listing.count()):
+                listing.item(row).setIcon(QIcon(blank))
+            waiting = set(range(listing.count()))
+
+            def load_visible() -> None:
+                """Decode one icon at a time, only for rows on screen."""
+                height = listing.viewport().height()
+                top = listing.indexAt(listing.viewport().rect().topLeft()
+                                      + QPoint(4, 4)).row()
+                if top < 0:
+                    return
+                for row in range(top, listing.count()):
+                    entry_item = listing.item(row)
+                    if entry_item.isHidden():
+                        continue
+                    if listing.visualItemRect(entry_item).top() > height:
+                        return
+                    if row in waiting:
+                        waiting.discard(row)
+                        icon = game_icon(entry_item.data(Qt.UserRole))
+                        if not icon.isNull():
+                            entry_item.setIcon(QIcon(icon))
+                        return
+
+            loader = QTimer(picker)
+            loader.setInterval(10)
+            loader.timeout.connect(load_visible)
+            loader.start()
         if picker.exec() == QDialog.Accepted:
             selected = listing.currentItem()
             if selected is not None:
@@ -5815,6 +5985,10 @@ class AOYWindow(QMainWindow):
         surface_row.addWidget(surface_upload)
         surface_row.addWidget(surface_clear)
 
+        for button in (icon_choose, icon_upload, icon_clear, mesh_choose,
+                       mesh_upload, mesh_clear, surface_upload, surface_clear):
+            button.setObjectName("rowbtn")
+
         preview_btn = QPushButton("Preview model...")
 
         logic_state = {"graph": (edit_entry or {}).get("logic") or None}
@@ -5825,10 +5999,6 @@ class AOYWindow(QMainWindow):
 
         preview_btn.setText("Render preview")
         preview_label = PreviewBox()
-        preview_label.setAlignment(Qt.AlignCenter)
-        preview_label.setMinimumSize(340, 380)
-        preview_label.setStyleSheet(
-            "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
         preview_panel = QWidget()
         panel_layout = QVBoxLayout(preview_panel)
         preview_kind = QComboBox()
@@ -5843,8 +6013,9 @@ class AOYWindow(QMainWindow):
         panel_layout.addLayout(kind_row)
         panel_layout.addWidget(preview_label, 1)
         bg_btn = QPushButton("BG")
+        bg_btn.setObjectName("rowbtn")
         bg_btn.setFixedWidth(44)
-        bg_btn.setToolTip("Switch the preview background between black and white.")
+        bg_btn.setToolTip("Switch the preview background between dark and white.")
         button_row = QHBoxLayout()
         button_row.addWidget(preview_btn, 1)
         button_row.addWidget(bg_btn)
@@ -5926,16 +6097,17 @@ class AOYWindow(QMainWindow):
         class_edit.textEdited.connect(mark_class_touched)
         def choose_icon() -> None:
             chosen = self._pick_item_asset(
-                dialog, "Choose Menu Icon", icons, icon_edit.text().strip())
+                dialog, "Choose Menu Icon", icons, icon_edit.text().strip(),
+                pictures=True)
             if chosen:
                 source_state["icon"] = ""
                 icon_edit.setText(chosen)
-            refresh_icon_thumb()
+                icon_changed()
 
         def clear_icon() -> None:
             source_state["icon"] = ""
             icon_edit.clear()
-            refresh_icon_thumb()
+            icon_changed()
 
         icon_choose.clicked.connect(choose_icon)
         icon_clear.clicked.connect(clear_icon)
@@ -5955,31 +6127,38 @@ class AOYWindow(QMainWindow):
         # A thumbnail beside the icon field makes the chosen icon obvious
         # without having to read a long /Game/ path.
         icon_thumb = QLabel()
-        icon_thumb.setFixedSize(30, 30)
+        icon_thumb.setFixedSize(38, 38)
         icon_thumb.setAlignment(Qt.AlignCenter)
-        icon_thumb.setStyleSheet("background:#17181c; border:1px solid #2b2d36;")
+        icon_thumb.setStyleSheet("background:#0f1420; border:1px solid #2b3a5a;"
+                                 " border-radius:6px;")
         icon_row.insertWidget(0, icon_thumb)
 
         def refresh_icon_thumb(*_args) -> None:
             path = icon_edit.text().strip()
             local = source_state.get("icon") or ""
-            pixmap = QPixmap()
-            if local and Path(local).suffix.lower() in (
-                    ".png", ".jpg", ".jpeg", ".bmp"):
-                pixmap = QPixmap(local)
-            elif path.startswith("/Game/"):
-                hit = core.preview_library_lookup(path)
-                if hit:
-                    pixmap = QPixmap(hit)
+            pixmap = QPixmap(local) if local else game_icon(path)
             if pixmap.isNull():
                 icon_thumb.clear()
                 icon_thumb.setToolTip(path or "No icon selected")
             else:
                 icon_thumb.setPixmap(pixmap.scaled(
-                    28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                 icon_thumb.setToolTip(path or local)
 
+        def icon_changed() -> None:
+            """Show the new icon beside the field and in the preview."""
+            refresh_icon_thumb()
+            if preview_kind.currentData() == "icon":
+                preview_surface()
+            else:
+                preview_kind.setCurrentIndex(preview_kind.findData("icon"))
+
+        def icon_typed(_text: str) -> None:
+            source_state["icon"] = ""        # Typing replaces an uploaded PNG.
+
+        icon_edit.textEdited.connect(icon_typed)
         icon_edit.editingFinished.connect(refresh_icon_thumb)
+        template_combo.currentIndexChanged.connect(refresh_icon_thumb)
         refresh_icon_thumb()
 
         def upload_icon() -> None:
@@ -5989,7 +6168,7 @@ class AOYWindow(QMainWindow):
                 return
             source_state["icon"] = png
             icon_edit.setText(Path(png).name)
-            refresh_icon_thumb()
+            icon_changed()
 
         icon_upload.clicked.connect(upload_icon)
 
@@ -6024,8 +6203,7 @@ class AOYWindow(QMainWindow):
             source = ""
             if texture:
                 icon_source = source_state.get("icon") or ""
-                if icon_source and Path(icon_source).suffix.lower() in (
-                        ".png", ".jpg", ".jpeg", ".bmp"):
+                if icon_source:
                     preview_hint.setText("Showing icon file: "
                                          + Path(icon_source).name)
                     preview_label.set_resolved(icon_source, True)
@@ -6058,14 +6236,14 @@ class AOYWindow(QMainWindow):
 
             preview_hint.setText(("Showing icon: " if texture else "Showing mesh: ")
                                  + str(source))
-            if str(source).startswith("/Game/"):
-                cached = core.preview_library_lookup(str(source))
-                if cached:
-                    # The library stores a rendered PNG for meshes and icons
-                    # alike, so always show it as an image.
-                    preview_label.set_resolved(cached, True)
+            if texture:
+                try:
+                    picture = core.preview_texture_path(source, use_kit=False)
+                except (OSError, ValueError):
+                    pass        # Fall through to the slower ModdingKit export.
+                else:
+                    preview_label.set_resolved(str(picture), True)
                     return
-            preview_label.setPixmap(QPixmap())
             preview_label.setText("Preparing...")
             progress = QProgressDialog(
                 "Preparing the preview through the Astroneer ModdingKit. This "
@@ -6092,6 +6270,7 @@ class AOYWindow(QMainWindow):
                 preview_label.set_resolved(outcome["result"], texture)
 
         preview_btn.clicked.connect(preview_surface)
+        preview_kind.currentIndexChanged.connect(lambda _index: preview_surface())
         bg_btn.clicked.connect(preview_label.toggle_background)
 
         def render_all() -> None:
@@ -7701,6 +7880,7 @@ class AOYWindow(QMainWindow):
 
         try:
             core.rebuild_integrator(self.active_mod)
+            core.apply_mod_sync(self.active_mod, self.mod_sync())
             meta = core.read_mod_metafile(self.active_mod)
         except (ValueError, OSError) as exc:
             raise RuntimeError(f"Could not auto-build integrator: {exc}") from exc

@@ -557,9 +557,7 @@ class NodeItem(QGraphicsObject):
                 continue
             seen.add(io_id)
             ordered_ids.append(io_id)
-            kind_label = ("Power IO" if io.get("type") == "power_io"
-                          else "Cable Plug")
-            self.io_combo.addItem(f"IO {io_id}  ({kind_label})", io_id)
+            self.io_combo.addItem(f"IO {io_id}", io_id)
         if not current and ordered_ids:
             current = ordered_ids[0]
         if current and current not in seen:
@@ -722,6 +720,7 @@ class NodeItem(QGraphicsObject):
         painter.drawRoundedRect(rect, 8, 8)
         # header (rounded top, square bottom)
         header_path = QPainterPath()
+        header_path.setFillRule(Qt.WindingFill)
         header_path.addRoundedRect(QRectF(0, 0, NODE_W, TITLE_H), 8, 8)
         header_path.addRect(QRectF(0, TITLE_H - 8, NODE_W, 8))
         gradient = QLinearGradient(0, 0, 0, TITLE_H)
@@ -927,8 +926,8 @@ def disconnect(edge):
         edge.scene().removeItem(edge)
 
 
-def compile_graph(graph, io_types=None):
-    return core.compile_logic_graph(graph, io_types)
+def compile_graph(graph, io_ids=None):
+    return core.compile_logic_graph(graph, io_ids)
 
 
 def _iter_nodes(graph):
@@ -1187,12 +1186,12 @@ class NodeGraphDialog(QDialog):
 
     def try_accept(self):
         graph = self.to_graph()
-        io_types = None
+        io_ids = None
         if self.ios:
-            io_types = {str(io.get("id")): str(io.get("type") or "cable_plug")
-                        for io in self.ios if str(io.get("id") or "").strip()}
+            io_ids = [str(io.get("id")) for io in self.ios
+                      if str(io.get("id") or "").strip()]
         try:
-            compile_graph(graph, io_types)
+            compile_graph(graph, io_ids)
         except ValueError as exc:
             self.show_status(str(exc))
             return

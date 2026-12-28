@@ -6,25 +6,25 @@ edited, rotated and moved. The logic tab embeds the existing node graph editor.
 Texture upload stays in the main item builder.
 """
 import math
-import tempfile
-from pathlib import Path
 
 import numpy as np
 
 import core
+import effects
+from modelview import RENDER_SIZE, ModelView
 from nodegraph import NodeGraphDialog, compile_graph
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QIntValidator, QPainter,
-                           QPainterPath, QPen, QPixmap, QPolygonF)
+from PySide6.QtGui import (QColor, QFont, QIntValidator, QKeySequence, QPainter,
+                           QPainterPath, QPen, QPolygonF)
 from PySide6.QtWidgets import (
     QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-RENDER_SIZE = 560
-BASE_GREY = 0.55
+BASE_GREY = core.MESH_GRAY
+PAINT_UNDO_STEPS = 50
 AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 AXIS_COLORS = ("#ff6b6b", "#6bff9a", "#6b9aff")
 
@@ -86,16 +86,14 @@ def _segment_distance(point, start, end) -> float:
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "matrix", "id", "mode", "io_type")
+    __slots__ = ("point", "matrix", "id", "mode")
 
     def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None,
-                 io_id="", mode="take", io_type="cable_plug"):
+                 io_id="", mode="take"):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
         self.mode = "output" if str(mode or "").lower() == "output" else "take"
-        self.io_type = ("power_io" if str(io_type or "").lower() == "power_io"
-                        else "cable_plug")
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -114,69 +112,59 @@ class IOPoint:
         self.matrix = _euler_to_matrix(*turn)
 
 
-class ModelCanvas(QLabel):
-    """Software-rendered, orbitable model view with pick-based tools."""
+class ModelCanvas(ModelView):
+    """The editable model: painting plus the IO tools."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignCenter)
+        super().__init__("Load a model to edit it here", parent)
         self.setMinimumSize(420, 420)
-        self.setStyleSheet(
-            "background:#17181c; border:1px solid #2b2d36; color:#8b909c;")
-        self._source = ""
         self._tri = None
-        self._yaw = 35.0
-        self._pitch = 22.0
-        self._zoom = 1.0
         self._tool = "paint"
         self._io_mode = "spawn"
-        self._color = (0.5, 0.5, 0.5)
+        self._color = (BASE_GREY,) * 3
         self._face_colors = None
+        self._paint_undo = []
         self._ios: list[IOPoint] = []
         self._marker_tri = None
         self._marker_tried = False
         self._selected = -1
         self._drag = None
         self._gizmo = None
+        self._stroke = None
         self.io_edit_requested = None
-        self._pixmap = None
-        self.setText("Load a model to edit it here")
 
     # ---- data -------------------------------------------------------
     def set_mesh(self, source: str) -> None:
-        self._source = str(source or "")
         self._face_colors = None
+        self._paint_undo = []
         self._ios = []
         self._selected = -1
-        self._drag = None
-        self._gizmo = None
-        self._pixmap = None
-        if not self._source:
-            self._tri = None
+        self._drag = self._gizmo = self._stroke = None
+        self._tri = None
+        if not source:
             self.setText("No model yet. Upload or choose a model first.")
             return
         try:
-            self._tri = core.load_mesh_triangles(self._source)
+            self._tri = core.load_mesh_triangles(str(source))
+            self.show_mesh(self._tri)
         except Exception as exc:  # noqa: BLE001
             self._tri = None
             self.setText(str(exc))
-            return
-        self._render()
 
     def has_mesh(self) -> bool:
         return self._tri is not None and len(self._tri) > 0
 
     def connectors(self):
-        """Saved form: [x, y, z, pitch, yaw, roll, id, mode, type]."""
+        """Saved form: [x, y, z, pitch, yaw, roll, id, mode]."""
         return [[float(io.point[0]), float(io.point[1]), float(io.point[2]),
                  float(io.rotation[0]), float(io.rotation[1]),
-                 float(io.rotation[2]), io.id, io.mode, io.io_type]
+                 float(io.rotation[2]), io.id, io.mode]
                 for io in self._ios]
 
     def io_summaries(self):
         """Small dicts for the logic editor's IO dropdowns."""
-        return [{"id": str(io.id or "").strip(), "mode": io.mode,
-                 "type": io.io_type} for io in self._ios]
+        return [{"id": str(io.id or "").strip(), "mode": io.mode}
+                for io in self._ios]
 
     def next_io_id(self) -> str:
         used = {str(io.id).strip() for io in self._ios if str(io.id).strip()}
@@ -190,14 +178,11 @@ class ModelCanvas(QLabel):
         for index, item in enumerate(connectors or []):
             io_id = str(index + 1)
             mode = "take"
-            io_type = "cable_plug"
             if isinstance(item, dict):
                 point = item.get("point") or item.get("location") or (0, 0, 0)
                 rotation = item.get("rotation") or (0, 0, 0)
                 io_id = str(item.get("id") or io_id)
                 mode = str(item.get("mode") or "take")
-                io_type = str(item.get("type") or item.get("io_type")
-                              or "cable_plug")
             else:
                 values = list(item or [])
                 point = values[:3]
@@ -206,12 +191,9 @@ class ModelCanvas(QLabel):
                     io_id = str(values[6])
                 if len(values) > 7 and isinstance(values[7], str):
                     mode = values[7]
-                if len(values) > 8 and isinstance(values[8], str):
-                    io_type = values[8]
             try:
                 self._ios.append(IOPoint(
-                    point, rotation, io_id=io_id, mode=mode,
-                    io_type=io_type))
+                    point, rotation, io_id=io_id, mode=mode))
             except (TypeError, ValueError, IndexError):
                 continue
         self._selected = -1
@@ -219,17 +201,14 @@ class ModelCanvas(QLabel):
             self._render()
 
     def paint_changes(self):
-        """Changed faces as [index, r, g, b] (base fill is 0.55 grey)."""
+        """Painted faces as [index, r, g, b]; plain gray ones are left out."""
         if self._face_colors is None:
             return []
-        base = BASE_GREY
-        out = []
-        for index, color in enumerate(self._face_colors):
-            if (abs(color[0] - base) > 1e-4 or abs(color[1] - base) > 1e-4
-                    or abs(color[2] - base) > 1e-4):
-                out.append([index, round(float(color[0]), 4),
-                            round(float(color[1]), 4), round(float(color[2]), 4)])
-        return out
+        painted = np.where(
+            (np.abs(self._face_colors - BASE_GREY) > 1e-4).any(axis=1))[0]
+        return [[int(index)] + [round(float(value), 4)
+                                for value in self._face_colors[index]]
+                for index in painted]
 
     def set_paint(self, changes) -> None:
         if not changes or not self.has_mesh():
@@ -244,9 +223,44 @@ class ModelCanvas(QLabel):
                 continue
         self._render()
 
+    def _remember_paint(self) -> None:
+        self._paint_undo.append(
+            None if self._face_colors is None else self._face_colors.copy())
+        del self._paint_undo[:-PAINT_UNDO_STEPS]
+
+    def undo_paint(self) -> None:
+        if self._paint_undo:
+            self._face_colors = self._paint_undo.pop()
+            self._render()
+
     def clear_paint(self) -> None:
+        if self._face_colors is None:
+            return
+        self._remember_paint()
         self._face_colors = None
-        if self.has_mesh():
+        self._render()
+
+    def _paint_to(self, mapped) -> None:
+        """Paint every face between the last brush position and this one."""
+        if mapped is None:
+            return
+        size = self._size
+        faces = self._mesh.faces(self._yaw, self._pitch, size)
+        start = self._stroke or mapped
+        self._stroke = mapped
+        distance = math.hypot(mapped[0] - start[0], mapped[1] - start[1])
+        steps = np.linspace(0.0, 1.0, max(2, int(distance) + 1))[:, None]
+        path = np.asarray(start) + steps * (np.asarray(mapped) - np.asarray(start))
+        path = np.rint(path * size / RENDER_SIZE).astype(int)
+        path = path[((path >= 0) & (path < size)).all(axis=1)]
+        hit = np.unique(faces[path[:, 1], path[:, 0]])
+        hit = hit[hit >= 0]
+        if not len(hit):
+            return
+        if self._face_colors is None:
+            self._face_colors = np.full((len(self._tri), 3), BASE_GREY)
+        if (self._face_colors[hit] != self._color).any():
+            self._face_colors[hit] = self._color
             self._render()
 
     # ---- rendering --------------------------------------------------
@@ -266,11 +280,10 @@ class ModelCanvas(QLabel):
         marker = self._marker_mesh()
         if marker is None or not len(marker) or not self.has_mesh():
             return None
-        flat = self._tri.reshape(-1, 3)
         m_flat = marker.reshape(-1, 3)
         marker_extent = max(float((m_flat.max(0) - m_flat.min(0)).max()), 1e-6)
         factor = 1.0  # Native game size: both meshes are in the same units.
-        center = (flat.min(0) + flat.max(0)) / 2.0
+        center = self._mesh.center
         points = []
         for io in self._ios:
             direction = io.point - center
@@ -283,7 +296,7 @@ class ModelCanvas(QLabel):
             points.append(io.point + direction)
         return marker, factor, points
 
-    def _markers(self):
+    def markers(self):
         layout = self._marker_layout()
         if layout is None:
             return []
@@ -300,53 +313,15 @@ class ModelCanvas(QLabel):
             })
         return out
 
+    def face_colors(self):
+        return self._face_colors
+
     def _render(self) -> None:
-        if not self.has_mesh():
-            return
-        try:
-            out = core.render_mesh_preview(
-                self._source, Path(tempfile.gettempdir()) / "aoy_feature.png",
-                size=RENDER_SIZE, yaw=self._yaw, pitch=self._pitch,
-                triangles=self._tri, face_colors=self._face_colors,
-                markers=self._markers())
-        except Exception as exc:  # noqa: BLE001
-            self.setText(str(exc))
-            return
-        pixmap = QPixmap(str(out))
-        if pixmap.isNull():
-            self.setText("Could not render the model.")
-            return
-        if self._ios:
-            pixmap = self._draw_ios(pixmap)
-        self._pixmap = pixmap
-        self._apply_zoom()
+        self.invalidate()
 
-    def _apply_zoom(self) -> None:
-        if self._pixmap is None or self._pixmap.isNull():
+    def paint_overlay(self, painter: QPainter) -> None:
+        if not self._ios:
             return
-        self.setPixmap(self._pixmap.scaled(
-            self.size() * self._zoom, Qt.KeepAspectRatio,
-            Qt.SmoothTransformation))
-
-    def _project(self, point):
-        tri = self._tri
-        flat = tri.reshape(-1, 3)
-        lo, hi = flat.min(0), flat.max(0)
-        center = (lo + hi) / 2.0
-        extent = max(float((hi - lo).max()), 1e-6)
-        scale = 0.86 * RENDER_SIZE / extent
-        ang = np.radians(self._yaw)
-        rz = np.array([[np.cos(ang), -np.sin(ang), 0],
-                       [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
-        tilt = np.radians(self._pitch)
-        rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
-                       [0, np.sin(tilt), np.cos(tilt)]])
-        v = (np.asarray(point, dtype=np.float64) - center) @ rz.T @ rx.T
-        return v[0] * scale + RENDER_SIZE / 2.0, -v[2] * scale + RENDER_SIZE / 2.0
-
-    def _draw_ios(self, pixmap: QPixmap) -> QPixmap:
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
         layout = self._marker_layout()
         use_mesh = layout is not None
         points = layout[2] if use_mesh else []
@@ -354,13 +329,8 @@ class ModelCanvas(QLabel):
         if use_mesh:
             marker, factor, _points = layout
             m_flat = marker.reshape(-1, 3)
-            marker_size = max(
-                float((m_flat.max(0) - m_flat.min(0)).max()) * factor, 1e-6)
-            flat = self._tri.reshape(-1, 3)
-            model_extent = max(
-                float((flat.max(0) - flat.min(0)).max()), 1e-6)
-            radius = max(8.0, marker_size * (0.86 * RENDER_SIZE
-                                             / model_extent) * 0.7)
+            marker_size = float((m_flat.max(0) - m_flat.min(0)).max()) * factor
+            radius = max(8.0, marker_size * self._pixels_per_world() * 0.7)
         gizmo = (self._tool == "io" and self._io_mode in ("rotate", "move")
                  and 0 <= self._selected < len(self._ios))
         label_font = QFont("Segoe UI", 8, QFont.Bold)
@@ -368,12 +338,9 @@ class ModelCanvas(QLabel):
             x, y = self._project(points[index] if use_mesh else io.point)
             if use_mesh:
                 if index == self._selected and not gizmo:
-                    painter.save()
-                    painter.translate(x, y)
                     painter.setBrush(Qt.NoBrush)
                     painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
-                    painter.drawEllipse(QPointF(0, 0), radius, radius)
-                    painter.restore()
+                    painter.drawEllipse(QPointF(x, y), radius, radius)
             else:
                 self._paint_cable(painter, x, y, io, index == self._selected)
             if io.id:
@@ -383,14 +350,10 @@ class ModelCanvas(QLabel):
                                  Qt.AlignHCenter | Qt.AlignTop, io.id)
         if gizmo:
             self._draw_gizmo(painter, self._ios[self._selected])
-        painter.end()
-        return pixmap
 
     # ---- transform gizmo -------------------------------------------
     def _pixels_per_world(self) -> float:
-        flat = self._tri.reshape(-1, 3)
-        extent = max(float((flat.max(0) - flat.min(0)).max()), 1e-6)
-        return 0.86 * RENDER_SIZE / extent
+        return self._mesh.scale(RENDER_SIZE)
 
     def _gizmo_radius(self) -> float:
         return 55.0 / max(self._pixels_per_world(), 1e-9)
@@ -398,14 +361,10 @@ class ModelCanvas(QLabel):
     def _ring_points(self, io, axis_index: int, radius: float):
         u = np.asarray(AXES[(axis_index + 1) % 3], dtype=np.float64)
         v = np.asarray(AXES[(axis_index + 2) % 3], dtype=np.float64)
-        points = []
-        for step in range(73):
-            angle = 2.0 * math.pi * step / 72.0
-            world = io.point + radius * (math.cos(angle) * u
-                                         + math.sin(angle) * v)
-            x, y = self._project(world)
-            points.append(QPointF(x, y))
-        return points
+        angles = np.linspace(0.0, 2.0 * math.pi, 73)[:, None]
+        xs, ys = self._project(
+            io.point + radius * (np.cos(angles) * u + np.sin(angles) * v))
+        return [QPointF(x, y) for x, y in zip(xs, ys)]
 
     def _gizmo_handle_at(self, mapped):
         if (mapped is None or self._tool != "io"
@@ -541,16 +500,6 @@ class ModelCanvas(QLabel):
     def current_color(self):
         return self._color
 
-    def _to_render(self, pos):
-        pixmap = self.pixmap()
-        if pixmap is None or pixmap.isNull():
-            return None
-        width, height = pixmap.width(), pixmap.height()
-        ox = (self.width() - width) / 2.0
-        oy = (self.height() - height) / 2.0
-        scale = width / RENDER_SIZE
-        return (pos.x() - ox) / scale, (pos.y() - oy) / scale
-
     def _io_at(self, mapped) -> int:
         if mapped is None:
             return -1
@@ -567,9 +516,7 @@ class ModelCanvas(QLabel):
     def _pick(self, mapped):
         if mapped is None:
             return None
-        return core.pick_mesh_triangle(
-            self._tri, RENDER_SIZE, self._yaw, self._pitch,
-            mapped[0], mapped[1])
+        return self._mesh.pick(self._yaw, self._pitch, RENDER_SIZE, *mapped)
 
     def _click(self, pos) -> None:
         if not self.has_mesh():
@@ -578,14 +525,8 @@ class ModelCanvas(QLabel):
         if mapped is None:
             return
         if self._tool == "paint":
-            hit = self._pick(mapped)
-            if hit is None:
-                return
-            index, _point = hit
-            if self._face_colors is None:
-                self._face_colors = np.full((len(self._tri), 3), BASE_GREY)
-            self._face_colors[index] = self._color
-            self._render()
+            self._remember_paint()
+            self._paint_to(mapped)
             return
         if self._tool != "io":
             return
@@ -596,6 +537,7 @@ class ModelCanvas(QLabel):
             _index, point = hit
             self._ios.append(IOPoint(point, io_id=self.next_io_id()))
             self._selected = len(self._ios) - 1
+            effects.play("click")
             self._render()
             return
         index = self._io_at(mapped)
@@ -630,7 +572,8 @@ class ModelCanvas(QLabel):
             return
         if event.button() != Qt.LeftButton:
             return
-        if self._tool == "io" and self._io_mode in ("rotate", "move"):
+        if (self.has_mesh() and self._tool == "io"
+                and self._io_mode in ("rotate", "move")):
             mapped = self._to_render(pos)
             handle = self._gizmo_handle_at(mapped)
             if handle is not None:
@@ -705,30 +648,20 @@ class ModelCanvas(QLabel):
             self._render()
             return
         if self._drag is not None:
-            self._yaw -= (point.x() - self._drag.x()) * 0.5
-            self._pitch = max(-89.0, min(89.0,
-                self._pitch - (point.y() - self._drag.y()) * 0.35))
+            self.orbit(point - self._drag)
             self._drag = point
-            self._render()
+            return
+        if self._stroke is not None:
+            self._paint_to(self._to_render(point))
 
     def mouseReleaseEvent(self, event):
+        self._stroke = None
         if self._gizmo is not None:
             self._gizmo = None
             self.setCursor(self._idle_cursor())
         if self._drag is not None:
             self._drag = None
             self.setCursor(self._idle_cursor())
-
-    def wheelEvent(self, event):
-        if event.angleDelta().y() > 0:
-            self._zoom = min(4.0, self._zoom * 1.15)
-        else:
-            self._zoom = max(0.4, self._zoom / 1.15)
-        self._apply_zoom()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._apply_zoom()
 
 
 class FeaturesDialog(QDialog):
@@ -744,33 +677,10 @@ class FeaturesDialog(QDialog):
             | Qt.WindowMinMaxButtonsHint
             | Qt.WindowSystemMenuHint
             | Qt.WindowCloseButtonHint)
-        self.setStyleSheet("""
-            QDialog, QWidget { background-color: #191d26; color: #eef1f7; }
-            QLabel { background: transparent; }
-            QLabel#detailHint { color: #8e9bb3; }
-            QPushButton { background-color: #101d38; color: #eef1f7;
-                          border: 1px solid #263b63; border-radius: 10px;
-                          padding: 12px 18px; font-size: 16px; }
-            QPushButton:hover { background-color: #1b2e52; }
-            QPushButton:pressed { background-color: #0b1427; }
-            QPushButton:checked { background-color: #1b2e52;
-                                  border: 2px solid #4d6fb5; }
-        """)
         self.resize(980, 700)
         self.graph = graph
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet(
-            "QTabWidget::pane { border: 1px solid #33405a;"
-            " border-radius: 8px; top: -1px; }"
-            " QTabBar::tab { background: #101d38; color: #aab6cc;"
-            " border: 1px solid #263b63; border-bottom: none;"
-            " border-top-left-radius: 8px; border-top-right-radius: 8px;"
-            " padding: 10px 26px; margin-right: 4px; min-width: 110px;"
-            " font-size: 15px; font-weight: 600; }"
-            " QTabBar::tab:selected { background: #1b2e52; color: #ffffff;"
-            " border-color: #4d6fb5; }"
-            " QTabBar::tab:hover { background: #1b2e52; color: #eef1f7; }")
         layout.addWidget(self.tabs, 1)
 
         self.canvas = ModelCanvas()
@@ -780,25 +690,12 @@ class FeaturesDialog(QDialog):
         model_layout = QVBoxLayout(model_tab)
         bar = QHBoxLayout()
 
-        tool_style = (
-            "QPushButton { padding: 8px 18px; font-size: 14px;"
-            " font-weight: 600; border-radius: 8px; }"
-            " QPushButton:checked { background-color: #1b2e52;"
-            " border: 2px solid #4d6fb5; }")
-        compact_style = (
-            "QPushButton { padding: 6px 12px; font-size: 13px;"
-            " border-radius: 8px; }"
-            " QPushButton:checked { background-color: #1b2e52;"
-            " border: 2px solid #4d6fb5; }")
-
         bar.addWidget(QLabel("Tool:"))
         self.paint_tool_btn = QPushButton("Paint")
         self.paint_tool_btn.setCheckable(True)
         self.paint_tool_btn.setChecked(True)
-        self.paint_tool_btn.setStyleSheet(tool_style)
         self.io_tool_btn = QPushButton("IO")
         self.io_tool_btn.setCheckable(True)
-        self.io_tool_btn.setStyleSheet(tool_style)
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         self.tool_group.addButton(self.paint_tool_btn)
@@ -812,9 +709,13 @@ class FeaturesDialog(QDialog):
         self.color_btn = QPushButton("Paint Color")
         self.color_btn.clicked.connect(self._pick_color)
         self.clear_paint_btn = QPushButton("Clear All Paint")
-        self.clear_paint_btn.setStyleSheet(compact_style)
         self.clear_paint_btn.clicked.connect(lambda: self.canvas.clear_paint())
+        self.undo_paint_btn = QPushButton("Undo Paint")
+        self.undo_paint_btn.setShortcut(QKeySequence.Undo)
+        self.undo_paint_btn.setToolTip("Take back the last brush stroke (Ctrl+Z)")
+        self.undo_paint_btn.clicked.connect(self.canvas.undo_paint)
         paint_row.addWidget(self.color_btn)
+        paint_row.addWidget(self.undo_paint_btn)
         paint_row.addWidget(self.clear_paint_btn)
         bar.addWidget(self.paint_tools)
 
@@ -829,7 +730,6 @@ class FeaturesDialog(QDialog):
             button = QPushButton(label)
             button.setCheckable(True)
             button.setProperty("ioMode", mode)
-            button.setStyleSheet(compact_style)
             self.io_mode_group.addButton(button)
             self.io_mode_buttons[mode] = button
             io_row.addWidget(button)
@@ -843,14 +743,7 @@ class FeaturesDialog(QDialog):
 
         model_layout.addLayout(bar)
         model_layout.addWidget(self.canvas, 1)
-        self.hint = QLabel(
-            "Paint: click a face to colour it (Paint Color / Clear All Paint). "
-            "IO: Spawn IO drops a numbered power-cable socket where you click. "
-            "Click Edit IO, then click a socket to change its number, choose "
-            "Cable Plug or Power IO, or set its default power action. Rotate "
-            "shows three axis rings; Move shows three axis arrows (click an IO "
-            "first). Hold Shift while rotating to snap to 22.5 degrees. Hold "
-            "the right mouse button and drag to orbit; scroll zooms.")
+        self.hint = QLabel()
         self.hint.setObjectName("detailHint")
         self.hint.setWordWrap(True)
         model_layout.addWidget(self.hint)
@@ -875,22 +768,27 @@ class FeaturesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _tool_changed(self, _checked=False):
-        if self.paint_tool_btn.isChecked():
-            self.canvas.set_tool("paint")
-            self.paint_tools.show()
-            self.io_tools.hide()
-        elif self.io_tool_btn.isChecked():
-            self.canvas.set_tool("io")
-            self.paint_tools.hide()
-            self.io_tools.show()
-            self._io_mode_changed(self.io_mode_group.checkedButton())
+    HINTS = {
+        "paint": "Click a face to colour it, or hold and drag to paint many.",
+        "spawn": "Click the model to add a numbered power socket (IO).",
+        "edit": "Click a socket to change its number or default power action.",
+        "rotate": "Click a socket, then drag a ring to turn it. "
+                  "Hold Shift to snap to 22.5 degrees.",
+        "move": "Click a socket, then drag an arrow to slide it.",
+    }
 
-    def _io_mode_changed(self, button=None):
-        if button is None:
-            button = self.io_mode_group.checkedButton()
-        if button is not None and button.property("ioMode"):
-            self.canvas.set_io_mode(button.property("ioMode"))
+    def _tool_changed(self, _checked=False):
+        painting = self.paint_tool_btn.isChecked()
+        self.canvas.set_tool("paint" if painting else "io")
+        self.paint_tools.setVisible(painting)
+        self.io_tools.setVisible(not painting)
+        self._io_mode_changed()
+
+    def _io_mode_changed(self, _button=None):
+        mode = self.io_mode_group.checkedButton().property("ioMode")
+        self.canvas.set_io_mode(mode)
+        hint = self.HINTS["paint" if self.paint_tool_btn.isChecked() else mode]
+        self.hint.setText(hint + "  Right-drag turns the model; scroll zooms.")
 
     def _tab_changed(self, index):
         if self.tabs.widget(index) is getattr(self, "node_editor", None):
@@ -906,21 +804,12 @@ class FeaturesDialog(QDialog):
             | Qt.WindowSystemMenuHint
             | Qt.WindowCloseButtonHint)
         dialog.setModal(True)
-        dialog.resize(480, 330)
-        dialog.setStyleSheet(
-            "QDialog { background:#171b24; }"
-            " QLabel { color:#eef1f7; background:transparent; }"
-            " QLabel#ioHint { color:#9fb0cc; }"
-            " QLineEdit, QComboBox { background:#101d38; color:#eef1f7;"
-            " border:1px solid #263b63; border-radius:6px; padding:6px; }"
-            " QPushButton { background:#101d38; color:#eef1f7;"
-            " border:1px solid #263b63; border-radius:8px; padding:8px 16px; }"
-            " QPushButton:hover { background:#1b2e52; }")
+        dialog.resize(480, 280)
         layout = QVBoxLayout(dialog)
         intro = QLabel(
             "An IO is a power-cable socket on your item. Logic nodes in the "
             "Logic tab pick this socket by its ID number.")
-        intro.setObjectName("ioHint")
+        intro.setObjectName("detailHint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QFormLayout()
@@ -929,13 +818,6 @@ class FeaturesDialog(QDialog):
         id_edit.setPlaceholderText(str(index + 1))
         id_edit.setToolTip(
             "A number (1, 2, 3...) that logic nodes use to find this socket.")
-        type_combo = QComboBox()
-        type_combo.addItem("Cable Plug (power socket)", "cable_plug")
-        type_combo.addItem("Power IO (socket for logic)", "power_io")
-        type_combo.setCurrentIndex(1 if io.io_type == "power_io" else 0)
-        type_combo.setToolTip(
-            "Both types can connect cables and both work with logic nodes. "
-            "Pick Power IO for sockets your item's logic uses.")
         mode_combo = QComboBox()
         mode_combo.addItem("Take Power (default for logic)", "take")
         mode_combo.addItem("Output Power (default for logic)", "output")
@@ -944,7 +826,6 @@ class FeaturesDialog(QDialog):
             "This only sets the starting choice when you drop a new Give / "
             "Take Power node. You can still change it on the node itself.")
         form.addRow("IO ID", id_edit)
-        form.addRow("Socket type", type_combo)
         form.addRow("Default power action", mode_combo)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
@@ -968,14 +849,13 @@ class FeaturesDialog(QDialog):
         buttons.accepted.connect(save_io)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        return dialog, id_edit, mode_combo, type_combo
+        return dialog, id_edit, mode_combo
 
     def _open_edit_io(self, index):
         if not (0 <= index < len(self.canvas._ios)):
             return
         io = self.canvas._ios[index]
-        dialog, id_edit, mode_combo, type_combo = (
-            self._build_edit_io_dialog(index))
+        dialog, id_edit, mode_combo = self._build_edit_io_dialog(index)
         result = dialog.exec()
         if result == 2:
             del self.canvas._ios[index]
@@ -988,7 +868,6 @@ class FeaturesDialog(QDialog):
             return
         io.id = id_edit.text().strip() or str(index + 1)
         io.mode = str(mode_combo.currentData() or "take")
-        io.io_type = str(type_combo.currentData() or "cable_plug")
         self.canvas._render()
         self.node_editor.set_ios(self.canvas.io_summaries())
 
@@ -1013,10 +892,9 @@ class FeaturesDialog(QDialog):
 
     def _accept(self):
         graph = self.node_editor.to_graph()
-        io_types = {str(io["id"]): str(io["type"])
-                    for io in self.canvas.io_summaries() if io["id"]}
+        io_ids = [io["id"] for io in self.canvas.io_summaries() if io["id"]]
         try:
-            compile_graph(graph, io_types)
+            compile_graph(graph, io_ids)
         except ValueError as exc:
             QMessageBox.warning(self, "Logic needs a fix", str(exc))
             return

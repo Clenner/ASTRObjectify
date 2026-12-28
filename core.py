@@ -724,6 +724,96 @@ def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
     _write_json(path, data)
 
 
+COMPAT_FILE = ".aoy_compat.json"
+SYNC_VALUES = ("client", "common", "server", "none")
+# Everything is needed by the host and the clients unless listed here: recipe,
+# power and drop data is read by clients for their own UI and simulation.
+MODULE_SYNC = {"trade": "server"}
+# What the mod loader calls "common" in metadata.json.
+SYNC_METADATA = {"common": "serverclient"}
+
+
+def _read_compat(workspace: Path) -> dict:
+    try:
+        data = json.loads((workspace / COMPAT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("modules"), dict):
+        data["modules"] = {}
+    return data
+
+
+def _package_metadata(workspace: Path, root=None) -> tuple[Path, dict]:
+    package = read_mod_metafile(workspace, root).get("package_folder") or ""
+    path = workspace / package / "metadata.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        data = {}
+    return path, data if isinstance(data, dict) else {}
+
+
+def _metadata_sync(metadata: dict) -> str:
+    value = metadata.get("sync")
+    return value if value in ("client", "server", "none") else "common"
+
+
+def combine_sync(values) -> str:
+    """One compatibility value for a whole mod, from the values of its parts."""
+    unique = {value for value in values if value != "none"}
+    if not unique:
+        return "none"
+    return unique.pop() if len(unique) == 1 else "common"
+
+
+def module_sync(workspace_path: str | Path, key: str,
+                root: str | Path | None = None) -> str:
+    """Who needs one part of the mod: client, common, server or none."""
+    workspace = _resolve_workspace(workspace_path, root)
+    data = _read_compat(workspace)
+    chosen = data["modules"].get(key)
+    if chosen in SYNC_VALUES:
+        return chosen
+    if key == "files":
+        # AOY can't tell what loose files do, so trust the mod's own setting.
+        return data.get("base") or _metadata_sync(
+            _package_metadata(workspace, root)[1])
+    return MODULE_SYNC.get(key, "common")
+
+
+def set_module_sync(workspace_path: str | Path, key: str, sync: str | None,
+                    root: str | Path | None = None) -> None:
+    """Choose who needs one part of the mod; None goes back to automatic."""
+    if sync is not None and sync not in SYNC_VALUES:
+        raise ValueError(f"Unknown compatibility setting: {sync}")
+    workspace = _resolve_workspace(workspace_path, root)
+    data = _read_compat(workspace)
+    if sync is None:
+        data["modules"].pop(key, None)
+    else:
+        data["modules"][key] = sync
+    _write_json(workspace / COMPAT_FILE, data)
+
+
+def apply_mod_sync(workspace_path: str | Path, sync: str,
+                   root: str | Path | None = None) -> None:
+    """Write the mod's overall compatibility into its metadata.json."""
+    if sync not in SYNC_VALUES:
+        raise ValueError(f"Unknown compatibility setting: {sync}")
+    workspace = _resolve_workspace(workspace_path, root)
+    path, metadata = _package_metadata(workspace, root)
+    data = _read_compat(workspace)
+    if "base" not in data:
+        data["base"] = _metadata_sync(metadata)
+        _write_json(workspace / COMPAT_FILE, data)
+    value = SYNC_METADATA.get(sync, sync)
+    if metadata and metadata.get("sync") != value:
+        metadata["sync"] = value
+        _write_json(path, metadata)
+
+
 def workspace_game_rel(workspace_path: str | Path, asset_path: str | Path,
                        root: str | Path | None = None) -> str | None:
     """Return a mod asset's game-relative path, or None when it is outside."""
@@ -1320,7 +1410,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                    f"metadata.json version is {metadata['version']}, but the "
                    f"folder version is {version}.")
         sync = metadata.get("sync")
-        if sync not in (None, "server", "client", "serverclient", "both"):
+        if sync not in (None, "none", "server", "client", "serverclient", "both"):
             _issue(issues, "warning", f"Unknown compatibility setting: {sync}")
 
     integrator = metadata.get("integrator") if metadata else None
@@ -1758,6 +1848,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
             _issue(issues, "error", f"Could not read the mission plan: {exc}")
 
     root_known = {SELECT_MARKER, LEGACY_UNDO_DIR, WORKSPACE_EDITORS_FILE,
+                  COMPAT_FILE,
                   ".aoy_missions.json", "versions", package_name}
     try:
         for entry in workspace.iterdir():
@@ -5217,7 +5308,7 @@ def _resolve_editor(ue_cmd: str | Path | None = None) -> Path:
     if editor is None or not editor.is_file():
         raise FileNotFoundError(
             "UE4Editor-Cmd.exe for Unreal Engine 4.27 was not found. "
-            "Install UE 4.27, or use Advanced > Locate Unreal Engine."
+            "Install UE 4.27, or use File > Locate Unreal Engine."
         )
     return editor.resolve()
 
@@ -6180,18 +6271,18 @@ def _logic_number(raw: str, kind: str) -> int | float:
     return value
 
 
-def compile_logic_graph(graph: dict, io_types=None) -> dict:
+def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     """Compile the node graph into the body JSON AOYTrade understands.
 
     Returns ``{"ops": [...], "tick_ops": [...]}``: ``ops`` is the bytecode
     chain for the On Use event and ``tick_ops`` for the On Tick event.
-    ``io_types`` maps IO IDs to their type. When supplied, IO logic nodes must
-    point at a Cable Plug or Power IO.
+    ``io_ids`` lists the item's IO numbers. When supplied, IO logic nodes must
+    point at one of them.
     """
     nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
     edges = graph.get("edges") or []
-    validate_io = io_types is not None
-    io_types = {str(key): str(value) for key, value in (io_types or {}).items()}
+    validate_io = io_ids is not None
+    io_ids = {str(value) for value in io_ids or ()}
 
     def title_of(node):
         return NODE_TITLES.get(str(node.get("kind")), str(node.get("kind")))
@@ -6200,7 +6291,7 @@ def compile_logic_graph(graph: dict, io_types=None) -> dict:
         if not validate_io:
             return
         io_id = str(node.get("io_id") or "").strip()
-        if not io_id or io_types.get(io_id) not in ("cable_plug", "power_io"):
+        if not io_id or io_id not in io_ids:
             if not io_id:
                 raise ValueError(
                     f"The {title_of(node)} node needs an IO picked in its box.")
@@ -6451,18 +6542,18 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     if not staged.is_file():
         raise FileNotFoundError(f"Item blueprint is missing: {rel}")
 
-    io_types = None
+    io_ids = None
     if connectors is not None:
-        io_types = {}
+        io_ids = set()
         for item in connectors or []:
             try:
-                if len(item) > 8 and str(item[6]).strip():
-                    io_types[str(item[6])] = str(item[8] or "cable_plug")
+                if len(item) > 6 and str(item[6]).strip():
+                    io_ids.add(str(item[6]))
             except (TypeError, IndexError):
                 continue
     graph = graph or {}
     nodes = graph.get("nodes") or []
-    body = (compile_logic_graph(graph, io_types) if nodes
+    body = (compile_logic_graph(graph, io_ids) if nodes
             else {"ops": [], "tick_ops": []})
     use_ops = body.get("ops") or []
     tick_ops = body.get("tick_ops") or []
@@ -6899,7 +6990,7 @@ def _preview_cache_key(source: str) -> str:
     import hashlib
     text = "v5|" + str(source or "")
     stamp = ""
-    path = Path(text)
+    path = Path(str(source or ""))
     if path.is_file():
         try:
             info = path.stat()
@@ -7080,7 +7171,9 @@ def _export_texture_bmp(object_path: str, root=None,
     return out_bmp
 
 
-PREVIEW_LIB_VERSION = 5
+def _texture_cache_key(object_path: str) -> str:
+    # The version changes whenever the decoder does, so old images are redone.
+    return _preview_cache_key("texture-v6|" + _dot_object_path(str(object_path)))
 
 
 def preview_library_dir(root=None) -> Path:
@@ -7110,8 +7203,7 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         if not thumb.is_file():
             try:
                 source = preview_mesh_path(path, root, timeout)
-                render_mesh_preview(source, thumb, (0.62, 0.62, 0.66),
-                                    (0.86, 0.87, 0.92), size=256)
+                render_mesh_preview(source, thumb, size=256)
             except (OSError, ValueError, FileNotFoundError) as exc:
                 problems[path] = str(exc)
                 continue
@@ -7120,14 +7212,13 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
             progress(path)
 
     for path in textures:
-        thumb = library / (_preview_cache_key(path) + ".png")
+        thumb = library / (_texture_cache_key(path) + ".png")
         if not thumb.is_file():
             try:
                 decode_cooked_texture(path, thumb, root)
             except (OSError, ValueError, FileNotFoundError):
-                # Some cooked textures (those carrying a full mip chain) cannot
-                # be located locally; fall back to the ModdingKit export rather
-                # than leaving a gap in the library.
+                # Formats AOY can't decode go through the ModdingKit export
+                # rather than leaving a gap in the library.
                 try:
                     from shutil import copyfile
                     copyfile(preview_texture_path(path, root, timeout), thumb)
@@ -7138,9 +7229,7 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         if progress:
             progress(path)
 
-    _write_json(library / "manifest.json",
-               {"version": PREVIEW_LIB_VERSION, "previews": manifest})
-    return {"count": len(manifest), "problems": problems, "manifest": manifest}
+    return {"count": len(manifest), "problems": problems}
 
 
 def _catalog_preview_sources(workspace_path, root=None) -> tuple[list[str], list[str]]:
@@ -7193,37 +7282,25 @@ def render_all_previews(workspace_path, root=None, progress=None) -> dict:
             "problems": result["problems"], "stamp": stamp}
 
 
-def preview_library_lookup(object_path: str, root=None) -> str:
-    """Return a cached library thumbnail for an object path, if there is one."""
-    path = preview_library_dir(root) / "manifest.json"
-    if not path.is_file():
-        return ""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return ""
-    if int(data.get("version") or 0) != PREVIEW_LIB_VERSION:
-        return ""          # built by an older decoder; rebuild via Render all
-    previews = data.get("previews") or {}
-    text = str(object_path or "")
-    return str(previews.get(text) or previews.get(_dot_object_path(text)) or "")
+def cached_texture(object_path: str, root=None) -> str:
+    """An already decoded image for a /Game/ texture, or an empty string."""
+    name = _texture_cache_key(object_path) + ".png"
+    for folder in (_preview_cache_dir(), preview_library_dir(root)):
+        if (folder / name).is_file():
+            return str(folder / name)
+    return ""
 
 
 def _cooked_texture_bytes(object_path: str, root=None) -> bytes:
-    """Raw cooked texture payload (header + mips) from the extracted content."""
+    """Raw cooked texture data (header + mips) from the extracted content."""
     rel = _game_rel_from_object_path(object_path)
     if not rel:
         raise ValueError("Texture must be a /Game/ object path.")
     file = get_extracted_game_path(root) / rel
     if not file.is_file():
         raise FileNotFoundError(f"Game texture not found: {rel}")
-    import tempfile
-    out = Path(tempfile.mkdtemp(prefix="aoy-tex-")) / "extras.bin"
-    _aoytrade_json("tex-extras", file, out, timeout=300)
-    data = out.read_bytes()
-    if not data:
-        raise OSError(f"No cooked texture data in {rel}")
-    return data
+    exports = file.with_suffix(".uexp")
+    return (exports if exports.is_file() else file).read_bytes()
 
 
 FORMAT_DECODERS = {
@@ -7262,116 +7339,93 @@ def _top_mip_size(width: int, height: int, stride: int, fmt: str) -> int:
     return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * stride
 
 
-def _mip_size(payload: bytes, stride: int, fmt: str):
-    """Locate the top mip: (width, height, start offset in the payload).
+def _inline_mips(data: bytes):
+    """Yield (width, height, pixels, format) for the mips stored in ``data``.
 
-    A cooked payload is a small header followed by a single mip at the end of
-    the file. The header can hold several width/height pairs, so the real one
-    is the pair whose block is the largest that still fits before the end of
-    the payload (leaving the smallest header). Payloads that carry a full mip
-    chain do not fit this shape and return None, so the caller can fall back to
-    the ModdingKit export instead of guessing an offset.
+    Layout after the pixel format name (UE 4.27): first mip, mip count, then for
+    each mip a cooked flag, bulk flags, element count, byte size, a 64-bit file
+    offset, the pixels, and the mip's width, height and depth.
     """
-    best = None
-    limit = min(len(payload) - 8, 256)
-    for offset in range(0, limit, 4):
-        width = int.from_bytes(payload[offset:offset + 4], "little")
-        height = int.from_bytes(payload[offset + 4:offset + 8], "little")
-        if not (4 <= width <= 16384 and 4 <= height <= 16384):
-            continue
-        if fmt != "raw" and (width % 4 or height % 4):
-            continue
-        start = len(payload) - _top_mip_size(width, height, stride, fmt)
-        if 0 <= start <= 1024:
-            if best is None or start < best[2]:
-                best = (width, height, start)
-    return best
+    import struct
+    marker = data.find(b"PF_")
+    while marker >= 4:
+        length = struct.unpack_from("<i", data, marker - 4)[0]
+        end = marker + length
+        if 4 < length < 64 and data[end - 1:end] == b"\0":
+            break
+        marker = data.find(b"PF_", marker + 1)
+    else:
+        raise OSError("Cooked texture does not name a pixel format.")
+    name = data[marker:end - 1].decode("ascii", "replace")
+    try:
+        _first, count = struct.unpack_from("<ii", data, end)
+        position = end + 8
+        for _index in range(min(max(count, 0), 20)):
+            _cooked, flags, _elements, size = struct.unpack_from(
+                "<iIii", data, position)
+            position += 24
+            pixels = b""
+            if not flags & 0x101:        # not at the file's end or in .ubulk
+                pixels = data[position:position + size]
+                position += size
+                if len(pixels) != size:
+                    raise OSError("Cooked texture data is cut short.")
+            width, height, _depth = struct.unpack_from("<iii", data, position)
+            position += 12
+            if pixels:
+                yield width, height, pixels, name
+    except struct.error as exc:
+        raise OSError("Cooked texture data is cut short.") from exc
 
 
-def _is_ui_texture(object_path: str) -> bool:
-    return "/ui/textures/icons/" in str(object_path).replace("\\", "/").lower()
-
-
-def _prepare_ui_icon(rgba):
-    """Prepare a cooked UI icon for previewing.
-
-    Cooked icons carry heavy DXT chroma noise: near-white glyphs come out as a
-    speckle of colours that becomes obvious when the small texture is scaled up.
-    Smoothing only the colour (chroma) removes that noise while genuinely
-    coloured icons keep their hue. Opaque icons use the glyph coverage as alpha,
-    matching how the game composites them.
-    """
+def decode_texture_payload(data: bytes):
+    """Decode the biggest stored mip into an RGBA array."""
     import numpy as np
-    from PIL import Image, ImageFilter
-    rgb = np.ascontiguousarray(rgba[:, :, :3].astype("uint8"))
-    opaque = float((rgba[:, :, 3] >= 250).mean()) > 0.98
-    coverage = rgba[:, :, :3].max(axis=2) if opaque else rgba[:, :, 3]
-    ycbcr = Image.fromarray(rgb).convert("YCbCr")
-    y, chroma_b, chroma_r = ycbcr.split()
-    chroma_b = chroma_b.filter(ImageFilter.GaussianBlur(2))
-    chroma_r = chroma_r.filter(ImageFilter.GaussianBlur(2))
-    smooth = np.asarray(Image.merge("YCbCr", (y, chroma_b, chroma_r)).convert("RGB"))
-    return np.dstack([smooth, coverage])
+    best = max(_inline_mips(data), key=lambda mip: mip[0] * mip[1], default=None)
+    if best is None:
+        raise OSError("Cooked texture stores no readable image.")
+    width, height, pixels, name = best
+    if name not in FORMAT_DECODERS:
+        raise OSError(f"Unsupported texture format: {name}")
+    fmt, stride = FORMAT_DECODERS[name]
+    if len(pixels) < _top_mip_size(width, height, stride, fmt):
+        raise OSError("Cooked texture data is cut short.")
+    if fmt == "raw":
+        image = np.frombuffer(pixels, dtype=np.uint8,
+                              count=width * height * 4).reshape(height, width, 4)
+    else:
+        image = _decode_blocks(pixels, width, height, fmt)
+    return image if name == "PF_R8G8B8A8" else image[:, :, [2, 1, 0, 3]]
 
 
 def decode_cooked_texture(object_path: str, out_path: str | Path,
                           root=None) -> Path:
-    """Decode a cooked game Texture2D straight from the extracted content.
-
-    The cooked payload names its pixel format ("PF_DXT5"), so pick the decoder
-    from that and take the mip from the end of the payload (single mip).
-    """
-    import numpy as np
+    """Decode a cooked game Texture2D straight from the extracted content."""
     from PIL import Image
-    payload = _cooked_texture_bytes(object_path, root)
-
-    marker = payload.find(b"PF_")
-    if marker < 0:
-        raise OSError("Cooked texture does not name a pixel format.")
-    name = payload[marker:marker + 16].split(b"\x00")[0].decode("ascii", "replace")
-    if name not in FORMAT_DECODERS:
-        raise OSError(f"Unsupported texture format: {name}")
-    fmt, stride = FORMAT_DECODERS[name]
-
-    size = _mip_size(payload, stride, fmt)
-    if size is None:
-        raise OSError("Cooked texture carries a mip chain that cannot be read "
-                      "inline (using the ModdingKit export).")
-    width, height, start = size
-
-    if fmt == "raw":
-        block = _top_mip_size(width, height, stride, fmt)
-        image = np.frombuffer(payload[start:start + block],
-                              dtype=np.uint8).reshape(height, width, 4)
-    else:
-        block = _top_mip_size(width, height, stride, fmt)
-        image = _decode_blocks(payload[start:start + block], width, height, fmt)
-
-    rgba = image[:, :, [2, 1, 0, 3]]
-    # Cooked icons carry DXT chroma noise; smooth the colour so a scaled-up icon
-    # does not look like a speckle of random colours.
-    if _is_ui_texture(object_path):
-        rgba = _prepare_ui_icon(rgba)
-
+    image = decode_texture_payload(_cooked_texture_bytes(object_path, root))
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(rgba, mode="RGBA").save(destination)
+    Image.fromarray(image.copy()).save(destination)
     return destination
 
 
-def preview_texture_path(object_path: str, root=None,
-                         timeout: int = 900) -> Path:
-    """Export a /Game/ Texture2D and convert it to a PNG for previewing."""
+def preview_texture_path(object_path: str, root=None, timeout: int = 900,
+                         use_kit: bool = True) -> Path:
+    """Export a /Game/ Texture2D and convert it to a PNG for previewing.
+
+    ``use_kit=False`` skips the slow ModdingKit fallback, for small thumbnails.
+    """
     from PIL import Image
-    cached = _preview_cache_dir() / (_preview_cache_key(str(object_path)) + ".png")
-    if cached.is_file():
-        return cached
+    found = cached_texture(object_path, root)
+    if found:
+        return Path(found)
+    cached = _preview_cache_dir() / (_texture_cache_key(object_path) + ".png")
     # Reading the extracted game content is ~30x faster than a kit round trip.
     try:
-        decode_cooked_texture(object_path, cached, root)
-        return cached
-    except (OSError, ValueError, FileNotFoundError):
-        pass
+        return decode_cooked_texture(object_path, cached, root)
+    except (OSError, ValueError):
+        if not use_kit:
+            raise
     bmp = _export_texture_bmp(object_path, root, timeout)
     Image.open(bmp).convert("RGBA").save(cached)
     return cached
@@ -7439,161 +7493,217 @@ def _marker_triangles(marker):
     return (verts @ matrix.T * scale + point).reshape(-1, 3, 3)
 
 
-def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
-                        low_color=(0.36, 0.21, 0.09),
-                        high_color=(0.13, 0.46, 0.14),
-                        split: float = 0.45, size: int = 640,
-                        yaw: float = 35.0, pitch: float = 22.0,
-                        root=None, timeout: int = 900,
-                        triangles=None, face_colors=None,
-                        markers=None) -> Path:
-    """Render a mesh with the two-tone height ramp AOY builds for surfaces.
+MESH_GRAY = 0.55
+MESH_BACKGROUND = 0xFF191C21
 
-    Mirrors the material (per-pixel object Z, brown low, green high) so a
-    surface can be checked before cooking or smoke testing. Needs .obj or .stl;
-    FBX cannot be read without Unreal. ``markers`` are small mesh overlays
-    (for example the game's cable-plug mesh) placed in the same depth buffer.
+
+def _rasterize(xs, ys, zs, size: int, zbuf, ids, first_id: int) -> None:
+    """Draw triangles into a flat depth buffer and face-number buffer.
+
+    Works on every triangle at once: each one is split into the pixel rows it
+    covers, then each row into its pixels.
     """
+    import numpy as np
+    area = ((xs[:, 1] - xs[:, 0]) * (ys[:, 2] - ys[:, 0])
+            - (xs[:, 2] - xs[:, 0]) * (ys[:, 1] - ys[:, 0]))
+    top = np.maximum(np.ceil(ys.min(1)), 0).astype(np.int64)
+    bottom = np.minimum(np.floor(ys.max(1)), size - 1).astype(np.int64)
+    keep = np.where((np.abs(area) > 1e-9) & (bottom >= top)
+                    & (xs.max(1) >= 0) & (xs.min(1) <= size - 1))[0]
+    if not len(keep):
+        return
+    xs, ys, zs, area = xs[keep], ys[keep], zs[keep], area[keep]
+    heights = bottom[keep] - top[keep] + 1
+    tri = np.repeat(np.arange(len(keep)), heights)
+    row = (np.arange(len(tri)) - np.repeat(np.cumsum(heights) - heights, heights)
+           + top[keep][tri])
+
+    # A row is covered between the edges facing left and those facing right.
+    left = np.zeros(len(tri))
+    right = np.full(len(tri), float(size - 1))
+    sign = np.sign(area)
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        slope = (-sign * (ys[:, b] - ys[:, a]))[tri]
+        offset = (sign * (xs[:, b] - xs[:, a]))[tri] * (row - ys[:, a][tri]) \
+            - slope * xs[:, a][tri]
+        flat = slope == 0
+        cross = -offset / np.where(flat, 1.0, slope)
+        left = np.where(slope > 0, np.maximum(left, cross), left)
+        right = np.where(slope < 0, np.minimum(right, cross), right)
+        right = np.where(flat & (offset < 0), -1.0, right)
+    start = np.ceil(left - 1e-6).astype(np.int64)
+    widths = np.floor(right + 1e-6).astype(np.int64) - start + 1
+    used = np.where(widths > 0)[0]
+    if not len(used):
+        return
+    tri, row, start, widths = tri[used], row[used], start[used], widths[used]
+
+    # Depth is a plane across each triangle.
+    dz1, dz2 = zs[:, 1] - zs[:, 0], zs[:, 2] - zs[:, 0]
+    step_x = (dz1 * (ys[:, 2] - ys[:, 0]) - dz2 * (ys[:, 1] - ys[:, 0])) / area
+    step_y = (dz2 * (xs[:, 1] - xs[:, 0]) - dz1 * (xs[:, 2] - xs[:, 0])) / area
+    step = step_x[tri]
+    depth = (zs[:, 0][tri] + step * (start - xs[:, 0][tri])
+             + step_y[tri] * (row - ys[:, 0][tri]))
+    first_pixel = row * size + start
+    faces = (keep[tri] + first_id).astype(np.int32)
+
+    # Stay within a few million pixels at a time so huge models can't fill RAM.
+    ends = np.cumsum(widths)
+    begin = 0
+    while begin < len(widths):
+        base = ends[begin - 1] if begin else 0
+        stop = max(begin + 1, int(np.searchsorted(ends, base + 4_000_000)))
+        part = slice(begin, stop)
+        count = widths[part]
+        offsets = ends[part] - count - base
+        along = np.arange(int(ends[stop - 1] - base))
+        pixels = np.repeat(first_pixel[part] - offsets, count)
+        pixels += along
+        z = np.repeat(step[part], count)
+        z *= along
+        z += np.repeat(depth[part] - step[part] * offsets, count)
+        z = z.astype(np.float32)
+        np.maximum.at(zbuf, pixels, z)
+        won = np.flatnonzero(z >= zbuf[pixels])
+        ids[pixels[won]] = np.repeat(faces[part], count)[won]
+        begin = stop
+
+
+class MeshView:
+    """Draws one model quickly from any angle.
+
+    The slow part, finding which face covers each pixel, is remembered for the
+    current angle, so painting faces and moving IO markers only recolour or add
+    to the last result.
+    """
+
+    def __init__(self, triangles):
+        import numpy as np
+        self.triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+        if not len(self.triangles):
+            raise ValueError("The mesh has no triangles to preview.")
+        flat = self.triangles.reshape(-1, 3)
+        self.center = (flat.min(0) + flat.max(0)) / 2.0
+        # Fitting the surrounding sphere keeps the model in frame at any angle.
+        self.diameter = max(
+            2.0 * float(np.linalg.norm(flat - self.center, axis=1).max()), 1e-6)
+        self._key = None
+
+    def scale(self, size: int) -> float:
+        """Pixels per model unit."""
+        return 0.94 * size / self.diameter
+
+    def project(self, points, yaw: float, pitch: float, size: int):
+        """Screen x, screen y and depth (larger is nearer) of 3D points."""
+        import numpy as np
+        a, t = np.radians(float(yaw)), np.radians(float(pitch))
+        turn = np.array([[np.cos(a), -np.sin(a), 0],
+                         [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        tilt = np.array([[1, 0, 0], [0, np.cos(t), -np.sin(t)],
+                         [0, np.sin(t), np.cos(t)]])
+        view = ((np.asarray(points, dtype=np.float64) - self.center)
+                @ (tilt @ turn).T)
+        scale = self.scale(size)
+        return (view[..., 0] * scale + size / 2.0,
+                -view[..., 2] * scale + size / 2.0, view[..., 1], view)
+
+    @staticmethod
+    def _shade(view):
+        import numpy as np
+        # A lamp above the viewer's left shoulder. Winding differs between mesh
+        # files, so turn every normal towards the viewer (+Y) first.
+        light = np.array([-0.45, 0.62, 0.64])
+        normals = np.cross(view[:, 1] - view[:, 0], view[:, 2] - view[:, 0])
+        normals *= np.where(normals[:, 1:2] < 0, -1.0, 1.0)
+        lengths = np.maximum(np.linalg.norm(normals, axis=1), 1e-9)
+        return 0.38 + 0.82 * np.clip(normals @ light / lengths, 0, 1)
+
+    @staticmethod
+    def _pack(colors):
+        """RGB rows (0 to 1) as 0xFFRRGGBB numbers."""
+        import numpy as np
+        rgb = (np.clip(colors, 0, 1) * 255).astype(np.uint32)
+        return 0xFF000000 | rgb[:, 0] << 16 | rgb[:, 1] << 8 | rgb[:, 2]
+
+    def _prepare(self, yaw: float, pitch: float, size: int) -> None:
+        import numpy as np
+        key = (float(yaw), float(pitch), int(size))
+        if key == self._key:
+            return
+        x, y, z, view = self.project(self.triangles, yaw, pitch, size)
+        self._depth = np.full(size * size, -np.inf, dtype=np.float32)
+        self._ids = np.full(size * size, -1, dtype=np.int32)
+        self._light = self._shade(view)
+        _rasterize(x, y, z, size, self._depth, self._ids, 0)
+        self._key = key
+
+    def faces(self, yaw: float, pitch: float, size: int):
+        """The face number under each pixel, or -1 for the background."""
+        self._prepare(yaw, pitch, size)
+        return self._ids.reshape(size, size)
+
+    def pick(self, yaw: float, pitch: float, size: int, px: float, py: float):
+        """The nearest (face number, 3D point) under a pixel, or None."""
+        import numpy as np
+        x, y, z, _view = self.project(self.triangles, yaw, pitch, size)
+        ax, ay = x[:, 1] - x[:, 0], y[:, 1] - y[:, 0]
+        bx, by = x[:, 2] - x[:, 0], y[:, 2] - y[:, 0]
+        cx, cy = px - x[:, 0], py - y[:, 0]
+        area = ax * by - bx * ay
+        solid = np.abs(area) > 1e-12
+        area = np.where(solid, area, 1.0)
+        w1 = (cx * by - bx * cy) / area
+        w2 = (ax * cy - cx * ay) / area
+        weights = np.stack([1.0 - w1 - w2, w1, w2], axis=1)
+        inside = np.where(solid & (weights >= 0).all(axis=1))[0]
+        if not len(inside):
+            return None
+        face = int(inside[np.argmax((weights[inside] * z[inside]).sum(axis=1))])
+        return face, weights[face] @ self.triangles[face]
+
+    def render(self, yaw: float, pitch: float, size: int, face_colors=None,
+               markers=None, background: int = MESH_BACKGROUND):
+        """A (size, size) picture of 0xFFRRGGBB pixels."""
+        import numpy as np
+        self._prepare(yaw, pitch, size)
+        if face_colors is None:
+            face_colors = np.full((len(self.triangles), 3), MESH_GRAY)
+        # The background is the last entry because its face number is -1.
+        palette = [self._pack(np.asarray(face_colors) * self._light[:, None])]
+        ids = self._ids
+        shapes = [(marker, _marker_triangles(marker)) for marker in markers or []]
+        shapes = [(marker, tris) for marker, tris in shapes if tris is not None]
+        if shapes:
+            ids, depth = ids.copy(), self._depth.copy()
+            total = len(self.triangles)
+            for marker, tris in shapes:
+                x, y, z, view = self.project(tris, yaw, pitch, size)
+                _rasterize(x, y, z, size, depth, ids, total)
+                total += len(tris)
+                color = np.array(marker.get("color") or (0.80, 0.82, 0.88))
+                palette.append(self._pack(color * self._shade(view)[:, None]))
+        palette.append(np.array([background]))
+        table = np.concatenate(palette).astype(np.uint32)
+        return table[ids].reshape(size, size)
+
+
+def render_mesh_preview(mesh_path: str | Path, out_path: str | Path,
+                        size: int = 640, yaw: float = 35.0,
+                        pitch: float = -22.0, root=None, timeout: int = 900,
+                        triangles=None) -> Path:
+    """Save a smooth gray picture of a mesh (.obj, .stl, .pskx or /Game/)."""
     import numpy as np
     from PIL import Image
-    tri = triangles if triangles is not None else load_mesh_triangles(
-        mesh_path, root, timeout)
-    if not len(tri):
-        raise ValueError("The mesh has no triangles to preview.")
-    base = np.asarray(tri, dtype=np.float64)
-    flat = base.reshape(-1, 3)
-    lo, hi = flat.min(0), flat.max(0)
-    center = (lo + hi) / 2.0
-    extent = max(float((hi - lo).max()), 1e-6)
-    scale = 0.86 * size / extent
-    ang = np.radians(float(yaw))
-    rz = np.array([[np.cos(ang), -np.sin(ang), 0],
-                   [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
-    tilt = np.radians(float(pitch))
-    rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
-                   [0, np.sin(tilt), np.cos(tilt)]])
-
-    zmin, zmax = float(flat[:, 2].min()), float(flat[:, 2].max())
-    height = max(zmax - zmin, 1e-6)
-    blend = 0.06 * height
-    cent_z = base[:, :, 2].mean(axis=1)
-    t = np.clip((cent_z - (zmin + split * height)) / blend + 0.5, 0, 1)
-    low = np.array(low_color, dtype=np.float64)
-    high = np.array(high_color, dtype=np.float64)
-    colors = low[None, :] * (1 - t)[:, None] + high[None, :] * t[:, None]
-    if face_colors is not None:
-        colors = np.asarray(face_colors, dtype=np.float64)
-        if colors.shape != (len(base), 3):
-            colors = np.resize(colors, (len(base), 3))
-
-    parts = [base]
-    color_parts = [colors]
-    for marker in markers or []:
-        marker_tris = _marker_triangles(marker)
-        if marker_tris is None or not len(marker_tris):
-            continue
-        parts.append(marker_tris)
-        marker_color = np.asarray(
-            (marker.get("color") if isinstance(marker, dict) else None)
-            or (0.80, 0.82, 0.88), dtype=np.float64)
-        color_parts.append(np.tile(marker_color, (len(marker_tris), 1)))
-    tri = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)
-    colors = (color_parts[0] if len(color_parts) == 1
-              else np.concatenate(color_parts, axis=0))
-    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
-
-    light = np.array([0.35, -0.55, 0.75])
-    light /= np.linalg.norm(light)
-    normals = np.cross(view[:, 1] - view[:, 0], view[:, 2] - view[:, 0])
-    lengths = np.linalg.norm(normals, axis=1)
-    lengths[lengths == 0] = 1e-9
-    shade = 0.35 + 0.65 * np.clip((normals / lengths[:, None]) @ light, 0, 1)
-    colors = np.clip(colors * shade[:, None], 0, 1)
-
-    px_x = view[:, :, 0] * scale + size / 2.0
-    px_y = -view[:, :, 2] * scale + size / 2.0
-    depth = view[:, :, 1]
-    order = np.argsort(depth.mean(axis=1))[::-1]
-    image = np.full((size, size, 3), 0.10, dtype=np.float64)
-    image[:, :, 1] = 0.11
-    image[:, :, 2] = 0.13
-    zbuf = np.full((size, size), -1e18)
-    for index in order:
-        xs, ys, zs = px_x[index], px_y[index], depth[index]
-        x0 = int(max(0, np.floor(xs.min())))
-        x1 = int(min(size - 1, np.ceil(xs.max())))
-        y0 = int(max(0, np.floor(ys.min())))
-        y1 = int(min(size - 1, np.ceil(ys.max())))
-        if x1 < x0 or y1 < y0:
-            continue
-        gx, gy = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
-        area = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (xs[2] - xs[0]) * (ys[1] - ys[0])
-        if abs(area) < 1e-9:
-            continue
-        w0 = ((xs[1] - gx) * (ys[2] - gy) - (xs[2] - gx) * (ys[1] - gy)) / area
-        w1 = ((xs[2] - gx) * (ys[0] - gy) - (xs[0] - gx) * (ys[2] - gy)) / area
-        w2 = 1 - w0 - w1
-        inside = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
-        if not inside.any():
-            continue
-        zz = w0 * zs[0] + w1 * zs[1] + w2 * zs[2]
-        window = zbuf[y0:y1 + 1, x0:x1 + 1]
-        hit = inside & (zz > window)
-        if not hit.any():
-            continue
-        window[hit] = zz[hit]
-        image[y0:y1 + 1, x0:x1 + 1][hit] = colors[index]
+    view = MeshView(triangles if triangles is not None
+                    else load_mesh_triangles(mesh_path, root, timeout))
+    pixels = view.render(yaw, pitch, size * 2)
+    rgb = np.stack([pixels >> shift & 255 for shift in (16, 8, 0)], axis=2)
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray((image * 255).astype("uint8")).save(destination)
+    Image.fromarray(rgb.astype(np.uint8)).resize(
+        (size, size), Image.Resampling.BOX).save(destination)
     return destination
-
-
-def pick_mesh_triangle(triangles, size: int, yaw: float, pitch: float,
-                       px: float, py: float):
-    """Return (triangle_index, point) under a screen pixel, or None.
-
-    Mirrors the orthographic projection in ``render_mesh_preview`` so a click in
-    the rendered view maps back to the mesh. Nearest surface wins.
-    """
-    import numpy as np
-    tri = np.asarray(triangles, dtype=np.float64)
-    if tri.size == 0:
-        return None
-    flat = tri.reshape(-1, 3)
-    lo, hi = flat.min(0), flat.max(0)
-    center = (lo + hi) / 2.0
-    extent = max(float((hi - lo).max()), 1e-6)
-    scale = 0.86 * size / extent
-    ang = np.radians(float(yaw))
-    rz = np.array([[np.cos(ang), -np.sin(ang), 0],
-                   [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
-    tilt = np.radians(float(pitch))
-    rx = np.array([[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)],
-                   [0, np.sin(tilt), np.cos(tilt)]])
-    view = ((tri.reshape(-1, 3) - center) @ rz.T @ rx.T).reshape(-1, 3, 3)
-    x = view[:, :, 0] * scale + size / 2.0
-    y = -view[:, :, 2] * scale + size / 2.0
-    depth = view[:, :, 1]
-
-    v0x, v0y = x[:, 1] - x[:, 0], y[:, 1] - y[:, 0]
-    v1x, v1y = x[:, 2] - x[:, 0], y[:, 2] - y[:, 0]
-    v2x, v2y = px - x[:, 0], py - y[:, 0]
-    den = v0x * v1y - v1x * v0y
-    safe = np.abs(den) > 1e-12
-    den = np.where(safe, den, 1.0)
-    w1 = (v2x * v1y - v1x * v2y) / den
-    w2 = (v0x * v2y - v2x * v0y) / den
-    w0 = 1.0 - w1 - w2
-    inside = safe & (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
-    if not inside.any():
-        return None
-    idx = np.where(inside)[0]
-    zz = w0[idx] * depth[idx, 0] + w1[idx] * depth[idx, 1] + w2[idx] * depth[idx, 2]
-    best = int(idx[int(np.argmax(zz))])
-    bw0, bw1, bw2 = float(w0[best]), float(w1[best]), float(w2[best])
-    point = bw0 * tri[best, 0] + bw1 * tri[best, 1] + bw2 * tri[best, 2]
-    return best, point
 
 
 def prune_staged_icons(workspace_path: str | Path, used_object_paths,
