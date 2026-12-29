@@ -76,6 +76,33 @@ class BuiltItemTests(unittest.TestCase):
         # Only the game's character finds its power part this way.
         self.assertNotIn(b"ActorPowerComponent", names)
 
+    def test_variables_and_a_timer_build_into_the_item(self):
+        names = self.finish({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "setvar", "var_name": "Count",
+                 "var_type": "float"},
+                {"id": 3, "kind": "math", "op": "add"},
+                {"id": 4, "kind": "getvar", "var_name": "Count",
+                 "var_type": "float"},
+                {"id": 5, "kind": "constant", "const_type": "int",
+                 "const_value": "1"},
+                {"id": 6, "kind": "timer", "seconds": "2"},
+                {"id": 7, "kind": "setvar", "var_name": "Ready",
+                 "var_type": "bool"},
+                {"id": 8, "kind": "constant", "const_type": "bool",
+                 "const_value": "true"}],
+            "edges": [
+                {"from": [1, "exec"], "to": [2, "exec"]},
+                {"from": [3, "value"], "to": [2, "value"]},
+                {"from": [4, "value"], "to": [3, "a"]},
+                {"from": [5, "value"], "to": [3, "b"]},
+                {"from": [6, "exec"], "to": [7, "exec"]},
+                {"from": [8, "value"], "to": [7, "value"]}]})
+        for name in (b"AOYVar_count", b"AOYVar_ready", b"AOYTimer6",
+                     b"GetWorldDeltaSeconds"):
+            self.assertIn(name, names)
+
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"
         core._write_item_settings(lamp, {"side": "right"})
@@ -101,6 +128,36 @@ class BuiltItemTests(unittest.TestCase):
             shutil.copy2(DATA / name, items / name.replace("Old", "Lamp"))
         with self.assertRaisesRegex(ValueError, "^Lamp: .*Rebuild All"):
             core._refuse_crashing_items(self.folder)
+
+
+SNAILS = (core.get_extracted_game_path(None) / "Astro" / "Content"
+          / "Items" / "Snails")
+
+
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+@unittest.skipUnless((SNAILS / "ShellSnail_Atrox_IT.uasset").is_file(),
+                     "needs the extracted game files")
+class InheritedIconTests(unittest.TestCase):
+    def test_an_item_without_its_own_icon_inherits_its_parents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            snails = folder / "Astro" / "Content" / "Items" / "Snails"
+            snails.mkdir(parents=True)
+            for name in ("ShellSnail_BASE_IT", "ShellSnail_Atrox_IT"):
+                for ext in (".uasset", ".uexp"):
+                    shutil.copy2(SNAILS / f"{name}{ext}", snails / f"{name}{ext}")
+            listing = folder / "list.json"
+            listing.write_text(
+                json.dumps([str(snails / "ShellSnail_Atrox_IT.uasset")]),
+                encoding="utf-8")
+            item = core._aoytrade_json(
+                "item-scan", folder / "Astro" / "Content",
+                listing)["items"][0]
+        self.assertTrue(item["has_icon"])
+        self.assertEqual(
+            item["icon_path"],
+            "/Game/UI/Textures/Icons/Items/ui_icon_item_shell/"
+            "ui_icon_item_shell")
 
 
 if __name__ == "__main__":

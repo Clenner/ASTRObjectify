@@ -54,6 +54,25 @@ def _sorted(entries) -> list[dict]:
 
 def model_choices(data: dict) -> list[dict]:
     owners = _owners(data, "catalog_mesh")
+
+    def picture_for(path: str) -> str:
+        item = owners.get(path)
+        if item is not None and item.get("icon_path"):
+            return str(item.get("icon_path") or "")
+        # A model with no item of its own (for example Plant Hazard C) can
+        # borrow the picture of its family, like Plant Hazard A.
+        leaf = path.rstrip("/").rsplit("/", 1)[-1]
+        base = re.sub(r"(_[A-Za-z]|_\d+)$", "", leaf)
+        if base == leaf:
+            return ""
+        for key in sorted(owners):
+            other = key.rstrip("/").rsplit("/", 1)[-1]
+            if other == base or other.startswith(base + "_"):
+                icon = str(owners[key].get("icon_path") or "")
+                if icon:
+                    return icon
+        return ""
+
     entries = []
     for mesh in data.get("meshes") or []:
         path = str(mesh.get("path") or "")
@@ -63,7 +82,7 @@ def model_choices(data: dict) -> list[dict]:
                      _plain_name(str(mesh.get("label") or mesh.get("name")
                                      or "Model"))),
             "value": path,
-            "picture": str(item.get("icon_path") or "") if item else ""})
+            "picture": picture_for(path)})
     return _sorted(entries)
 
 

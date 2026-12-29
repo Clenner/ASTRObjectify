@@ -517,6 +517,9 @@ every other item. Double-click an item to open it in the editor again.</p>
 Items without a catalog entry cannot have a page, place or catalog model,
 so those fields are greyed out for them. Stack size and mass are not
 editable.</p>
+<p><b>Advanced &rarr; Render All Previews</b> gets every game picture and
+model ready ahead of time, so the model and icon pickers show their pictures
+right away. AOY also gets them ready as you browse, so this is optional.</p>
 
 <h3>Creating a new item</h3>
 <ol>
@@ -540,12 +543,17 @@ editable.</p>
       In <b>Logic</b>, drag from a right-side pin to a left-side pin to
       connect nodes: white arrow pins are the order actions happen in, and
       coloured round pins are values. Start from <b>On Use</b> (when the player
-      uses the item) or <b>On Tick</b> (every frame; its <b>dt</b> pin gives
-      seconds since the last frame). Plug a <b>Text</b> into <b>On Use</b> to
-      change the word USE, and a <b>Key</b> to change which key or mouse button
-      it waits for. The <b>IO</b> node uses the IO you pick: a cable plug can
-      give or take the <b>Amount</b> plugged into it per second, and tells you how
-      much is available. All cable plugs on one item share the same power.
+      uses the item), <b>On Tick</b> (every frame; its <b>dt</b> pin gives
+      seconds since the last frame) or <b>Timer</b> (runs the nodes after it
+      every few seconds; type how many seconds in its box). Plug a <b>Text</b>
+      into <b>On Use</b> to change the word USE, and a <b>Key</b> to change
+      which key or mouse button it waits for. The <b>IO</b> node uses the IO you
+      pick: a cable plug can give or take the <b>Amount</b> plugged into it per
+      second, and tells you how much is available. All cable plugs on one item
+      share the same power. <b>Set Variable</b> saves a value under a name you
+      type (pick <b>Number (decimal)</b> or <b>True / False</b>), and
+      <b>Get Variable</b> reads it back anywhere in the logic; names are not
+      case sensitive.
       To remove a wire, right-click it or drag it off its left-side pin.
       <b>If</b> picks one of two things: while its <b>Check</b> is true, it
       passes on what is plugged into <b>True</b>, otherwise what is plugged
@@ -801,6 +809,8 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogNewFolder)
         add_action(self.advanced_menu, "Edit Item...", self.edit_items,
                    QStyle.SP_FileDialogContentsView)
+        add_action(self.advanced_menu, "Render All Previews",
+                   self.render_all_previews, QStyle.SP_BrowserReload)
 
         self.view_menu = self.menuBar().addMenu("View")
         self.appearance_action = add_action(
@@ -5452,6 +5462,36 @@ class AOYWindow(QMainWindow):
                 "All your items are rebuilt and your recipes are saved "
                 "again.\n\n"
                 "Use File > Export... to try them in the game.")
+
+    def render_all_previews(self) -> None:
+        """Get every catalog picture and model ready ahead of time."""
+        def work(say):
+            done = {"count": 0}
+
+            def tick(_path):
+                done["count"] += 1
+                say(f"Getting pictures ready... {done['count']} done")
+
+            return core.render_all_previews(self.active_mod, progress=tick)
+
+        try:
+            result = loading.run(
+                self, "Getting all the game's pictures ready...", work,
+                talks=True)
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Render Previews", str(exc))
+            return
+        rendered = int(result.get("rendered") or 0)
+        skipped = int(result.get("skipped") or 0)
+        if skipped:
+            QMessageBox.warning(
+                self, "Render All Previews",
+                f"{rendered} picture(s) are ready, but {skipped} could not "
+                "be made.")
+        else:
+            QMessageBox.information(
+                self, "Render All Previews",
+                f"All {rendered} game pictures are ready.")
 
     def _item_builder(self, item_id: str | None = None) -> None:
         """Create a custom item, or edit one that already exists."""

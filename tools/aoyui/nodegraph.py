@@ -5,8 +5,8 @@ White arrow pins carry "do this next" order; coloured round pins carry values
 (numbers, true/false, text).  The graph compiles into the JSON body that
 ``AOYTrade bp-add-function`` turns into Kismet bytecode.
 
-Only Astroneer item logic is offered: two events (On Use / On Tick) and a
-handful of friendly action and value nodes.
+Only Astroneer item logic is offered: On Use, On Tick and Timer events plus
+a handful of friendly action and value nodes (including saved variables).
 """
 import sys
 
@@ -19,7 +19,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGraphicsItem,
     QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget,
 )
 
 NODE_W = 236.0
@@ -37,6 +37,8 @@ CATALOG = (
          "label": "On Use — when the player presses USE on this item"},
         {"kind": "event", "event": "tick",
          "label": "On Tick — every frame (gives dt, seconds since last frame)"},
+        {"kind": "timer",
+         "label": "Timer — run something every few seconds"},
     )),
     ("Actions — things the item does", (
         {"kind": "if", "label": "If — pick one of two things with a true/false"},
@@ -45,6 +47,8 @@ CATALOG = (
          "label": "Toggle — switch between on and off each time it runs"},
         {"kind": "io",
          "label": "IO — use one of this item's IOs, such as a cable plug"},
+        {"kind": "setvar",
+         "label": "Set Variable — remember a number or true/false"},
     )),
     ("Values — numbers, text, keys and true/false", (
         {"kind": "constant",
@@ -52,6 +56,8 @@ CATALOG = (
         {"kind": "math", "label": "Math — add, subtract, multiply, divide"},
         {"kind": "cmp", "label": "Compare — bigger / smaller / equal?"},
         {"kind": "bool", "label": "Logic — AND / OR / XOR / NOT"},
+        {"kind": "getvar",
+         "label": "Get Variable — read a saved number or true/false"},
     )),
 )
 
@@ -78,6 +84,9 @@ KINDS = {
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
+    "timer": ("Timer", [], ["exec"], "#b03a2e"),
+    "setvar": ("Set Variable", ["exec", "value"], ["exec"], "#2e6f8f"),
+    "getvar": ("Get Variable", [], ["value"], "#2a9d8f"),
 }
 
 # Port definitions per kind: (name, label, pin_kind).
@@ -111,6 +120,11 @@ PORT_LAYOUT = {
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
            [("bool", "Result (true/false)", "bool")]),
     "not": ([("a", "A", "bool")], [("bool", "Result (true/false)", "bool")]),
+    "timer": ([("every", "Every (seconds)", "number")],
+              [("exec", "", "exec")]),
+    "setvar": ([("exec", "", "exec"), ("value", "Value", "dynamic")],
+               [("exec", "", "exec")]),
+    "getvar": ([], [("value", "Value", "dynamic")]),
 }
 
 # kind -> embedded control type
@@ -121,6 +135,9 @@ CONTROLS = {
     "cmp": "cmp",
     "io": "io",
     "toggle": "toggle",
+    "setvar": "variable",
+    "getvar": "variable",
+    "timer": "timer",
 }
 
 PIN_COLORS = {
@@ -201,6 +218,22 @@ HELP = {
     "not": (
         "Not",
         "Old logic node kept for compatibility; use Logic instead."),
+    "timer": (
+        "Timer",
+        "Runs the white arrow every few seconds while the item is in the "
+        "world. Type the seconds in the Every box (5 by default), or plug a "
+        "number into the Every pin to use that instead."),
+    "setvar": (
+        "Set Variable",
+        "Remembers a number or a true/false value on this item under a name "
+        "you type. Pick Number or True/False, type a name like Count or "
+        "Ready, and plug a matching value into Value. Give each thing you "
+        "remember a different name."),
+    "getvar": (
+        "Get Variable",
+        "Reads back what a Set Variable node saved under the same name. "
+        "Pick the same Number or True/False type. Before anything sets it, "
+        "a number is 0 and true/false is false."),
 }
 
 DEFAULT_HELP = (
@@ -473,6 +506,7 @@ class NodeItem(QGraphicsObject):
         " border:1px solid #2b3f68; border-radius:5px; padding:2px 4px;"
         " font-size:12px; min-height:0; }"
         " QComboBox::drop-down { border:none; width:18px; }"
+        " QLabel { color:#cfd5e2; background:transparent; font-size:12px; }"
         " QCheckBox { color:#eef1f7; background:transparent; font-size:12px; }")
 
     def __init__(self, kind, node_id, event="use"):
@@ -499,6 +533,12 @@ class NodeItem(QGraphicsObject):
         self.start_combo = None
         self.io_combo = None
         self.mode_combo = None
+        self.var_name = ""
+        self.var_type = "float"
+        self.timer_value = "5"
+        self.name_edit = None
+        self.var_type_combo = None
+        self.seconds_edit = None
         self.ios = []
         self.dialog = None
         self._hover = False
@@ -527,6 +567,8 @@ class NodeItem(QGraphicsObject):
             "bool": 1,
             "cmp": 1,
             "toggle": 2,
+            "variable": 2,
+            "timer": 1,
         }.get(self.control, 0)
         self.controls_top = (self.port_top + self.row_count * ROW_H
                              + (6.0 if control_rows else 0.0))
@@ -637,6 +679,43 @@ class NodeItem(QGraphicsObject):
             self.mode_combo.currentIndexChanged.connect(self._pins_changed)
             self._add_control(scene, self.mode_combo, 10, self._row_y(1), w)
             self._show_io_type()
+        elif self.control == "variable":
+            self.name_edit = QLineEdit(self.var_name)
+            self.name_edit.setPlaceholderText("Name, like Count or Ready")
+            self.name_edit.setToolTip(
+                "Set and Get Variable nodes with the same name share one "
+                "value.")
+            self.var_type_combo = NodeCombo()
+            self.var_type_combo.addItem("Number (decimal)", "float")
+            self.var_type_combo.addItem("True / False", "bool")
+            self.var_type_combo.setCurrentIndex(max(
+                0, self.var_type_combo.findData(self.var_type)))
+            self.var_type_combo.currentIndexChanged.connect(
+                self._variable_type_changed)
+            self._add_control(scene, self.name_edit, 10, self._row_y(0), w)
+            self._add_control(scene, self.var_type_combo, 10,
+                              self._row_y(1), w)
+            self._variable_type_changed()
+        elif self.control == "timer":
+            box = QWidget()
+            row = QHBoxLayout(box)
+            row.setContentsMargins(2, 0, 2, 0)
+            row.setSpacing(4)
+            row.addWidget(QLabel("Every"))
+            self.seconds_edit = QLineEdit(self.timer_value)
+            self.seconds_edit.setPlaceholderText("5")
+            self.seconds_edit.setAlignment(Qt.AlignRight)
+            self.seconds_edit.setToolTip(
+                "How many seconds between runs. Must be more than 0.")
+            row.addWidget(self.seconds_edit, 1)
+            row.addWidget(QLabel("seconds"))
+            self._add_control(scene, box, 10, self._row_y(0), w)
+
+    def _variable_type_changed(self, *_args):
+        if self.var_type_combo is None:
+            return
+        self.var_type = str(self.var_type_combo.currentData() or "float")
+        self._pins_changed()
 
     def _build_io_widget(self, scene, row):
         if self.io_combo is not None:
@@ -782,6 +861,16 @@ class NodeItem(QGraphicsObject):
         if self.control == "io":
             return {"io_id": self.current_io_id(),
                     "io_mode": self.mode_combo.currentData()}
+        if self.control == "variable":
+            name = (self.name_edit.text() if self.name_edit is not None
+                    else self.var_name)
+            kind = (self.var_type_combo.currentData()
+                    if self.var_type_combo is not None else self.var_type)
+            return {"var_name": name, "var_type": str(kind or "float")}
+        if self.control == "timer":
+            seconds = (self.seconds_edit.text()
+                       if self.seconds_edit is not None else self.timer_value)
+            return {"seconds": seconds}
         return {}
 
     def restore_controls(self, data):
@@ -821,6 +910,22 @@ class NodeItem(QGraphicsObject):
             if self.mode_combo is not None:
                 self.mode_combo.setCurrentIndex(max(
                     0, self.mode_combo.findData(self.io_mode)))
+        elif self.control == "variable":
+            self.var_name = str(data.get("var_name") or "")
+            self.var_type = ("bool" if str(data.get("var_type")) == "bool"
+                             else "float")
+            if self.name_edit is not None:
+                self.name_edit.setText(self.var_name)
+            if self.var_type_combo is not None:
+                self.var_type_combo.blockSignals(True)
+                self.var_type_combo.setCurrentIndex(max(
+                    0, self.var_type_combo.findData(self.var_type)))
+                self.var_type_combo.blockSignals(False)
+        elif self.control == "timer":
+            raw = data.get("seconds")
+            self.timer_value = str("5" if raw is None else raw)
+            if self.seconds_edit is not None:
+                self.seconds_edit.setText(self.timer_value)
         self._pins_changed()
 
     # ---- pin helpers ------------------------------------------------
@@ -835,6 +940,10 @@ class NodeItem(QGraphicsObject):
             return port.pin_kind
         if self.kind == "constant" and self.type_combo is not None:
             return str(self.type_combo.currentData() or "int")
+        if self.kind in ("setvar", "getvar") and port.name == "value":
+            kind = (self.var_type_combo.currentData()
+                    if self.var_type_combo is not None else self.var_type)
+            return "bool" if str(kind) == "bool" else "float"
         if self.kind == "cmp":
             return "number" if port.is_input else "bool"
         return "dynamic"

@@ -333,6 +333,30 @@ class BuilderTests(unittest.TestCase):
             for i in range(2)))
         picker.close()
 
+    def test_a_model_without_its_own_item_borrows_a_family_picture(self):
+        plant = "/Game/TestContent/Content/PlantIcons/"
+        data = {
+            "items": [{
+                "display_name": "Seed", "internal_name": "Seed",
+                "asset_rel": "Astro/Content/Seed.uasset", "icon_path": ICON,
+                "catalog_mesh": plant + "Catalog_Icon_Plant_Hazard/"
+                                        "Catalog_Icon_Plant_Hazard"}],
+            "meshes": [
+                {"label": "Plant Hazard A",
+                 "path": plant + "Catalog_Icon_Plant_Hazard_A/"
+                                 "Catalog_Icon_Plant_Hazard_A"},
+                {"label": "Plant Hazard C",
+                 "path": plant + "Catalog_Icon_Plant_Hazard_C/"
+                                 "Catalog_Icon_Plant_Hazard_C"},
+                {"label": "Unrelated Thing",
+                 "path": plant + "Catalog_Icon_Unrelated/"
+                                 "Catalog_Icon_Unrelated"}],
+            "icons": [],
+        }
+        entries = {e["name"]: e for e in itembuilder.model_choices(data)}
+        self.assertEqual(entries["Plant Hazard C"]["picture"], ICON)
+        self.assertEqual(entries["Unrelated Thing"]["picture"], "")
+
 
 class WindowTests(unittest.TestCase):
     def setUp(self):

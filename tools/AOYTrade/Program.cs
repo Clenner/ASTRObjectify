@@ -372,6 +372,53 @@ if (command == "item-scan")
     }
 
     var scanCache = new Dictionary<string, FStringTable?>();
+    var parentAssets = new Dictionary<string, UAsset?>(StringComparer.OrdinalIgnoreCase);
+    string? ContentFileFor(string objectPath)
+    {
+        if (!objectPath.StartsWith("/Game/", StringComparison.Ordinal))
+            return null;
+        var bits = objectPath.Substring("/Game/".Length)
+            .Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (bits.Count == 0) return null;
+        int dot = bits[^1].IndexOf('.');
+        if (dot >= 0) bits[^1] = bits[^1][..dot];
+        if (bits.Count >= 2 && bits[^1] == bits[^2]) bits.RemoveAt(bits.Count - 1);
+        if (bits.Count == 0) return null;
+        return Path.Combine(new[] { path }.Concat(bits).ToArray()) + ".uasset";
+    }
+    // Shells and the crafted Fault Finder inherit their icon from a parent
+    // class instead of setting WidgetIcon on their own default object.
+    (string iconPath, string iconName)? FindInheritedIcon(UAsset start)
+    {
+        UAsset current = start;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int depth = 0; depth < 12; depth++)
+        {
+            var cls = current.Exports.OfType<ClassExport>().FirstOrDefault();
+            int superRef = cls?.SuperStruct?.Index ?? 0;
+            if (superRef >= 0) break;
+            string? superFile = ContentFileFor(ImportObjectPath(current, superRef));
+            if (superFile == null || !seen.Add(superFile)) break;
+            if (!parentAssets.TryGetValue(superFile, out var parent))
+            {
+                try
+                {
+                    parent = File.Exists(superFile)
+                        ? new UAsset(superFile, EngineVersion.VER_UE4_27) : null;
+                }
+                catch { parent = null; }
+                parentAssets[superFile] = parent;
+            }
+            if (parent == null) break;
+            var parentCdo = FindItemPropertiesExport(parent);
+            var iconProp = parentCdo?.Data?.OfType<ObjectPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == "WidgetIcon");
+            if (iconProp != null)
+                return ResolveObjectRef(parent, iconProp.Value.Index);
+            current = parent;
+        }
+        return null;
+    }
     var scanItems = new List<object>();
     foreach (var file in scanFiles)
     {
@@ -409,6 +456,16 @@ if (command == "item-scan")
                     hasSquare = true;
                     square = sb.Value;
                 }
+            }
+        }
+        if (!hasIcon)
+        {
+            var inherited = FindInheritedIcon(itemAsset);
+            if (inherited != null)
+            {
+                hasIcon = true;
+                iconPath = inherited.Value.iconPath;
+                iconName = inherited.Value.iconName;
             }
         }
         string className = itemAsset.Exports.OfType<ClassExport>()
@@ -5355,6 +5412,11 @@ if (command == "bp-add-function")
             Parameters = parameters,
         };
 
+    UAssetAPI.Kismet.Bytecode.KismetExpression DeltaSeconds()
+        => PureCall("/Script/Engine", "GameplayStatics",
+            "GetWorldDeltaSeconds",
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
+
     // The item's own power part, reached by name like the game's machines do.
     UAssetAPI.Kismet.Bytecode.KismetExpression PowerComponent()
         => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
@@ -5640,17 +5702,7 @@ if (command == "bp-add-function")
                 BuildExpr(expr.GetProperty("b")));
         }
         if (expr.TryGetProperty("dt", out _))
-        {
-            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
-            {
-                StackNode = new FPackageIndex(EnsureFunctionImport(
-                    "/Script/Engine", "GameplayStatics", "GetWorldDeltaSeconds")),
-                Parameters = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
-                {
-                    new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self(),
-                },
-            };
-        }
+            return DeltaSeconds();
         // The value itself while the condition is true, otherwise an empty one.
         if (expr.TryGetProperty("only_if", out var onlyIf))
         {
@@ -5678,6 +5730,12 @@ if (command == "bp-add-function")
         }
         if (expr.TryGetProperty("toggled", out var toggled))
             return Switch(toggled.GetString()!);
+        if (expr.TryGetProperty("var", out var varName))
+        {
+            string name = varName.GetString()!;
+            return ExprType(expr) == "bool"
+                ? Switch(name) : PowerNumber(name, true);
+        }
         if (expr.TryGetProperty("local_player", out _))
             return PureCall("/Script/Engine", "KismetSystemLibrary", "IsValid",
                 LocalPlayer());
@@ -5748,6 +5806,14 @@ if (command == "bp-add-function")
                 };
             }
             bool useFloat = operand == "float";
+            if (useFloat)
+            {
+                // A whole number next to a decimal one counts as decimal too.
+                if (ExprType(expr.GetProperty("a")) == "int")
+                    a = MathCall("Conv_IntToFloat", a);
+                if (ExprType(expr.GetProperty("b")) == "int")
+                    b = MathCall("Conv_IntToFloat", b);
+            }
             string name = op switch
             {
                 "gt" => useFloat ? "Greater_FloatFloat" : "Greater_IntInt",
@@ -5863,6 +5929,62 @@ if (command == "bp-add-function")
                     VariableExpression = Switch(setName.GetString()!),
                     AssignmentExpression = BuildExpr(op.GetProperty("value")),
                 });
+            }
+            else if (op.TryGetProperty("set_var", out var varSet))
+            {
+                string name = varSet.GetString()!;
+                var value = BuildExpr(op.GetProperty("value"));
+                if (op.TryGetProperty("type", out var varType)
+                    && (varType.GetString() ?? "") == "bool")
+                {
+                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                    {
+                        VariableExpression = Switch(name),
+                        AssignmentExpression = value,
+                    });
+                }
+                else
+                {
+                    if (ExprType(op.GetProperty("value")) == "int")
+                        value = MathCall("Conv_IntToFloat", value);
+                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+                    {
+                        Value = Pointer(classIndex, name),
+                        Variable = PowerNumber(name, true),
+                        Expression = value,
+                    });
+                }
+            }
+            else if (op.TryGetProperty("timer", out var timerName))
+            {
+                string name = timerName.GetString()!;
+                // Seconds are counted on the item itself.
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+                {
+                    Value = Pointer(classIndex, name),
+                    Variable = PowerNumber(name, false),
+                    Expression = MathCall("Add_FloatFloat",
+                        PowerNumber(name, false), DeltaSeconds()),
+                });
+                var seconds = BuildExpr(op.GetProperty("seconds"));
+                if (ExprType(op.GetProperty("seconds")) == "int")
+                    seconds = MathCall("Conv_IntToFloat", seconds);
+                var tick = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+                {
+                    BooleanExpression = MathCall("GreaterEqual_FloatFloat",
+                        PowerNumber(name, false), seconds),
+                };
+                body.Add(tick);
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+                {
+                    Value = Pointer(classIndex, name),
+                    Variable = PowerNumber(name, false),
+                    Expression = MathCall("Subtract_FloatFloat",
+                        PowerNumber(name, false), seconds),
+                });
+                if (op.TryGetProperty("then", out var thenOps))
+                    EmitOps(thenOps);
+                jumps.Add((tick, body.Count));
             }
             else if (op.TryGetProperty("prompt", out var promptNumber))
             {
@@ -6569,6 +6691,10 @@ if (command == "bp-bind-signal")
                  "ComponentPropertyName", "DelegatePropertyName",
                  "FunctionNameToBind", componentPropertyName, propertyName,
                  fnName, "DynamicBindingObjects",
+                 // Property type tags the serializer writes by name.
+                 "ArrayProperty", "StructProperty", "ObjectProperty",
+                 "NameProperty", "BoolProperty", "ByteProperty",
+                 "FloatProperty", "IntProperty",
              })
     {
         asset.AddNameReference(new FString(nm));

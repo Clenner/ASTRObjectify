@@ -3973,6 +3973,14 @@ def write_mission_plan(workspace_path: str | Path, data: dict,
     _write_json(workspace / MISSION_PLAN_FILE, data)
 
 
+def _is_texture_asset(path: Path) -> bool:
+    """True when a cooked package holds a Texture2D, not a material."""
+    try:
+        return b"Default__Texture2D" in path.read_bytes()
+    except OSError:
+        return False
+
+
 def list_mission_icons(root: str | Path | None = None) -> list[dict]:
     """List existing game icon textures as importable object paths."""
     content = (get_extracted_game_path(root) / "Astro" / "Content").resolve()
@@ -3981,6 +3989,8 @@ def list_mission_icons(root: str | Path | None = None) -> list[dict]:
         return []
     icons = []
     for path in sorted(icon_root.rglob("*.uasset"), key=lambda p: str(p).casefold()):
+        if not _is_texture_asset(path):
+            continue
         rel = path.relative_to(content).with_suffix("")
         obj = rel.name
         icons.append({
@@ -4506,6 +4516,58 @@ def _game_rel_from_object_path(object_path: str) -> str:
 def _game_content_file(game_rel: str, root: str | Path | None = None) -> Path:
     extracted = get_extracted_game_path(root)
     return extracted / str(game_rel).replace("\\", "/")
+
+
+def _is_mod_object_path(object_path: str) -> bool:
+    return str(object_path or "").replace("\\", "/").startswith("/Game/Mods/")
+
+
+def _game_object_exists(object_path: str, root=None) -> bool:
+    """Whether a /Game/ asset is in the extracted game files.
+
+    Mod-owned assets live in the workspace, not the extracted game files, so
+    they are given the benefit of the doubt.
+    """
+    text = str(object_path or "").replace("\\", "/").strip()
+    if _is_mod_object_path(text):
+        return True
+    rel = _game_rel_from_object_path(text)
+    return bool(rel) and _game_content_file(rel, root).is_file()
+
+
+def _package_parts(object_path: str) -> list[str]:
+    """The package of a /Game/ object path as path pieces."""
+    parts = [p for p in str(object_path or "").replace("\\", "/").split("/")
+             if p]
+    if not parts:
+        return []
+    if "." in parts[-1]:
+        parts[-1] = parts[-1].split(".", 1)[0]
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        parts = parts[:-1]
+    return parts
+
+
+def _resolve_mesh_object_path(object_path: str, root=None) -> str:
+    """The real mesh for a catalog entry, trying lettered variants.
+
+    A few catalog entries point at an unnumbered mesh name (for example
+    Catalog_Icon_Plant_Hazard) while the game ships the lettered versions
+    (_A, _B, ...). Use the first one that exists so the preview still shows.
+    """
+    text = str(object_path or "").replace("\\", "/").strip()
+    if _game_object_exists(text, root) or _is_mod_object_path(text) \
+            or not text.startswith("/Game/"):
+        return text
+    parts = _package_parts(text)
+    if not parts:
+        return text
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        name = parts[-1] + "_" + letter
+        candidate = "/" + "/".join(parts[:-1] + [name, name])
+        if _game_object_exists(candidate, root):
+            return candidate
+    return text
 
 
 def sync_custom_item_integrator(workspace_path, plan: dict,
@@ -7108,6 +7170,9 @@ NODE_TITLES = {
     "and": "And",
     "or": "Or",
     "not": "Not",
+    "setvar": "Set Variable",
+    "getvar": "Get Variable",
+    "timer": "Timer",
 }
 
 PORT_TITLES = {
@@ -7115,9 +7180,36 @@ PORT_TITLES = {
     "cond": "its Check pin. Plug in something true/false, like a Compare",
     "true": "its True or False pin",
     "amount": "its Amount pin. Plug in a Value set to a number",
+    "value": "its Value pin. Plug in a number or true/false value",
+    "every": "its Every pin. Plug in a number of seconds",
     "a": "pin A",
     "b": "pin B",
 }
+
+MAX_VARIABLE_NAME = 32
+VARIABLE_TYPES = ("float", "bool")
+
+
+def _variable_property(raw_name, title: str) -> str:
+    """The saved property name for a logic variable.
+
+    Names ignore case, and anything that isn't a letter or digit becomes
+    ``_<hex>`` so two names never become the same property.
+    """
+    name = str(raw_name or "").strip()
+    if not name:
+        raise ValueError(
+            f"The {title} node needs a variable name. Type one in its Name "
+            "box.")
+    if len(name) > MAX_VARIABLE_NAME:
+        raise ValueError(
+            f"That variable name is too long. Keep it to "
+            f"{MAX_VARIABLE_NAME} characters or fewer.")
+    encoded = "".join(
+        character if character.isascii() and character.isalnum()
+        else f"_{ord(character):x}"
+        for character in name.lower())
+    return "AOYVar_" + encoded
 
 
 # Every key On Use can wait for: the game's name for it, and what to call it.
@@ -7288,6 +7380,27 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 f"item has no IO with that ID. Add one in the Model tab or "
                 "pick a different IO.")
 
+    variable_types: dict[str, str] = {}
+
+    def variable_info(node):
+        """A variable node's property name, type and typed-in name."""
+        title = title_of(node)
+        name = str(node.get("var_name") or "").strip()
+        prop = _variable_property(name, title)
+        var_type = str(node.get("var_type") or "float").strip().lower()
+        if var_type not in VARIABLE_TYPES:
+            raise ValueError(
+                f"The {title} node's variable '{name}' has an unknown type. "
+                "Pick Number or True/False.")
+        earlier = variable_types.get(prop)
+        if earlier is not None and earlier != var_type:
+            raise ValueError(
+                f"The variable '{name}' is used as both a number and a "
+                "true/false value. Give every Set Variable and Get Variable "
+                "node with that name the same type.")
+        variable_types[prop] = var_type
+        return prop, var_type, name
+
     def plugged_in(node_id, port):
         return any(edge["to"] == [node_id, port] for edge in edges)
 
@@ -7397,6 +7510,9 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                     "type": "int" if amount_type == "int" else "float"}
         if kind == "toggle":
             return {"toggled": f"AOYToggle{node_id}", "type": "bool"}
+        if kind == "getvar":
+            prop, var_type, _name = variable_info(node)
+            return {"var": prop, "type": var_type}
         if kind == "int":
             return {"const": int(node.get("int_value", 1)), "type": "int"}
         if kind == "math":
@@ -7548,6 +7664,19 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return [{"destroy": True}], False
         if kind == "toggle":
             return [{"toggle": f"AOYToggle{node_id}"}], False
+        if kind == "setvar":
+            prop, var_type, name = variable_info(node)
+            value = input_value(node_id, "value")
+            if var_type == "float":
+                if value["type"] not in ("int", "float"):
+                    raise ValueError(
+                        "The Set Variable node needs a number on its Value "
+                        f"pin to match the number variable '{name}'.")
+            elif value["type"] != "bool":
+                raise ValueError(
+                    "The Set Variable node needs a true/false value on its "
+                    f"Value pin to match the true/false variable '{name}'.")
+            return [{"set_var": prop, "type": var_type, "value": value}], False
         if kind in ("io", "output_io"):
             check_io(node)
             power = {
@@ -7558,12 +7687,43 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return [{"power_set": power}], False
         if kind == "call":
             return [{"call": node.get("value")}], True
-        if kind == "event":
+        if kind in ("event", "timer"):
             return [], False
         raise ValueError(
             f"The {title_of(node)} node is not an action, so it can't be "
             "chained after the white arrow pin. Plug value nodes into "
             "value pins (like an If's condition) instead.")
+
+    def timer_seconds(node):
+        """A Timer node's seconds: its Every pin when wired, else its box."""
+        node_id = int(node["id"])
+        if plugged_in(node_id, "every"):
+            seconds = input_value(node_id, "every")
+            if seconds["type"] not in ("int", "float"):
+                raise ValueError(
+                    "The Timer node needs a number of seconds on its Every "
+                    "pin. Plug in a Value set to a number, or leave the pin "
+                    "empty and type the seconds in its box.")
+            if "const" in seconds and seconds["const"] <= 0:
+                raise ValueError(
+                    "The Timer node's Every pin needs a number of seconds "
+                    "more than 0.")
+            return seconds
+        raw = node.get("seconds")
+        text = str("5" if raw is None else raw).strip()
+        try:
+            value = _logic_number(text, "float")
+        except ValueError as exc:
+            raise ValueError(
+                "The Timer node has an invalid number of seconds. Type a "
+                "plain number more than 0, like 5 or 0.5.") from exc
+        if value <= 0:
+            raise ValueError("The Timer node needs more than 0 seconds.")
+        return {"const": value, "type": "float"}
+
+    for node in nodes.values():
+        if node.get("kind") in ("setvar", "getvar"):
+            variable_info(node)
 
     use_events = [node for node in nodes.values()
                   if node.get("kind") == "event"
@@ -7571,16 +7731,25 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     tick_events = [node for node in nodes.values()
                    if node.get("kind") == "event"
                    and _logic_event_type(node) == "tick"]
-    if not use_events and not tick_events:
+    timer_nodes = sorted(
+        (node for node in nodes.values() if node.get("kind") == "timer"),
+        key=lambda item: int(item["id"]))
+    if not use_events and not tick_events and not timer_nodes:
         raise ValueError(
-            "Add an On Use or On Tick node so the logic knows when to run.")
+            "Add an On Use, On Tick or Timer node so the logic knows when "
+            "to run.")
     if len(use_events) > 1:
         raise ValueError("There can only be one On Use node.")
     if len(tick_events) > 1:
         raise ValueError("There can only be one On Tick node.")
     ops = exec_chain([use_events[0]["id"], "exec"]) if use_events else []
-    tick_ops = (exec_chain([tick_events[0]["id"], "exec"])
-                if tick_events else [])
+    timer_ops = [{
+        "timer": f"AOYTimer{int(node['id'])}",
+        "seconds": timer_seconds(node),
+        "then": exec_chain(next_exec(int(node["id"]))),
+    } for node in timer_nodes]
+    tick_ops = timer_ops + (
+        exec_chain([tick_events[0]["id"], "exec"]) if tick_events else [])
 
     def typed_in(ref, wanted, title):
         value = value_expr(ref)
@@ -7922,11 +8091,14 @@ def load_mesh_uvs(mesh_path: str | Path, root=None, timeout: int = 900):
     if text.lower().endswith(".pskx"):
         return _load_pskx_uvs(text)
     if text.startswith("/Game/"):
+        resolved = _resolve_mesh_object_path(text, root)
+        if not _game_object_exists(resolved, root):
+            return None
         try:
-            path = export_mesh_pskx(text, root, timeout)
+            path = export_mesh_pskx(resolved, root, timeout)
         except (OSError, ValueError, FileNotFoundError):
             try:
-                path = _export_object_for_preview(text, root, timeout)
+                path = _export_object_for_preview(resolved, root, timeout)
             except (OSError, ValueError, FileNotFoundError):
                 return None
         if str(path).lower().endswith(".pskx"):
@@ -8114,11 +8286,14 @@ def export_mesh_pskx(object_path: str, root=None, timeout: int = 600) -> Path:
         raise FileNotFoundError("AOYMesh is not installed.")
     cached_dir = _preview_cache_dir() / "pskx"
     cached_dir.mkdir(parents=True, exist_ok=True)
-    key = _preview_cache_key(str(object_path))
-    for existing in cached_dir.glob(key + "*.pskx"):
+    key = _preview_cache_key(_dot_object_path(str(object_path)))
+    out_dir = cached_dir / key
+    if out_dir.is_dir():
+        for existing in sorted(out_dir.rglob("*.pskx")):
+            return existing
+    for existing in sorted(cached_dir.glob(key + "*.pskx")):
         return existing
     content = get_extracted_game_path(root) / "Astro"
-    out_dir = cached_dir / key
     out_dir.mkdir(parents=True, exist_ok=True)
     command = [str(tool), "--content", str(content),
                "--object", _dot_object_path(object_path),
@@ -8381,7 +8556,10 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         thumb = library / (_preview_cache_key(path) + ".png")
         if not thumb.is_file():
             try:
-                source = preview_mesh_path(path, root, timeout)
+                resolved = _resolve_mesh_object_path(path, root)
+                if not _game_object_exists(resolved, root):
+                    raise FileNotFoundError(f"Game model not found: {path}")
+                source = preview_mesh_path(resolved, root, timeout)
                 render_mesh_preview(source, thumb, size=256)
             except (OSError, ValueError, FileNotFoundError) as exc:
                 problems[path] = str(exc)
@@ -8394,16 +8572,14 @@ def build_preview_library(mesh_paths, texture_paths=(), root=None,
         thumb = library / (_texture_cache_key(path) + ".png")
         if not thumb.is_file():
             try:
+                if not _game_object_exists(path, root):
+                    raise FileNotFoundError(f"Game picture not found: {path}")
                 decode_cooked_texture(path, thumb, root)
-            except (OSError, ValueError, FileNotFoundError):
-                # Formats AOY can't decode go through the ModdingKit export
-                # rather than leaving a gap in the library.
-                try:
-                    from shutil import copyfile
-                    copyfile(preview_texture_path(path, root, timeout), thumb)
-                except (OSError, ValueError, FileNotFoundError) as exc:
-                    problems[path] = str(exc)
-                    continue
+            except (OSError, ValueError, FileNotFoundError) as exc:
+                # Materials and formats AOY can't decode are listed as
+                # problems instead of leaving a gap in the library.
+                problems[path] = str(exc)
+                continue
         manifest[path] = str(thumb)
         if progress:
             progress(path)
@@ -8615,10 +8791,13 @@ def preview_mesh_path(mesh_path: str | Path, root=None,
     """A previewable (.obj/.stl) path for a mesh, converting via the kit."""
     text = str(mesh_path or "").strip()
     if text.startswith("/Game/"):
+        resolved = _resolve_mesh_object_path(text, root)
+        if not _game_object_exists(resolved, root):
+            raise FileNotFoundError(f"Game model not found: {text}")
         try:
-            return export_mesh_pskx(text, root, timeout)
+            return export_mesh_pskx(resolved, root, timeout)
         except (OSError, ValueError, FileNotFoundError):
-            return _export_object_for_preview(text, root, timeout)
+            return _export_object_for_preview(resolved, root, timeout)
     path = Path(text)
     suffix = path.suffix.lower()
     if suffix in (".obj", ".stl"):

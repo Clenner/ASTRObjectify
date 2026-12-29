@@ -1471,6 +1471,157 @@ class LogicGraphTests(unittest.TestCase):
             [wire(i, "exec", i + 1, "exec") for i in range(1, count + 1)])
         self.assertEqual(len(body["ops"]), count)
 
+    def test_a_number_variable_remembers_a_value(self):
+        body = self.compile(
+            [node(2, "setvar", var_name="Count", var_type="float"),
+             node(3, "constant", const_type="int", const_value="7")],
+            [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value")])
+        self.assertEqual(body["ops"], [{
+            "set_var": "AOYVar_count", "type": "float",
+            "value": {"const": 7, "type": "int"}}])
+
+    def test_a_number_variable_can_be_read_and_changed(self):
+        body = self.compile(
+            [node(2, "setvar", var_name="Count", var_type="float"),
+             node(3, "math", op="add"),
+             node(4, "getvar", var_name="Count", var_type="float"),
+             node(5, "constant", const_type="int", const_value="1")],
+            [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value"),
+             wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
+        self.assertEqual(body["ops"], [{
+            "set_var": "AOYVar_count", "type": "float",
+            "value": {"math": "add",
+                      "a": {"var": "AOYVar_count", "type": "float"},
+                      "b": {"const": 1, "type": "int"}, "type": "float"}}])
+
+    def test_a_true_false_variable_can_be_set_and_checked(self):
+        body = self.compile(
+            [node(2, "setvar", var_name="Ready", var_type="bool"),
+             node(3, "toggle"), node(4, "if"),
+             node(6, "getvar", var_name="Ready", var_type="bool"),
+             node(7, "destroy")],
+            [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value"),
+             wire(2, "exec", 4, "exec"), wire(6, "value", 4, "cond"),
+             wire(4, "exec", 7, "exec")])
+        self.assertEqual(body["ops"][0], {
+            "set_var": "AOYVar_ready", "type": "bool",
+            "value": {"toggled": "AOYToggle3", "type": "bool"}})
+        self.assertEqual(body["ops"][1]["if"],
+                         {"var": "AOYVar_ready", "type": "bool"})
+
+    def test_variable_names_ignore_case_and_keep_spaces_apart(self):
+        def prop(name):
+            body = self.compile(
+                [node(2, "setvar", var_name=name, var_type="float"),
+                 node(3, "constant", const_type="int", const_value="1")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value")])
+            return body["ops"][0]["set_var"]
+        self.assertEqual(prop("Count"), "AOYVar_count")
+        self.assertEqual(prop(" count "), prop("COUNT"))
+        self.assertEqual(prop("My Count"), "AOYVar_my_20count")
+        self.assertNotEqual(prop("My Count"), prop("My_Count"))
+        self.assertNotEqual(prop("My Count"), prop("MyCount"))
+
+    def test_a_variable_keeps_one_type_across_the_graph(self):
+        with self.assertRaisesRegex(ValueError, "same type"):
+            self.compile(
+                [node(2, "setvar", var_name="Count", var_type="float"),
+                 node(3, "constant", const_type="int", const_value="1"),
+                 node(4, "getvar", var_name="count", var_type="bool"),
+                 node(5, "if"), node(6, "destroy")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value"),
+                 wire(2, "exec", 5, "exec"), wire(4, "value", 5, "cond"),
+                 wire(5, "exec", 6, "exec")])
+
+    def test_set_variable_needs_a_matching_value(self):
+        with self.assertRaisesRegex(ValueError, "Value"):
+            self.compile([node(2, "setvar", var_name="Count")],
+                         [wire(1, "exec", 2, "exec")])
+        for var_type, kind, value in (("float", "bool", "true"),
+                                      ("bool", "int", "1"),
+                                      ("bool", "str", "yes")):
+            with self.subTest(var_type=var_type, kind=kind), \
+                    self.assertRaisesRegex(ValueError, "variable"):
+                self.compile(
+                    [node(2, "setvar", var_name="Thing", var_type=var_type),
+                     node(3, "constant", const_type=kind, const_value=value)],
+                    [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value")])
+
+    def test_a_variable_needs_a_name(self):
+        for name in ("", "   "):
+            with self.subTest(name=name), \
+                    self.assertRaisesRegex(ValueError, "name"):
+                self.compile([node(2, "getvar", var_name=name,
+                                   var_type="float")], [])
+        with self.assertRaisesRegex(ValueError, "too long"):
+            self.compile([node(2, "getvar", var_name="x" * 40,
+                               var_type="float")], [])
+
+    def test_a_timer_runs_its_white_arrow_every_few_seconds(self):
+        body = core.compile_logic_graph({
+            "nodes": [node(1, "timer", seconds="5"), node(2, "destroy")],
+            "edges": [wire(1, "exec", 2, "exec")]}, self.IOS)
+        self.assertEqual(body["ops"], [])
+        self.assertEqual(body["tick_ops"], [{
+            "timer": "AOYTimer1",
+            "seconds": {"const": 5.0, "type": "float"},
+            "then": [{"destroy": True}]}])
+
+    def test_a_timer_can_run_alongside_on_tick_and_on_use(self):
+        body = core.compile_logic_graph({
+            "nodes": [node(1, "event", event="use"), node(2, "destroy"),
+                      node(3, "event", event="tick"), node(4, "toggle"),
+                      node(5, "timer", seconds="2.5"), node(6, "toggle")],
+            "edges": [wire(1, "exec", 2, "exec"), wire(3, "exec", 4, "exec"),
+                      wire(5, "exec", 6, "exec")]}, self.IOS)
+        self.assertEqual(body["ops"], [{"destroy": True}])
+        self.assertEqual(body["tick_ops"][0], {
+            "timer": "AOYTimer5",
+            "seconds": {"const": 2.5, "type": "float"},
+            "then": [{"toggle": "AOYToggle6"}]})
+        self.assertEqual(body["tick_ops"][1], {"toggle": "AOYToggle4"})
+
+    def test_a_timer_can_take_its_seconds_from_a_wire(self):
+        body = core.compile_logic_graph({
+            "nodes": [node(1, "timer", seconds="5"),
+                      node(2, "constant", const_type="int", const_value="3"),
+                      node(3, "destroy")],
+            "edges": [wire(2, "value", 1, "every"),
+                      wire(1, "exec", 3, "exec")]}, self.IOS)
+        self.assertEqual(body["tick_ops"][0]["seconds"],
+                         {"const": 3, "type": "int"})
+
+    def test_a_timer_needs_more_than_zero_seconds(self):
+        for seconds in ("", "abc", "0", "-2", "nan", "inf"):
+            with self.subTest(seconds=seconds), \
+                    self.assertRaisesRegex(ValueError, "Timer"):
+                core.compile_logic_graph({
+                    "nodes": [node(1, "timer", seconds=seconds)],
+                    "edges": []}, self.IOS)
+        for kind, value in (("bool", "true"), ("int", "0"), ("float", "-1"),
+                            ("str", "5")):
+            with self.subTest(kind=kind), \
+                    self.assertRaisesRegex(ValueError, "Timer"):
+                core.compile_logic_graph({
+                    "nodes": [node(1, "timer", seconds="1"),
+                              node(2, "constant", const_type=kind,
+                                   const_value=value)],
+                    "edges": [wire(2, "value", 1, "every")]}, self.IOS)
+
+    def test_a_timed_io_still_turns_on_the_items_power(self):
+        body = core.compile_logic_graph({
+            "nodes": [node(1, "timer", seconds="1"),
+                      node(2, "io", io_id="1", io_mode="output"),
+                      node(3, "constant", const_type="int", const_value="5")],
+            "edges": [wire(1, "exec", 2, "exec"),
+                      wire(3, "value", 2, "amount")]}, self.IOS)
+        self.assertEqual(body["tick_ops"][0]["timer"], "AOYTimer1")
+        self.assertEqual(body["tick_ops"][-1],
+                         {"power_apply": {"both": False, "keep": False}})
+        props = {p["name"]: p["value"] for p in core._power_part(body)["props"]}
+        self.assertEqual((props["bIsGenerator"], props["NetPowerOutput"]),
+                         (True, 5.0))
+
 
 class ExportTests(WorkspaceCase):
     def pack(self, findings):
@@ -1566,6 +1717,143 @@ class ToolLookupTests(WorkspaceCase):
                  / "AppData/Local/Astro/Saved")
         saved.mkdir(parents=True)
         self.assertEqual(core.game_mods_dir(), saved / "Mods")
+
+
+class PreviewCoverageTests(WorkspaceCase):
+    """The preview library covers every catalog mesh and icon it can."""
+
+    def setUp(self):
+        super().setUp()
+        self.game = self.root / "local" / "Astro-WindowsNoEditor"
+        self.content = self.game / "Astro" / "Content"
+        self.content.mkdir(parents=True)
+        self.cache = self.root / "cache"
+        self.library = self.root / "library"
+        self.cache.mkdir()
+        self.library.mkdir()
+        for name, value in (("get_extracted_game_path", self.game),
+                            ("_preview_cache_dir", self.cache),
+                            ("preview_library_dir", self.library)):
+            patcher = mock.patch.object(core, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def asset(self, object_path, data=b"Default__Texture2D"):
+        target = self.game / core._game_rel_from_object_path(object_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+
+    def test_icon_choices_skip_materials_that_are_not_pictures(self):
+        icons = self.content / "UI" / "Textures" / "Icons"
+        icons.mkdir(parents=True)
+        for name, data in (("Good", b"Default__Texture2D"),
+                           ("Bad", b"Default__Material")):
+            (icons / f"{name}.uasset").write_bytes(data)
+        listed = core.list_mission_icons(self.root)
+        self.assertEqual([entry["path"] for entry in listed],
+                         ["/Game/UI/Textures/Icons/Good/Good"])
+
+    def test_a_missing_catalog_mesh_falls_back_to_its_lettered_variant(self):
+        variant = ("/Game/TestContent/Content/Icons/"
+                   "Catalog_Icon_Thing_A/Catalog_Icon_Thing_A")
+        self.asset(variant)
+        self.assertEqual(
+            core._resolve_mesh_object_path(
+                "/Game/TestContent/Content/Icons/"
+                "Catalog_Icon_Thing/Catalog_Icon_Thing", self.root),
+            variant)
+
+    def test_a_missing_game_mesh_fails_fast_without_unreal(self):
+        with mock.patch.object(core, "_export_object_for_preview") as unreal, \
+                mock.patch.object(core, "export_mesh_pskx") as export:
+            with self.assertRaises(FileNotFoundError):
+                core.preview_mesh_path(
+                    "/Game/TestContent/Content/Icons/"
+                    "Catalog_Icon_Gone/Catalog_Icon_Gone", self.root)
+        unreal.assert_not_called()
+        export.assert_not_called()
+
+    def test_a_missing_mesh_has_no_uvs_without_unreal(self):
+        with mock.patch.object(core, "_export_object_for_preview") as unreal:
+            self.assertIsNone(core.load_mesh_uvs(
+                "/Game/TestContent/Content/Icons/"
+                "Catalog_Icon_Gone/Catalog_Icon_Gone", self.root))
+        unreal.assert_not_called()
+
+    def test_a_mod_mesh_still_uses_the_kit_exporter(self):
+        with mock.patch.object(core, "export_mesh_pskx",
+                               side_effect=OSError("not in the game")), \
+                mock.patch.object(core, "_export_object_for_preview",
+                                  return_value=Path("out.obj")) as unreal:
+            out = core.preview_mesh_path(
+                "/Game/Mods/AOY/Mod/Lamp/Lamp", self.root)
+        self.assertEqual(out, Path("out.obj"))
+        unreal.assert_called_once()
+
+    def test_an_exported_mesh_is_reused_from_the_cache(self):
+        mesh = ("/Game/TestContent/Content/Icons/"
+                "Catalog_Icon_Thing_A/Catalog_Icon_Thing_A")
+        tool = self.root / "AOYMesh.exe"
+        tool.write_bytes(b"")
+        runs = []
+
+        def run(command, timeout):
+            runs.append(command)
+            out = Path(command[command.index("--out") + 1])
+            made = out / "Astro" / "Content" / "Thing.pskx"
+            made.parent.mkdir(parents=True, exist_ok=True)
+            made.write_bytes(b"pskx")
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+
+        with mock.patch.object(core, "_find_aoymesh", return_value=tool), \
+                mock.patch.object(core, "_run", run):
+            first = core.export_mesh_pskx(mesh, self.root)
+            second = core.export_mesh_pskx(mesh, self.root)
+        self.assertEqual(first, second)
+        self.assertEqual(len(runs), 1)
+
+    def test_rendering_everything_skips_bad_assets_without_the_kit(self):
+        good_mesh = "/Game/TestContent/Content/Icons/Good/Good"
+        gone_mesh = "/Game/TestContent/Content/Icons/Gone/Gone"
+        good_icon = "/Game/UI/Textures/Icons/Good/Good"
+        gone_icon = "/Game/UI/Textures/Icons/Gone/Gone"
+        material = "/Game/UI/Textures/Icons/Bad/Bad"
+        self.asset(good_mesh)
+        self.asset(good_icon)
+        self.asset(material, b"Default__Material")
+
+        def export(path, root=None, timeout=600):
+            out = self.cache / "mesh.pskx"
+            out.write_bytes(b"pskx")
+            return out
+
+        def render(source, target, size=256):
+            Path(target).write_bytes(b"png")
+
+        def decode(path, target, root=None):
+            if "Bad" in path:
+                raise OSError("Cooked texture does not name a pixel format.")
+            Path(target).write_bytes(b"png")
+            return Path(target)
+
+        with mock.patch.object(core, "export_mesh_pskx", export), \
+                mock.patch.object(core, "render_mesh_preview", render), \
+                mock.patch.object(core, "decode_cooked_texture", decode), \
+                mock.patch.object(core, "_export_object_for_preview",
+                                  side_effect=AssertionError("Unreal")), \
+                mock.patch.object(core, "_export_texture_bmp",
+                                  side_effect=AssertionError("Unreal")):
+            result = core.build_preview_library(
+                [good_mesh, gone_mesh], [good_icon, gone_icon, material],
+                root=self.root)
+        self.assertEqual(result["count"], 2)
+        problems = {key.replace(".", "/"): value
+                    for key, value in result["problems"].items()}
+        self.assertEqual(set(problems), {gone_mesh, gone_icon, material})
+        self.assertIn("not found", problems[gone_mesh])
+        self.assertIn("not found", problems[gone_icon])
+        self.assertIn("pixel format", problems[material])
 
 
 class GameExtractionTests(WorkspaceCase):

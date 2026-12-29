@@ -84,10 +84,13 @@
   with numeric IDs, and build logic in a Blueprint-style node editor. Click
   **Edit IO** to change a socket's number. Logic runs
   from **On Use** (when the player uses the item; plug in a **Text** or a **Key**
-  to change what the prompt says and which button it waits for) and/or **On Tick** (every
-  frame; its **dt** pin is the seconds since the last frame). Friendly nodes:
+  to change what the prompt says and which button it waits for), **On Tick** (every
+  frame; its **dt** pin is the seconds since the last frame) and/or **Timer** (runs
+  the nodes after it every few seconds; type the seconds in its box). Friendly nodes:
   **IO** (pick a cable plug to give, take or read power; plug the amount in), **Toggle** (an on/off
-  switch that flips each time it runs and can start either way), **If** (passes
+  switch that flips each time it runs and can start either way), **Set Variable**
+  and **Get Variable** (remember a number or true/false under a name you type
+  and read it back anywhere in the logic), **If** (passes
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
@@ -96,6 +99,10 @@
   wheel or `-` and `=` zoom. All sockets on one item share the same power, so any of
   them gives the same result. Items with IO connectors automatically get a power
   component so cables join them to the power network.
+- **Previews** &mdash; model and icon pickers show the game's own pictures, and
+  the Add Item window previews the chosen model and icon live. Advanced &rarr;
+  Render All Previews gets every catalog picture and model ready ahead of time
+  (AOY also prepares them as you browse).
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package
@@ -135,8 +142,8 @@ Unreal Engine 4.27 is optional; custom PNG mission icons need it, and custom
 items need the Astroneer ModdingKit. Trade and data mods need neither.
 
 The installers also pull the preview helpers (pillow, numpy, texture2ddecoder)
-so item icons decode straight from the game files. Model previews for meshes
-the ModdingKit does not ship still need an export tool such as FModel.
+and the AOYMesh exporter, so item icons decode and catalog models preview
+straight from the game files.
 
 ## Run
 Run `py interface.py` from the project folder.

@@ -12,7 +12,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import QContextMenuEvent  # noqa: E402
+from PySide6.QtGui import QColor, QContextMenuEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit, QMenu)
@@ -43,8 +43,13 @@ class FeatureEditorTests(unittest.TestCase):
     def test_palette_stays_small_with_one_logic_node(self):
         entries = [e for _group, group in nodegraph.CATALOG for e in group]
         kinds = [e["kind"] for e in entries]
-        self.assertLessEqual(len(entries), 10)
+        self.assertEqual(len(entries), 13)
+        self.assertEqual([len(group) for _title, group in nodegraph.CATALOG],
+                         [3, 5, 5])
         self.assertEqual(kinds.count("bool"), 1)
+        self.assertEqual(kinds.count("setvar"), 1)
+        self.assertEqual(kinds.count("getvar"), 1)
+        self.assertEqual(kinds.count("timer"), 1)
         self.assertFalse({"and", "or", "not", "call"} & set(kinds))
         self.assertEqual([e["event"] for e in entries if e["kind"] == "event"],
                          ["use", "tick"])
@@ -325,6 +330,110 @@ class LogicEditorTests(unittest.TestCase):
         self.assertFalse(gate.port("b", True).isVisible())
         self.assertEqual(again.to_graph()["edges"], [])
 
+    def test_variable_nodes_save_and_change_their_pin_kind(self):
+        editor = self.make()
+        setter = editor.add_node_at("setvar", QPointF(0, 0))
+        getter = editor.add_node_at("getvar", QPointF(0, 0))
+        self.assertEqual([(p.name, p.is_input) for p in setter.ports],
+                         [("exec", True), ("value", True), ("exec", False)])
+        self.assertEqual([(p.name, p.is_input) for p in getter.ports],
+                         [("value", False)])
+        self.assertEqual(setter.control_data(),
+                         {"var_name": "", "var_type": "float"})
+        self.assertEqual(getter.control_data(),
+                         {"var_name": "", "var_type": "float"})
+        setter.name_edit.setText("Count")
+        getter.name_edit.setText("Ready")
+        getter.var_type_combo.setCurrentIndex(
+            getter.var_type_combo.findData("bool"))
+        self.assertEqual(setter.control_data(),
+                         {"var_name": "Count", "var_type": "float"})
+        self.assertEqual(getter.control_data(),
+                         {"var_name": "Ready", "var_type": "bool"})
+        # Number pins are green, true/false pins are red.
+        self.assertEqual(setter.pin_kind(setter.port("value", True)),
+                         "float")
+        self.assertEqual(setter.port("value", True).color().name(),
+                         QColor(nodegraph.PIN_COLORS["float"]).name())
+        self.assertEqual(getter.pin_kind(getter.port("value", False)), "bool")
+        self.assertEqual(getter.port("value", False).color().name(),
+                         QColor(nodegraph.PIN_COLORS["bool"]).name())
+        saved = editor.to_graph()
+        by_kind = {n["kind"]: n for n in saved["nodes"]}
+        self.assertEqual((by_kind["setvar"]["var_name"],
+                          by_kind["setvar"]["var_type"]), ("Count", "float"))
+        self.assertEqual((by_kind["getvar"]["var_name"],
+                          by_kind["getvar"]["var_type"]), ("Ready", "bool"))
+        again = self.make(saved)
+        setter = next(n for n in again._nodes.values() if n.kind == "setvar")
+        getter = next(n for n in again._nodes.values() if n.kind == "getvar")
+        self.assertEqual(setter.name_edit.text(), "Count")
+        self.assertEqual(setter.var_type_combo.currentData(), "float")
+        self.assertEqual(getter.name_edit.text(), "Ready")
+        self.assertEqual(getter.var_type_combo.currentData(), "bool")
+        self.assertEqual(getter.pin_kind(getter.port("value", False)), "bool")
+
+    def test_a_timer_node_has_a_seconds_box_and_pin(self):
+        editor = self.make()
+        timer = editor.add_node_at("timer", QPointF(0, 0))
+        destroy = editor.add_node_at("destroy", QPointF(0, 0))
+        self.assertEqual([(p.name, p.is_input) for p in timer.ports],
+                         [("every", True), ("exec", False)])
+        self.assertEqual(timer.control_data(), {"seconds": "5"})
+        self.assertTrue(timer.port("exec", False).is_exec)
+        box, = [proxy.widget() for proxy in timer.proxies]
+        self.assertEqual([label.text() for label in box.findChildren(QLabel)],
+                         ["Every", "seconds"])
+        self.assertEqual(timer.seconds_edit.text(), "5")
+        self.assertTrue(nodegraph.connect(timer.port("exec", False),
+                                          destroy.port("exec", True)))
+        timer.seconds_edit.setText("2.5")
+        self.assertEqual(timer.control_data(), {"seconds": "2.5"})
+        saved = editor.to_graph()
+        node = next(n for n in saved["nodes"] if n["kind"] == "timer")
+        self.assertEqual(node["seconds"], "2.5")
+        self.assertEqual(saved["edges"], [
+            {"from": [timer.node_id, "exec"],
+             "to": [destroy.node_id, "exec"]}])
+        again = self.make(saved)
+        timer = next(n for n in again._nodes.values() if n.kind == "timer")
+        self.assertEqual(timer.seconds_edit.text(), "2.5")
+        self.assertEqual(timer.control_data(), {"seconds": "2.5"})
+        self.assertEqual(len(again.to_graph()["edges"]), 1)
+
+    def test_variables_and_a_timer_round_trip_through_the_editor(self):
+        editor = self.make({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "setvar", "var_name": "Count",
+                 "var_type": "float"},
+                {"id": 3, "kind": "math", "op": "add"},
+                {"id": 4, "kind": "getvar", "var_name": "Count",
+                 "var_type": "float"},
+                {"id": 5, "kind": "constant", "const_type": "int",
+                 "const_value": "1"},
+                {"id": 6, "kind": "timer", "seconds": "2"},
+                {"id": 7, "kind": "setvar", "var_name": "Ready",
+                 "var_type": "bool"},
+                {"id": 8, "kind": "constant", "const_type": "bool",
+                 "const_value": "true"}],
+            "edges": [
+                {"from": [1, "exec"], "to": [2, "exec"]},
+                {"from": [3, "value"], "to": [2, "value"]},
+                {"from": [4, "value"], "to": [3, "a"]},
+                {"from": [5, "value"], "to": [3, "b"]},
+                {"from": [6, "exec"], "to": [7, "exec"]},
+                {"from": [8, "value"], "to": [7, "value"]}]})
+        saved = editor.to_graph()
+        self.assertEqual(len(saved["nodes"]), 8)
+        self.assertEqual(len(saved["edges"]), 6)
+        editor.try_accept()
+        self.assertEqual(editor.status.text(), "")
+        self.assertIsNotNone(editor.graph)
+        compiled = core.compile_logic_graph(saved)
+        self.assertEqual(compiled["ops"][0]["set_var"], "AOYVar_count")
+        self.assertEqual(compiled["tick_ops"][0]["timer"], "AOYTimer6")
+
     def test_a_value_pin_keeps_one_wire(self):
         editor = self.make()
         use = next(iter(editor._nodes.values()))
@@ -550,6 +659,21 @@ class WindowTests(unittest.TestCase):
             action.trigger()
         self.assertEqual(rebuild.call_args.args[0], self.window.active_mod)
         self.assertIn("Lamp: no", warned.call_args.args[2])
+
+    def test_render_all_previews_is_in_the_advanced_menu(self):
+        action = next(a for a in self.window.advanced_menu.actions()
+                      if a.text() == "Render All Previews")
+        result = {"rendered": 445, "meshes": 238, "icons": 207,
+                  "skipped": 0, "problems": {}}
+        with mock.patch.object(core, "render_all_previews",
+                               return_value=result) as render, \
+                mock.patch.object(interface.QMessageBox, "information") as told, \
+                mock.patch.object(interface.QMessageBox, "warning") as warned:
+            action.trigger()
+        render.assert_called_once()
+        told.assert_called_once()
+        self.assertIn("445", told.call_args.args[2])
+        warned.assert_not_called()
 
     def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)
