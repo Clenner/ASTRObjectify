@@ -907,11 +907,13 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 set_printer_additions(workspace, printer, [], root)
             except (ValueError, OSError):
                 pass
+    if editor in ("printers", "catalog"):
         # Custom items go back to where they start: the backpack printer.
         plan = read_item_plan(workspace, root)
         if plan["items"]:
             for item in plan["items"]:
-                item.pop("printers", None)
+                if editor == "printers":
+                    item.pop("printers", None)
                 if item.pop("spot", None):
                     _write_spot(workspace, item, {
                         "base_item": None,
@@ -1673,10 +1675,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
             if not target.is_file():
                 continue
             value = _first_number_prop(target, "UnlockCost")
-            if value is None:
-                _issue(issues, "warning",
-                       f"Catalog asset has no UnlockCost: {rel}")
-            elif value < 0:
+            if value is not None and value < 0:
                 _issue(issues, "error",
                        f"Catalog cost is negative: {rel}")
 
@@ -4874,9 +4873,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "package_folder") or "")).resolve()
     old_folders = _custom_item_folders(package, entry)
     old_ref = str(entry.get("it_ref") or "")
-    # The place picked in the printer editor stays, unless this save picks one.
-    if (spec.get("category") or "") != (entry.get("category") or "") \
-            or spec.get("category_sequence") or spec.get("variation_sequence"):
+    # The place it was moved to stays, unless this save picks another.
+    if _picks_place(changes, entry.get("spot") or {}):
         entry.pop("spot", None)
     entry.update({
         "asset_rel": built["it_rel"],
@@ -4916,6 +4914,14 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     write_item_plan(workspace, plan, root)
     _remove_custom_item_files(package, stale_folders, class_name)
     return entry
+
+
+def _picks_place(changes: dict, spot: dict) -> bool:
+    """Whether a save asks for another place than the item was moved to."""
+    return any(key in changes and (changes[key] or empty) != (
+        spot.get(key) or empty) for key, empty in (
+            ("category", ""), ("category_sequence", 0),
+            ("variation_sequence", 0)))
 
 
 def _catalog_place(workspace: Path, entry: dict, root=None) -> dict:
@@ -5458,6 +5464,195 @@ def list_catalog_costs(workspace_path=None,
                                 or pretty_item_name(item.get("name") or ""))
     items.sort(key=lambda entry: entry["display_name"].casefold())
     return items
+
+
+# The catalog's pages in the order the game shows them.
+CATALOG_PAGE_ORDER = ("Backpack", "SmFab", "MedFab", "LgFab", "Exploration",
+                      "Organics", "Discovery")
+
+
+def _package_of(object_path) -> str:
+    """'/Game/X/X' and '/Game/X' both name the package '/Game/X'."""
+    text = str(object_path or "")
+    package, _slash, name = text.rpartition("/")
+    return package if package.endswith("/" + name) else text
+
+
+def _listed_items(root: str | Path | None = None) -> set[str]:
+    """Packages of the items the game's catalog can show."""
+    source = get_extracted_game_path(root) / "Astro" / "Content" / "Items" \
+        / "ItemTypes" / "MasterItemList.uasset"
+    data = _aoytrade_json("station-outputs", source)
+    return {str(item.get("item_path") or "") for item in data.get("items", [])}
+
+
+def read_catalog(workspace_path, root: str | Path | None = None) -> list[dict]:
+    """The research catalog as this mod has it: pages, rows and items.
+
+    A page has ``places`` (its rows) and each of those has ``items``. Move the
+    dictionaries around and hand the pages to ``save_catalog``.
+    """
+    data = item_editor_data(workspace_path, root)
+    costs = {item["item_path"]: item["cost"]
+             for item in list_catalog_costs(workspace_path, root)}
+    listed = _listed_items(root)
+    sizes = {entry.get("it_ref"): entry.get("size") for entry
+             in read_item_plan(workspace_path, root)["items"]}
+    pages = {}
+    for page in data["categories"]:
+        name = str(page["path"]).rsplit("ItemCategory_", 1)[-1]
+        if name != "All":
+            pages[page["path"]] = {"path": page["path"], "places": [],
+                                   "label": page.get("label") or name}
+
+    entries = {}
+    for item in data["items"]:
+        if not item.get("has_catalog"):
+            continue
+        package = item["item_path"]
+        spot = {"base": _package_of(item.get("base_item")),
+                "category": item.get("category") or "",
+                "category_sequence": item.get("category_sequence") or 0,
+                "variation_sequence": item.get("variation_sequence") or 0,
+                "cost": costs.get(package)}
+        entries[package] = {
+            "name": item["display_name"], "package": package,
+            "asset_rel": item["asset_rel"], "icon": item.get("icon_path") or "",
+            "custom": bool(item.get("custom")), "cost": spot["cost"],
+            "shown": bool(item.get("custom")) or package in listed,
+            "was": spot}
+    places = {}
+    for package, entry in entries.items():
+        was = entry["was"]
+        if entry["custom"] and was["base"] not in entries \
+                and not was["category"]:
+            # An older build has no page at all; saving gives it one.
+            was.update(catalog_spot({"size": sizes.get(package)}),
+                       base="", new=True)
+        if was["base"] in entries or not was["category"]:
+            continue
+        page = pages.setdefault(was["category"], {
+            "path": was["category"], "places": [], "label": pretty_item_name(
+                was["category"].rsplit("_", 1)[-1])})
+        places[package] = {"items": [entry], "page": page["path"],
+                           "base": package,
+                           "sequence": was["category_sequence"]}
+        page["places"].append(places[package])
+    for package, entry in entries.items():
+        home = entry["was"]["base"]
+        for _ in range(8):              # A base may itself have a base.
+            if home in places or home not in entries:
+                break
+            home = entries[home]["was"]["base"]
+        if package not in places and home in places:
+            places[home]["items"].append(entry)
+
+    for page in pages.values():
+        for place in page["places"]:
+            place["items"].sort(key=lambda item: (
+                item["was"]["variation_sequence"],
+                item["package"] != place["base"], item["name"].casefold()))
+            for item in place["items"]:
+                item["home"] = place["base"]
+        page["places"].sort(key=lambda place: (
+            place["sequence"], place["items"][0]["name"].casefold()))
+
+    def order(page):
+        name = page["path"].rsplit("_", 1)[-1]
+        return (CATALOG_PAGE_ORDER.index(name) if name in CATALOG_PAGE_ORDER
+                else len(CATALOG_PAGE_ORDER))
+    return sorted(pages.values(), key=order)
+
+
+def _in_order(numbers: list) -> list[int]:
+    """Give a list its own numbers back in rising order, None at the end.
+
+    Reusing the numbers means only what really moved has to be written.
+    """
+    after = max([n for n in numbers if n is not None], default=-1) + 1
+    wanted = []
+    for number in numbers:
+        if number is None:
+            number, after = after, after + 1
+        wanted.append(int(number))
+    if wanted == sorted(wanted):
+        return wanted
+    wanted.sort()
+    for index in range(1, len(wanted)):
+        wanted[index] = max(wanted[index], wanted[index - 1] + 1)
+    return wanted
+
+
+def save_catalog(workspace_path, pages: list[dict],
+                 root: str | Path | None = None) -> list[str]:
+    """Write a rearranged catalog; returns the game assets it changed."""
+    def object_path(package: str) -> str:
+        return f"{package}/{package.rsplit('/', 1)[-1]}"
+
+    writes, costs = [], []
+    for page in pages:
+        places = [place for place in page["places"] if place["items"]]
+        numbers = _in_order([
+            place.get("sequence") if place.get("page") == page["path"]
+            else None for place in places])
+        for place, number in zip(places, numbers):
+            items = place["items"]
+            games = [item for item in items if not item["custom"]]
+            # Every other item in a row points at one of them. Yours may only
+            # be that one among your own, or deleting it strands the others.
+            leader = next((item for item in games or items
+                           if item["package"] == place.get("base")),
+                          (games or items)[0])
+            order = _in_order([
+                item["was"]["variation_sequence"]
+                if item["home"] == place.get("base") else None
+                for item in items])
+            for item, variation in zip(items, order):
+                leads = item is leader
+                was = item["was"]
+                base = "" if leads else leader["package"]
+                whole = {"base_item": object_path(base) if base else None,
+                         "category": page["path"] if leads else None,
+                         "category_sequence": number,
+                         "variation_sequence": variation}
+                change = {}
+                if leads and number != was["category_sequence"]:
+                    change["category_sequence"] = number
+                if variation != was["variation_sequence"]:
+                    change["variation_sequence"] = variation
+                if base != was["base"] or was.get("new") \
+                        or leads and was["category"] != page["path"] \
+                        or change and item["custom"]:
+                    change = whole      # Your items keep all of it in the plan.
+                if change:
+                    writes.append((item, change))
+                if item["cost"] is not None and item["cost"] != was["cost"]:
+                    costs.append(item)
+
+    touched: list[str] = []
+    spots = {}
+    for item, _change in writes + [(item, None) for item in costs]:
+        if item["custom"] or item["asset_rel"] in touched:
+            continue
+        stage_game_asset(workspace_path, item["asset_rel"], root)
+        touched.append(item["asset_rel"])
+    for item, change in writes:
+        _write_item_settings(
+            mod_game_asset(workspace_path, item["asset_rel"], root), change)
+        if item["custom"]:
+            spots[item["package"]] = change
+    apply_catalog_int_ops([
+        {"file": str(mod_game_asset(workspace_path, item["asset_rel"], root)),
+         "export": "*", "prop": "UnlockCost", "value": int(item["cost"])}
+        for item in costs])
+    if spots:
+        # Kept in the plan so building an item again puts it back there.
+        plan = read_item_plan(workspace_path, root)
+        for entry in plan["items"]:
+            if entry.get("it_ref") in spots:
+                entry["spot"] = spots[entry["it_ref"]]
+        write_item_plan(workspace_path, plan, root)
+    return touched
 
 
 def set_catalog_costs(workspace_path, changes: list[dict],

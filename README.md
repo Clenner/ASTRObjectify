@@ -52,8 +52,8 @@
   holds.
 - **Research Chamber** &mdash; edit the byte value and research time of catalog
   items.
-- **Catalog Costs** &mdash; change how many bytes each item costs to unlock,
-  from free to extremely expensive.
+- **Research Catalog** &mdash; move items between the rows and pages of the
+  catalog, and change how many bytes each one costs to unlock.
 - **Crafting stations** &mdash; add or remove the outputs of the Smelting
   Furnace and Chemistry Lab and edit their recipes, change Soil Centrifuge
   output ratios, and choose the gases the Atmospheric Condenser can collect.

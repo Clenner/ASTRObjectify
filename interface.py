@@ -14,6 +14,7 @@ try:
     import appearance
     import effects
     import gamerules
+    import catalog
     import itembuilder
     import loading
     import theme
@@ -270,7 +271,7 @@ anything about Unreal files &mdash; the editor handles the technical part.</p>
       workspace tile: <b>Recipes</b> (Trade Platform, Printers, crafting
       stations), <b>Power Generation</b> (Generators), <b>Resources</b>
       (Tapper, Canisters), <b>Research</b> (Research Chamber,
-      Catalog Costs), <b>Missions</b> and <b>Advanced</b> (Add Item,
+      Research Catalog), <b>Missions</b> and <b>Advanced</b> (Add Item,
       Edit Item). The menu works even before you have saved
       anything.</li>
   <li><b>Make your change.</b> Use the + and - buttons, type new values, or
@@ -340,8 +341,9 @@ export.</p>
       rewards and chains.</li>
   <li><b>Registry &rarr; Research &rarr; Research Chamber</b> &mdash; edit how
       many bytes each item gives when researched.</li>
-  <li><b>Registry &rarr; Research &rarr; Catalog Costs</b> &mdash; edit how
-      many bytes each item costs to unlock in the catalog.</li>
+  <li><b>Registry &rarr; Research &rarr; Research Catalog</b> &mdash; move
+      items between the rows and pages of the catalog, and set how many bytes
+      each one costs to unlock.</li>
   <li><b>Advanced &rarr; Add Item...</b> &mdash; build a new item in the
       Astroneer ModdingKit, with its own name, icon, model and catalog entry.</li>
   <li><b>Advanced &rarr; Edit Item...</b> &mdash; rename existing items and
@@ -791,7 +793,7 @@ class AOYWindow(QMainWindow):
         research_menu = self.registry_menu.addMenu("Research")
         add_action(research_menu, "Research Chamber", self.edit_research_items,
                    QStyle.SP_FileDialogDetailedView)
-        add_action(research_menu, "Catalog Costs", self.edit_catalog_costs,
+        add_action(research_menu, "Research Catalog", self.edit_catalog,
                    QStyle.SP_DialogYesButton)
 
         self.advanced_menu = self.menuBar().addMenu("Advanced")
@@ -1566,8 +1568,8 @@ class AOYWindow(QMainWindow):
             modules.append(("Research", "Byte values",
                             self.edit_research_items, "research"))
         if catalog_bases or editors.get("catalog"):
-            modules.append(("Catalog", "Unlock costs",
-                            self.edit_catalog_costs, "catalog"))
+            modules.append(("Catalog", "Pages, order & unlock costs",
+                            self.edit_catalog, "catalog"))
         if power_bases or editors.get("power"):
             modules.append(("Power", "Solar, wind, RTG & batteries",
                             self.edit_power_devices, "power"))
@@ -5093,146 +5095,35 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
-    def edit_catalog_costs(self) -> None:
+    def edit_catalog(self) -> None:
+        """Move items around the research catalog and set unlock costs."""
         if self.active_mod is None:
             return
         try:
-            items = loading.run(
-                self, "Loading catalog costs...",
-                lambda: core.list_catalog_costs(self.active_mod))
-        except (ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Could Not Read Catalog Costs", str(exc))
+            pages = loading.run(self, "Loading the research catalog...",
+                                lambda: core.read_catalog(self.active_mod))
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Read the Catalog", str(exc))
             return
-        if not items:
-            QMessageBox.information(self, "Catalog Costs",
-                                    "No unlockable catalog items were found.")
+        window = catalog.CatalogWindow(pages, self)
+        window.buttons.addButton("Help", QDialogButtonBox.ActionRole) \
+            .clicked.connect(lambda: self.show_help(window))
+        if window.exec() != QDialog.Accepted or not window.changed():
             return
-
-        dialog = QDialog(self)
-        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Catalog Costs")
-        dialog.setMinimumSize(780, 620)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(
-            "Unlock cost is the number of bytes needed to unlock an item in "
-            "the catalog. Set it to 0 to make the item free. Items that only "
-            "exist in Creative Mode are not listed."))
-
-        filter_row = QHBoxLayout()
-        filter_edit = QLineEdit()
-        filter_edit.setPlaceholderText("Filter catalog items...")
-        filter_row.addWidget(filter_edit, 1)
-        set_shown = QPushButton("Set Shown...")
-        set_shown.setToolTip("Set the unlock cost for every item matching the filter.")
-        filter_row.addWidget(set_shown)
-        layout.addLayout(filter_row)
-
-        table = QTableWidget(0, 2)
-        table.setHorizontalHeaderLabels(["Item", "Unlock cost"])
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-        table.setColumnWidth(1, 200)
-        table.verticalHeader().setVisible(False)
-        layout.addWidget(table, 1)
-
-        rows = []
-        for item in items:
-            row = table.rowCount()
-            table.insertRow(row)
-            name_item = QTableWidgetItem(
-                item.get("display_name") or item.get("name") or "")
-            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
-            table.setItem(row, 0, name_item)
-            cost = QSpinBox()
-            cost.setRange(0, 2000000000)
-            cost.setSingleStep(100)
-            cost.setGroupSeparatorShown(True)
-            cost.setSuffix(" bytes")
-            cost.setValue(int(item.get("cost") or 0))
-            table.setCellWidget(row, 1, cost)
-            rows.append((item, cost))
-
-        def apply_filter(text: str) -> None:
-            needle = text.strip().casefold()
-            for row in range(table.rowCount()):
-                cell = table.item(row, 0)
-                hidden = bool(needle) and needle not in (cell.text().casefold()
-                                                         if cell else "")
-                table.setRowHidden(row, hidden)
-
-        def set_visible_costs() -> None:
-            value, ok = QInputDialog.getInt(
-                dialog, "Set Catalog Costs",
-                "Unlock cost for the shown items (bytes):",
-                1000, 0, 2000000000, 100)
-            if not ok:
-                return
-            for row, (_item, cost) in enumerate(rows):
-                if not table.isRowHidden(row):
-                    cost.setValue(value)
-
-        filter_edit.textChanged.connect(apply_filter)
-        set_shown.clicked.connect(set_visible_costs)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
-        help_button.clicked.connect(lambda: self.show_help(dialog))
-        layout.addWidget(buttons)
-
-        def on_save() -> None:
-            changes = []
-            for item, cost in rows:
-                old = int(item.get("cost") or 0)
-                if cost.value() == old:
-                    continue
-                rel = str(item.get("asset_rel") or "")
-                if not rel:
-                    continue
-                changes.append({
-                    "asset_rel": rel,
-                    "export": str(item.get("export") or "*"),
-                    "cost": cost.value(),
-                })
-            if not changes:
-                dialog.accept()
-                return
-
-            self._backup_before_save("Catalog Costs")
-            error = None
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                core.set_catalog_costs(self.active_mod, changes)
-            except (ValueError, OSError) as exc:
-                error = exc
-            finally:
-                QApplication.restoreOverrideCursor()
-            if error is not None:
-                try:
-                    core.mark_workspace_editor(
-                        self.active_mod, "catalog",
-                        [change["asset_rel"] for change in changes])
-                except (ValueError, OSError):
-                    pass
-                self._refresh_workspace()
-                QMessageBox.critical(
-                    dialog, "Could Not Save Catalog Costs", str(error))
-                return
-
-            try:
-                core.mark_workspace_editor(
-                    self.active_mod, "catalog",
-                    [change["asset_rel"] for change in changes])
-            except (ValueError, OSError):
-                pass
+        self._backup_before_save("Research Catalog")
+        try:
+            touched = loading.run(
+                self, "Saving the research catalog...",
+                lambda: core.save_catalog(self.active_mod, window.pages))
+            core.mark_workspace_editor(self.active_mod, "catalog", touched)
+        except Exception as exc:
+            QMessageBox.critical(self, "Could Not Save the Catalog", str(exc))
+            return
+        finally:
             self._refresh_workspace()
-            QMessageBox.information(
-                dialog, "Catalog Costs",
-                f"Saved {len(changes)} catalog cost change(s).")
-            dialog.accept()
-
-        buttons.accepted.connect(on_save)
-        buttons.rejected.connect(dialog.reject)
-        dialog.exec()
+        QMessageBox.information(
+            self, "Research Catalog", "The catalog is saved.\n\nUse File > "
+            "Export... to see it in the game.")
 
     def edit_research_items(self) -> None:
         if self.active_mod is None:

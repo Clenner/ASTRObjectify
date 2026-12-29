@@ -228,6 +228,165 @@ class CustomItemOutputTests(WorkspaceCase):
                 {"item_path": listed[0]["path"], "count": 1}])
 
 
+class CatalogEditorTests(WorkspaceCase):
+    """Moving items around the research catalog has to survive a save."""
+    BAG, LAB = "/Game/Pages/Bag/Bag", "/Game/Pages/Lab/Lab"
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Mod", self.root)
+        self.add_items(self.workspace, "Mod", "Lamp")
+        self.lamp = "/Game/Mods/AOY/Mod/Lamp_IT"
+        self.items = []
+        for name, base, page, seq, var in (
+                ("A", "", self.BAG, 1, 0), ("B", "A", "", 0, 1),
+                ("C", "A", "", 0, 2), ("X", "", self.BAG, 4, 0),
+                ("Y", "X", "", 0, 1), ("Z", "", self.LAB, 0, 0),
+                ("Lamp", "", "", 0, 3)):
+            package = self.lamp if name == "Lamp" else "/Game/" + name
+            self.items.append({
+                "display_name": name, "item_path": package, "has_catalog": True,
+                "asset_rel": core._game_rel_for_package(package),
+                "custom": name == "Lamp", "category": page, "icon_path": "",
+                "base_item": base and f"/Game/{base}/{base}",
+                "category_sequence": seq, "variation_sequence": var})
+        self.data = {"items": self.items, "categories": [
+            {"path": self.BAG, "label": "Bag"}, {"path": self.LAB, "label": "Lab"},
+            {"path": "/Game/Pages/ItemCategory_All/ItemCategory_All",
+             "label": "All"}]}
+
+    def load(self, listed="ABCXYZ"):
+        with mock.patch.object(core, "item_editor_data", return_value=self.data), \
+                mock.patch.object(core, "list_catalog_costs", return_value=[
+                    {"item_path": "/Game/A", "cost": 500}]), \
+                mock.patch.object(core, "_listed_items", return_value={
+                    "/Game/" + name for name in listed}):
+            pages = core.read_catalog(self.workspace, self.root)
+        # Bag and Lab first; the lamp's own page is the real Backpack one.
+        return sorted(pages, key=lambda p: ("Bag", "Lab").index(p["label"])
+                      if p["label"] in ("Bag", "Lab") else 9)
+
+    def names(self, pages):
+        return {page["label"]: [[item["name"] for item in place["items"]]
+                                for place in page["places"]] for page in pages}
+
+    def save(self, pages):
+        written, self.costs = {}, []
+        with mock.patch.object(core, "stage_game_asset"), \
+                mock.patch.object(core, "apply_catalog_int_ops",
+                                  self.costs.extend), \
+                mock.patch.object(
+                    core, "_write_item_settings",
+                    lambda path, values: written.update(
+                        {Path(path).stem: values})):
+            self.touched = core.save_catalog(self.workspace, pages, self.root)
+        return written
+
+    def test_the_pages_look_like_the_game(self):
+        pages = self.load()
+        self.assertEqual(self.names(pages[:2]), {
+            "Bag": [["A", "B", "C"], ["X", "Y"]], "Lab": [["Z"]]})
+        self.assertNotIn("All", self.names(pages))
+        self.assertEqual(pages[0]["places"][0]["items"][0]["cost"], 500)
+        self.assertIsNone(pages[0]["places"][0]["items"][1]["cost"])
+
+    def test_items_the_game_never_lists_are_marked(self):
+        items = self.load("ABXYZ")[0]["places"][0]["items"]
+        self.assertEqual([item["shown"] for item in items], [True, True, False])
+
+    def test_nothing_is_written_when_nothing_moved(self):
+        self.items.pop()                # The lamp still needs a page.
+        self.assertEqual(self.save(self.load()), {})
+        self.assertEqual((self.touched, self.costs), ([], []))
+
+    def test_an_item_joins_another_row(self):
+        pages = self.load()
+        first, second = pages[0]["places"][:2]
+        second["items"].append(first["items"].pop(1))
+        written = self.save(pages)
+        self.assertEqual(written["B"], {
+            "base_item": "/Game/X/X", "category": None,
+            "category_sequence": 4, "variation_sequence": 2})
+        self.assertEqual(set(written) - {"Lamp_IT"}, {"B"})
+        self.assertEqual(self.touched, ["Astro/Content/B.uasset"])
+
+    def test_the_rest_of_a_row_stays_when_its_first_item_leaves(self):
+        pages = self.load()
+        first = pages[0]["places"][0]["items"].pop(0)
+        pages[1]["places"].append({"items": [first]})
+        written = self.save(pages)
+        self.assertEqual(written["B"], {
+            "base_item": None, "category": self.BAG,
+            "category_sequence": 1, "variation_sequence": 1})
+        self.assertEqual(written["C"]["base_item"], "/Game/B/B")
+        self.assertEqual((written["A"]["category"],
+                          written["A"]["category_sequence"]), (self.LAB, 1))
+
+    def test_swapping_changes_only_what_swapped(self):
+        pages = self.load()
+        places = pages[0]["places"]
+        places[0], places[1] = places[1], places[0]
+        places[1]["items"][1:] = places[1]["items"][:0:-1]
+        written = self.save(pages)
+        written.pop("Lamp_IT", None)
+        self.assertEqual(written, {
+            "X": {"category_sequence": 1}, "A": {"category_sequence": 4},
+            "C": {"variation_sequence": 1}, "B": {"variation_sequence": 2}})
+
+    def test_your_item_never_leads_the_games_items(self):
+        pages = self.load()
+        lamp = pages[2]["places"].pop()
+        pages[1]["places"][0]["items"].insert(0, lamp["items"][0])
+        written = self.save(pages)
+        self.assertEqual(written["Lamp_IT"]["base_item"], "/Game/Z/Z")
+        self.assertNotIn("base_item", written["Z"])
+        entry = core.read_item_plan(self.workspace, self.root)["items"][0]
+        self.assertEqual(entry["spot"]["base_item"], "/Game/Z/Z")
+        self.assertNotIn(entry["asset_rel"], self.touched)
+
+    def test_an_item_from_an_older_build_gets_the_page_for_its_size(self):
+        plan = core.read_item_plan(self.workspace, self.root)
+        plan["items"][0]["size"] = 3
+        core.write_item_plan(self.workspace, plan, self.root)
+        page = self.load()[2]
+        self.assertTrue(page["path"].endswith("ItemCategory_MedFab"))
+        written = self.save([page])["Lamp_IT"]
+        self.assertEqual((written["category"], written["category_sequence"]),
+                         (page["path"], 90))
+
+    def test_reverting_the_catalog_puts_your_items_back(self):
+        plan = core.read_item_plan(self.workspace, self.root)
+        plan["items"][0].update(spot={"base_item": "/Game/Z/Z"},
+                                printers=["Small Printer (T1)"])
+        core.write_item_plan(self.workspace, plan, self.root)
+        core.mark_workspace_editor(self.workspace, "catalog",
+                                   ["Astro/Content/A.uasset"], self.root)
+        with mock.patch.object(core, "_write_item_settings") as write:
+            core.revert_workspace_editor(self.workspace, "catalog", self.root)
+        self.assertIsNone(write.call_args.args[1]["base_item"])
+        entry = core.read_item_plan(self.workspace, self.root)["items"][0]
+        self.assertNotIn("spot", entry)
+        self.assertEqual(entry["printers"], ["Small Printer (T1)"])
+
+    def test_a_new_cost_is_saved(self):
+        pages = self.load()
+        pages[0]["places"][0]["items"][0]["cost"] = 0
+        self.save(pages)
+        self.assertEqual([(op["prop"], op["value"]) for op in self.costs],
+                         [("UnlockCost", 0)])
+        self.assertEqual(self.touched, ["Astro/Content/A.uasset"])
+
+    def test_editing_an_item_keeps_the_place_it_was_moved_to(self):
+        spot = {"base_item": "/Game/Z/Z", "category": None,
+                "category_sequence": 4, "variation_sequence": 2}
+        same = {"category": "", "category_sequence": 4, "variation_sequence": 2}
+        self.assertFalse(core._picks_place(same, spot))
+        self.assertFalse(core._picks_place({}, spot))
+        self.assertTrue(core._picks_place({**same, "category": self.BAG}, spot))
+        self.assertTrue(core._picks_place(
+            {**same, "category": ""}, {**spot, "category": self.BAG}))
+
+
 class MovePrinterItemTests(WorkspaceCase):
     """Moving items between a printer's categories has to survive a save."""
     CAT = "/Game/Cat"

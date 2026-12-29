@@ -298,6 +298,12 @@ QPushButton#primary:pressed, QPushButton#homePrimary:pressed {
 QPushButton#recent { padding: 6px 12px; font-size: 13px;
     background-color: $glass; }
 QPushButton#rowbtn { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
+QToolButton#tile { background-color: $button; color: $on_button;
+    border: 1px solid $button_edge; border-radius: 9px; padding: 4px;
+    font-size: 12px; }
+QToolButton#tile:hover { background-color: $hover; }
+QToolButton#tile:checked { background-color: $picked; color: $on_picked;
+    border: 2px solid $focus; }
 QPushButton#navbtn { text-align: left; padding: 8px 12px; }
 QPushButton#module { text-align: left; border-radius: 16px; }
 QPushButton#quiet { background: transparent; border: none; padding: 4px 0;
