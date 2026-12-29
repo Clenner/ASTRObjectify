@@ -6399,11 +6399,25 @@ if (command == "bp-add-function")
                 var amount = BuildExpr(powerSet.GetProperty("amount"));
                 if (ExprType(powerSet.GetProperty("amount")) == "int")
                     amount = MathCall("Conv_IntToFloat", amount);
-                bool take = powerSet.TryGetProperty("mode", out var powerMode)
-                    && (powerMode.GetString() ?? "") == "take";
-                if (take)
+                string powerModeName =
+                    powerSet.TryGetProperty("mode", out var powerMode)
+                        ? (powerMode.GetString() ?? "") : "";
+                if (powerModeName == "take")
                     amount = MathCall("Multiply_FloatFloat", amount,
                         FloatConst(-1f));
+                else if (powerModeName == "choose")
+                {
+                    // Mode pin: 1 gives power, 2 takes power, else 0 (off).
+                    var picked = MathCall("FFloor",
+                        BuildExpr(powerSet.GetProperty("choose")));
+                    amount = MathCall("SelectFloat",
+                        MathCall("Multiply_FloatFloat", amount,
+                            FloatConst(-1f)),
+                        MathCall("SelectFloat", amount, FloatConst(0f),
+                            MathCall("EqualEqual_IntInt", picked,
+                                IntConst(1))),
+                        MathCall("EqualEqual_IntInt", picked, IntConst(2)));
+                }
                 // Applied once at the end of the frame, so several IOs in a
                 // row don't switch the item's power on and off.
                 body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let

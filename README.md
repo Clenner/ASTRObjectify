@@ -95,7 +95,10 @@
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,
-  true/false or a game item) and **Destroy Item**. A storage-slot IO (T1–T4
+  true/false or a game item) and **Destroy Item**. A cable-plug IO moves
+  **Amount** per second; its **Mode** pin picks what it does each run
+  (1 = give power, 2 = take power, anything else = off), or the dropdown picks
+  give/take when the pin is empty. A storage-slot IO (T1–T4
   or your own slot type) adds, removes, modifies or replaces the items in
   that slot and gives the List of items on it. **Count Items** tells you how
   many items are on it, and **Item in List** reads the item at a position

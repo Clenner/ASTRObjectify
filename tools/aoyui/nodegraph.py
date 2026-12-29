@@ -74,7 +74,7 @@ CABLE_PLUG = "cable_plug"
 STORAGE_IO_TYPES = ("t1", "t2", "t3", "t4")
 IO_TYPES = {
     CABLE_PLUG: {"kind": "power",
-                 "pins": ("exec", "amount", "value"), "rows": 1},
+                 "pins": ("exec", "amount", "value", "mode"), "rows": 1},
     **{name: {"kind": "storage",
               "pins": ("exec", "item", "number", "list"), "rows": 1}
        for name in STORAGE_IO_TYPES},
@@ -149,6 +149,7 @@ PORT_LAYOUT = {
     "cmp": ([("a", "A", "dynamic"), ("b", "B", "dynamic")],
             [("value", "Result (true/false)", "bool")]),
     "io": ([("exec", "", "exec"), ("amount", "Amount", "number"),
+            ("mode", "Mode (1 give, 2 take)", "number"),
             ("item", "Item", "item"), ("number", "Number", "number")],
            [("exec", "", "exec"), ("value", "Power available", "number"),
             ("list", "Items on it", "list")]),
@@ -227,9 +228,11 @@ HELP = {
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
         "follow the white arrows to move Amount per second, or read 'Power "
-        "available' without them. A storage slot (T1-T4) adds, removes, "
-        "modifies or replaces the items on it and gives the List of items "
-        "on it."),
+        "available' without them. Plug a number into Mode to choose what it "
+        "does each time it runs: 1 gives power, 2 takes power, anything else "
+        "turns it off. With nothing on the Mode pin, the dropdown picks give "
+        "or take. A storage slot (T1-T4) adds, removes, modifies or replaces "
+        "the items on it and gives the List of items on it."),
     "constant": (
         "Value",
         "A fixed value. Choose Number, true/false, Text, a Key or an Item "
@@ -759,6 +762,9 @@ class NodeItem(QGraphicsObject):
             self.mode_combo.addItem("Give power to the network", "output")
             self.mode_combo.setCurrentIndex(max(
                 0, self.mode_combo.findData(self.io_mode)))
+            self.mode_combo.setToolTip(
+                "Used when no number is plugged into the Mode pin: 1 gives "
+                "power, 2 takes power.")
             self.mode_combo.currentIndexChanged.connect(self._pins_changed)
             self._io_mode_proxy = self._add_control(
                 scene, self.mode_combo, 10, self._row_y(1), w)

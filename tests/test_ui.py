@@ -195,20 +195,37 @@ class LogicEditorTests(unittest.TestCase):
         editor = self.make()
         node = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "value"})
+                         {"exec", "amount", "value", "mode"})
         self.assertFalse([p for p in node.proxies
                           if isinstance(p.widget(), QLineEdit)])
         # Unknown slot types act like a cable plug; storage slots show
         # their own pins instead.
         editor.set_ios([{"id": "1", "type": "something_new"}])
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "value"})
+                         {"exec", "amount", "value", "mode"})
         editor.set_ios([{"id": "2", "type": "t3"}])
         node._select_io("2")
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
                          {"exec", "item", "number", "list"})
         editor.set_ios(self.IOS)
         self.assertTrue(node.port("value", False).isVisible())
+
+    def test_a_cable_plug_io_can_take_its_mode_from_a_number(self):
+        editor = self.make(ios=[{"id": "1", "type": "cable_plug"}])
+        io = editor.add_node_at("io", QPointF(0, 0))
+        self.assertTrue(io.port("mode", True).isVisible())
+        self.assertEqual(io.pin_kind(io.port("mode", True)), "number")
+        self.assertEqual(io.port("mode", True).label,
+                         "Mode (1 give, 2 take)")
+        self.assertEqual(
+            {p.name for p in io.ports if p.is_input and p.isVisible()},
+            {"exec", "amount", "mode"})
+        editor.set_ios([{"id": "2", "type": "t2"}])
+        io._select_io("2")
+        self.assertFalse(io.port("mode", True).isVisible())
+        editor.set_ios([{"id": "1", "type": "cable_plug"}])
+        io._select_io("1")
+        self.assertTrue(io.port("mode", True).isVisible())
 
     def test_wires_survive_opening_an_io_node_before_its_ios_are_known(self):
         editor = self.make({"nodes": [

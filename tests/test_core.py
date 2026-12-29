@@ -1426,6 +1426,32 @@ class LogicGraphTests(unittest.TestCase):
                           props["NetPowerOutput"]), (False, True, 50.0))
         self.assertTrue(part("take", "output")[0])
 
+    def test_a_cable_plug_can_pick_give_or_take_with_a_number(self):
+        body = self.compile(
+            [node(2, "io", io_id="1"),
+             node(9, "constant", const_type="number", const_value="50"),
+             node(10, "constant", const_type="number", const_value="1")],
+            [wire(1, "exec", 2, "exec"), wire(9, "value", 2, "amount"),
+             wire(10, "value", 2, "mode")])
+        self.assertEqual(body["ops"], [{"power_set": {
+            "mode": "choose", "choose": {"const": 1.0, "type": "number"},
+            "amount": {"const": 50.0, "type": "number"}}}])
+        self.assertEqual(body["tick_ops"][-1],
+                         {"power_apply": {"both": True, "keep": False}})
+        props = {p["name"]: p["value"]
+                 for p in core._power_part(body)["props"]}
+        self.assertEqual((props["bIsGenerator"], props["bIsLoad"],
+                          props["NetPowerOutput"]), (True, True, 50.0))
+
+    def test_the_cable_plug_mode_number_must_be_a_number(self):
+        with self.assertRaisesRegex(ValueError, "Mode"):
+            self.compile(
+                [node(2, "io", io_id="1"),
+                 node(9, "constant", const_type="number", const_value="50"),
+                 node(10, "constant", const_type="str", const_value="give")],
+                [wire(1, "exec", 2, "exec"), wire(9, "value", 2, "amount"),
+                 wire(10, "value", 2, "mode")])
+
     def test_an_item_that_only_has_a_cable_does_nothing_with_power(self):
         props = {p["name"]: p["value"] for p in
                  core._power_part({"ops": [], "tick_ops": []})["props"]}

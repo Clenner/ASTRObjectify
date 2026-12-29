@@ -76,6 +76,22 @@ class BuiltItemTests(unittest.TestCase):
         # Only the game's character finds its power part this way.
         self.assertNotIn(b"ActorPowerComponent", names)
 
+    def test_a_cable_plug_mode_can_be_chosen_by_a_number(self):
+        names = self.finish({
+            "nodes": [{"id": 1, "kind": "event", "event": "use"},
+                      {"id": 2, "kind": "io", "io_id": "1"},
+                      {"id": 3, "kind": "constant", "const_type": "number",
+                       "const_value": "50"},
+                      {"id": 4, "kind": "constant", "const_type": "number",
+                       "const_value": "2"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [3, "value"], "to": [2, "amount"]},
+                      {"from": [4, "value"], "to": [2, "mode"]}]},
+            [[0, 0, 1, 0, 0, 0, "1"]])
+        for name in (b"EqualEqual_IntInt", b"FFloor", b"SelectFloat",
+                     b"bIsGenerator", b"bIsLoad"):
+            self.assertIn(name, names)
+
     def test_variables_and_a_timer_build_into_the_item(self):
         names = self.finish({
             "nodes": [

@@ -7438,6 +7438,7 @@ PORT_TITLES = {
     "number": "its Number pin. Plug in a Number value",
     "item": "its Item pin. Plug in an Item value",
     "list": "its List pin. Plug in the List from a storage IO node",
+    "mode": "its Mode pin. Plug in 1 to give power or 2 to take power",
     "a": "pin A",
     "b": "pin B",
 }
@@ -8052,9 +8053,20 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             io_id = str(node.get("io_id") or "").strip()
             if _is_storage_io(io_type_of(io_id)):
                 return [storage_action(node_id, node, io_id)], False
-            power = {
-                "mode": "output" if node.get("io_mode") == "output" else "take",
-                "amount": io_amount(node_id, node)}
+            power = {"amount": io_amount(node_id, node)}
+            if plugged_in(node_id, "mode"):
+                # The Mode pin takes a number: 1 gives power, 2 takes it,
+                # anything else turns the IO off.
+                mode = input_value(node_id, "mode")
+                if not _is_number_type(mode["type"]):
+                    raise ValueError(
+                        "A cable plug IO node needs a number on its Mode "
+                        "pin: 1 gives power, 2 takes power.")
+                power["mode"] = "choose"
+                power["choose"] = mode
+            else:
+                power["mode"] = ("output" if node.get("io_mode") == "output"
+                                 else "take")
             if keeps_power:
                 power["keep"] = True
             return [{"power_set": power}], False
@@ -8190,9 +8202,10 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
         tick_ops = [{"add_key": key, "action": f"AOY_{key}"}] + tick_ops
     modes = {move["mode"] for move in _find_in([ops, tick_ops], "power_set")}
     if modes:
+        both = len(modes) > 1 or "choose" in modes
         # Last, and also when a saved Toggle comes back on after loading.
         tick_ops = tick_ops + [{"power_apply": {
-            "both": len(modes) > 1, "keep": keeps_power}}]
+            "both": both, "keep": keeps_power}}]
     return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt,
             "switches_unsaved": [
                 f"AOYToggle{node_id}" for node_id, node in nodes.items()
