@@ -163,6 +163,60 @@ class BuiltItemTests(unittest.TestCase):
                      b"AddItem", b"K2_DestroyActor", b"AOYSlot", b"IO1"):
             self.assertIn(name, names)
 
+    def test_list_values_count_and_pick_items_on_a_storage_slot(self):
+        lamp = self.folder / "Lamp_BP.uasset"
+        slots_file = self.folder / "slots.json"
+        slots_file.write_text(json.dumps({"slots": [{
+            "name": "IO1", "variable": True,
+            "slot_class": "/Game/Slots/Any_Slot",
+            "location": [0, 0, 0], "rotation": [0, 0, 0]}]}),
+            encoding="utf-8")
+        core._aoytrade_json("bp-add-child-slots", lamp, slots_file)
+        graph = {
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "io", "io_id": "1", "io_action": "add"},
+                {"id": 3, "kind": "list_item"},
+                {"id": 4, "kind": "constant", "const_type": "number",
+                 "const_value": "0"},
+                {"id": 5, "kind": "io", "io_id": "1", "io_action": "modify"},
+                {"id": 6, "kind": "constant", "const_type": "number",
+                 "const_value": "0.5"},
+                {"id": 7, "kind": "if"},
+                {"id": 8, "kind": "cmp", "op": "gte"},
+                {"id": 9, "kind": "list_count"},
+                {"id": 10, "kind": "constant", "const_type": "number",
+                 "const_value": "1"},
+                {"id": 11, "kind": "destroy"},
+                {"id": 12, "kind": "constant", "const_type": "item",
+                 "const_value":
+                     "/Game/Items/ItemTypes/Minables/Astronium/Astronium"},
+                {"id": 13, "kind": "cmp", "op": "eq"},
+                {"id": 14, "kind": "bool", "op": "and"}],
+            "edges": [
+                {"from": [1, "exec"], "to": [2, "exec"]},
+                {"from": [2, "exec"], "to": [5, "exec"]},
+                {"from": [5, "exec"], "to": [7, "exec"]},
+                {"from": [5, "list"], "to": [3, "list"]},
+                {"from": [4, "value"], "to": [3, "number"]},
+                {"from": [3, "value"], "to": [2, "item"]},
+                {"from": [6, "value"], "to": [5, "number"]},
+                {"from": [5, "list"], "to": [9, "list"]},
+                {"from": [9, "value"], "to": [8, "a"]},
+                {"from": [10, "value"], "to": [8, "b"]},
+                {"from": [3, "value"], "to": [13, "a"]},
+                {"from": [12, "value"], "to": [13, "b"]},
+                {"from": [8, "value"], "to": [14, "a"]},
+                {"from": [13, "value"], "to": [14, "b"]},
+                {"from": [14, "value"], "to": [7, "cond"]},
+                {"from": [7, "any"], "to": [11, "exec"]}]}
+        names = self.finish(graph, [[0, 0, 0, 0, 0, 0, "1", "t1"]])
+        for name in (b"KismetArrayLibrary", b"Default__KismetArrayLibrary",
+                     b"Array_Length", b"Conv_IntToFloat",
+                     b"FFloor", b"GetFunctionalItemTypeClass",
+                     b"EqualEqual_ClassClass"):
+            self.assertIn(name, names)
+
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"
         core._write_item_settings(lamp, {"side": "right"})

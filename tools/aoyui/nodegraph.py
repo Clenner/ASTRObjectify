@@ -55,12 +55,16 @@ CATALOG = (
     )),
     ("Values — numbers, text, keys and true/false", (
         {"kind": "constant",
-         "label": "Value — a number, text, key or true/false"},
+         "label": "Value — a number, text, key, true/false or item"},
         {"kind": "math", "label": "Math — add, subtract, multiply, divide"},
         {"kind": "cmp", "label": "Compare — bigger / smaller / equal?"},
         {"kind": "bool", "label": "Logic — AND / OR / XOR / NOT"},
         {"kind": "getvar",
          "label": "Get Variable — read a saved number or true/false"},
+        {"kind": "list_count",
+         "label": "Count Items — how many items are in a List"},
+        {"kind": "list_item",
+         "label": "Item in List — the item at a position (0 is first)"},
     )),
 )
 
@@ -116,6 +120,8 @@ KINDS = {
     "setvar": ("Set Variable", ["exec", "value"], ["exec"], "#2e6f8f"),
     "getvar": ("Get Variable", [], ["value"], "#2a9d8f"),
     "setattr": ("Change Attribute", ["exec"], ["exec"], "#8e6c3a"),
+    "list_count": ("Count Items", ["list"], ["value"], "#2a8fb0"),
+    "list_item": ("Item in List", ["list", "number"], ["value"], "#c26a1b"),
 }
 
 # Port definitions per kind: (name, label, pin_kind).
@@ -157,6 +163,11 @@ PORT_LAYOUT = {
                [("exec", "", "exec")]),
     "getvar": ([], [("value", "Value", "dynamic")]),
     "setattr": ([("exec", "", "exec")], [("exec", "", "exec")]),
+    "list_count": ([("list", "List", "list")],
+                   [("value", "Count", "number")]),
+    "list_item": ([("list", "List", "list"),
+                   ("number", "Position (0 = first)", "number")],
+                  [("value", "Item", "item")]),
 }
 
 # kind -> embedded control type
@@ -274,6 +285,17 @@ HELP = {
         "the game is running. Pick Title, Description or Subtitle in the "
         "dropdown and type the new words in the box. The white arrow carries "
         "on afterwards, so you can chain several changes together."),
+    "list_count": (
+        "Count Items",
+        "Tells you how many items are on a storage slot. Plug the List from "
+        "a storage IO node into its List pin; the Count pin gives a number "
+        "you can put into Math or Compare."),
+    "list_item": (
+        "Item in List",
+        "Gets the item at a position on a storage slot. Plug the List from "
+        "a storage IO node into List; 0 in Number means the first item, 1 "
+        "the second, and so on. The Item pin can feed Add Item or Replace "
+        "Item, or Compare to check what the item is."),
 }
 
 DEFAULT_HELP = (

@@ -1805,6 +1805,147 @@ class StorageIOTests(unittest.TestCase):
         self.assertFalse(core._power_part(body)["props"][1]["value"])
 
 
+class ListValueTests(unittest.TestCase):
+    IOS = [{"id": "1", "type": "t1"}]
+
+    def compile(self, nodes, edges):
+        return core.compile_logic_graph({"nodes": nodes, "edges": edges},
+                                        self.IOS)
+
+    def test_the_items_on_a_storage_slot_can_be_counted(self):
+        body = self.compile([
+            node(1, "event", event="use"),
+            node(2, "io", io_id="1", io_action="modify"),
+            node(3, "constant", const_type="number", const_value="0.5"),
+            node(4, "if"), node(5, "cmp", op="gte"),
+            node(6, "constant", const_type="number", const_value="3"),
+            node(7, "list_count"), node(8, "destroy")],
+            [wire(1, "exec", 2, "exec"),
+             wire(3, "value", 2, "number"),
+             wire(2, "exec", 4, "exec"),
+             wire(2, "list", 7, "list"),
+             wire(7, "value", 5, "a"), wire(6, "value", 5, "b"),
+             wire(5, "value", 4, "cond"), wire(4, "any", 8, "exec")])
+        self.assertEqual(body["ops"][1], {
+            "if": {"cmp": "gte", "operand": "number", "type": "bool",
+                   "a": {"list_count": {"storage_list": "1", "type": "list"},
+                         "type": "number"},
+                   "b": {"const": 3.0, "type": "number"}},
+            "then": [{"destroy": True}]})
+
+    def test_an_item_can_be_read_from_the_list_by_position(self):
+        body = self.compile([
+            node(1, "event", event="use"),
+            node(2, "io", io_id="1", io_action="add"),
+            node(3, "list_item"),
+            node(4, "io", io_id="1", io_action="modify"),
+            node(5, "constant", const_type="number", const_value="0")],
+            [wire(1, "exec", 2, "exec"), wire(2, "exec", 4, "exec"),
+             wire(4, "list", 3, "list"), wire(5, "value", 3, "number"),
+             wire(3, "value", 2, "item"), wire(5, "value", 4, "number")])
+        self.assertEqual(body["ops"][0], {"storage_io": {
+            "io": "1", "action": "add",
+            "item": {"list_item": {"storage_list": "1", "type": "list"},
+                     "at": {"const": 0.0, "type": "number"},
+                     "type": "item"}}})
+
+    def test_items_can_be_compared(self):
+        body = self.compile([
+            node(1, "event", event="use"), node(2, "if"),
+            node(3, "cmp", op="eq"), node(4, "list_item"),
+            node(5, "constant", const_type="item",
+                 const_value="/Game/Items/Astronium"),
+            node(6, "destroy"),
+            node(7, "io", io_id="1", io_action="modify"),
+            node(8, "constant", const_type="number", const_value="0.5"),
+            node(9, "constant", const_type="number", const_value="0")],
+            [wire(1, "exec", 7, "exec"), wire(8, "value", 7, "number"),
+             wire(7, "exec", 2, "exec"), wire(7, "list", 4, "list"),
+             wire(9, "value", 4, "number"), wire(4, "value", 3, "a"),
+             wire(5, "value", 3, "b"), wire(3, "value", 2, "cond"),
+             wire(2, "any", 6, "exec")])
+        condition = body["ops"][1]["if"]
+        self.assertEqual((condition["cmp"], condition["operand"]),
+                         ("eq", "item"))
+        self.assertEqual(condition["b"],
+                         {"item": "/Game/Items/Astronium", "type": "item"})
+        self.assertEqual(condition["a"]["type"], "item")
+
+    def test_items_can_only_be_compared_as_the_same_or_different(self):
+        body = self.compile([
+            node(1, "event", event="use"), node(2, "io", io_id="1",
+                                                io_action="modify"),
+            node(3, "constant", const_type="number", const_value="0.5"),
+            node(4, "if"), node(5, "cmp", op="neq"), node(6, "destroy"),
+            node(7, "list_item"), node(8, "constant", const_type="number",
+                                         const_value="0"),
+            node(9, "constant", const_type="item",
+                 const_value="/Game/Items/Astronium")],
+            [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "number"),
+             wire(2, "exec", 4, "exec"), wire(2, "list", 7, "list"),
+             wire(8, "value", 7, "number"), wire(7, "value", 5, "a"),
+             wire(9, "value", 5, "b"), wire(5, "value", 4, "cond"),
+             wire(4, "any", 6, "exec")])
+        self.assertEqual(body["ops"][1]["if"]["cmp"], "neq")
+        self.assertEqual(body["ops"][1]["if"]["operand"], "item")
+        with self.assertRaisesRegex(ValueError, "Item"):
+            self.compile([
+                node(1, "event", event="use"), node(2, "io", io_id="1",
+                                                    io_action="modify"),
+                node(3, "constant", const_type="number", const_value="0.5"),
+                node(4, "if"), node(5, "cmp", op="gt"), node(6, "destroy"),
+                node(7, "constant", const_type="item",
+                     const_value="/Game/Items/Astronium"),
+                node(8, "constant", const_type="item",
+                     const_value="/Game/Items/Resin")],
+                [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "number"),
+                 wire(2, "exec", 4, "exec"), wire(7, "value", 5, "a"),
+                 wire(8, "value", 5, "b"), wire(5, "value", 4, "cond"),
+                 wire(4, "any", 6, "exec")])
+
+    def test_list_nodes_need_the_right_pins(self):
+        with self.assertRaisesRegex(ValueError, "List"):
+            self.compile([
+                node(1, "event", event="use"), node(2, "destroy"),
+                node(3, "if"), node(4, "list_count"),
+                node(5, "constant", const_type="number", const_value="1")],
+                [wire(1, "exec", 3, "exec"),
+                 wire(5, "value", 4, "list"),
+                 wire(4, "value", 3, "cond"), wire(3, "any", 2, "exec")])
+        with self.assertRaisesRegex(ValueError, "Number"):
+            self.compile([
+                node(1, "event", event="use"), node(2, "io", io_id="1",
+                                                    io_action="add"),
+                node(3, "list_item")],
+                [wire(1, "exec", 2, "exec"),
+                 wire(2, "list", 3, "list"),
+                 wire(3, "value", 2, "item")])
+
+    def test_an_if_cannot_pass_list_or_item_values(self):
+        for kind in ("list", "item"):
+            with self.subTest(kind):
+                nodes = [node(1, "event", event="use"), node(2, "if"),
+                         node(3, "io", io_id="1", io_action="modify"),
+                         node(4, "constant", const_type="number",
+                              const_value="0.5"),
+                         node(5, "constant", const_type="bool",
+                              const_value="true"),
+                         node(6, "setvar", var_name="Taken", var_type="bool")]
+                edges = [wire(1, "exec", 3, "exec"),
+                         wire(4, "value", 3, "number"),
+                         wire(3, "exec", 6, "exec"),
+                         wire(5, "value", 2, "cond"),
+                         wire(2, "any", 6, "value")]
+                if kind == "list":
+                    edges.append(wire(3, "list", 2, "true"))
+                else:
+                    nodes.append(node(7, "constant", const_type="item",
+                                      const_value="/Game/Items/Astronium"))
+                    edges.append(wire(7, "value", 2, "true"))
+                with self.assertRaisesRegex(ValueError, "If"):
+                    self.compile(nodes, edges)
+
+
 class ChangeAttributeTests(unittest.TestCase):
     def compile(self, attribute, text):
         return core.compile_logic_graph({

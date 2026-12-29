@@ -5442,6 +5442,32 @@ if (command == "bp-add-function")
             Parameters = parameters,
         };
 
+    // A pure function from the engine's array library (Length, Get).
+    UAssetAPI.Kismet.Bytecode.KismetExpression ArrayCall(string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+    {
+        int function = EnsureFunctionImport("/Script/Engine",
+            "KismetArrayLibrary", func);
+        var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        {
+            StackNode = new FPackageIndex(function),
+            Parameters = parameters,
+        };
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_ObjectConst
+                {
+                    Value = EnsureDefaultObjectImport(asset,
+                        "Default__KismetArrayLibrary", "KismetArrayLibrary",
+                        "/Script/Engine", "/Script/Engine"),
+                },
+            Offset = (uint)SizeOf(asset, call),
+            RValuePointer = Pointer(function, "ReturnValue"),
+            ContextExpression = call,
+        };
+    }
+
     UAssetAPI.Kismet.Bytecode.KismetExpression DeltaSeconds()
         => PureCall("/Script/Engine", "GameplayStatics",
             "GetWorldDeltaSeconds",
@@ -5807,6 +5833,17 @@ if (command == "bp-add-function")
                 };
                 return StringCall(stringName, a, b);
             }
+            if (operand == "item")
+            {
+                string classCmp = op switch
+                {
+                    "eq" => "EqualEqual_ClassClass",
+                    "neq" => "NotEqual_ClassClass",
+                    _ => throw new InvalidOperationException(
+                        "Unknown item comparison: " + op),
+                };
+                return MathCall(classCmp, a, b);
+            }
             if (operand == "bool")
             {
                 var different = MathCall("BooleanXOR", a, b);
@@ -5832,8 +5869,23 @@ if (command == "bp-add-function")
         }
         if (expr.TryGetProperty("storage_list", out var listIo))
         {
-            LoadSlot(listIo.GetString() ?? "");
-            return SlotCall("GetSlotItems", SlotMember());
+            string ioId = listIo.GetString() ?? "";
+            LoadSlot(ioId);
+            return SlotCall("GetSlotItems", SlotMember(ioId));
+        }
+        if (expr.TryGetProperty("list_count", out var listCount))
+            return MathCall("Conv_IntToFloat",
+                ArrayCall("Array_Length", BuildExpr(listCount)));
+        if (expr.TryGetProperty("list_item", out var listItem))
+        {
+            var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_ArrayGetByRef
+            {
+                ArrayVariable = BuildExpr(listItem),
+                ArrayIndex = MathCall("FFloor",
+                    BuildExpr(expr.GetProperty("at"))),
+            };
+            return CallOn(read, "/Script/Astro", "PhysicalItem",
+                "GetFunctionalItemTypeClass");
         }
         if (expr.TryGetProperty("item", out var itemRef))
         {
@@ -5857,13 +5909,23 @@ if (command == "bp-add-function")
                 ioSlotNames[pair.Name] = pair.Value.GetString() ?? "";
     }
 
-    void EnsureSlotMember()
+    // One hidden slot-reference member per storage IO, so an expression can
+    // read two different slots without one overwriting the other.
+    string SlotMemberName(string ioId)
     {
-        foreach (var word in new[] { "AOYSlot", "StructProperty" })
-            asset.AddNameReference(new FString(word));
+        var bits = new System.Text.StringBuilder("AOYSlot");
+        foreach (char c in ioId)
+            bits.Append(char.IsAsciiLetterOrDigit(c) ? c : '_');
+        return bits.ToString();
+    }
+
+    void EnsureSlotMember(string member)
+    {
+        asset.AddNameReference(new FString(member));
+        asset.AddNameReference(new FString("StructProperty"));
         var known = classExport.LoadedProperties
             ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
-        if (known.Any(p => p.Name.ToString() == "AOYSlot"))
+        if (known.Any(p => p.Name.ToString() == member))
             return;
         var slotType = EnsureAssetImport(asset,
             "/Script/Astro/SlotReference", "ScriptStruct",
@@ -5874,7 +5936,7 @@ if (command == "bp-add-function")
             new UAssetAPI.FieldTypes.FStructProperty
             {
                 SerializedType = new FName(asset, "StructProperty"),
-                Name = new FName(asset, "AOYSlot"),
+                Name = new FName(asset, member),
                 Flags = EObjectFlags.RF_Public | EObjectFlags.RF_LoadCompleted,
                 ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
                 ElementSize = 16,
@@ -5889,10 +5951,10 @@ if (command == "bp-add-function")
             }).ToArray();
     }
 
-    UAssetAPI.Kismet.Bytecode.KismetExpression SlotMember()
+    UAssetAPI.Kismet.Bytecode.KismetExpression SlotMember(string ioId)
         => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
         {
-            Variable = Pointer(classIndex, "AOYSlot"),
+            Variable = Pointer(classIndex, SlotMemberName(ioId)),
         };
 
     UAssetAPI.Kismet.Bytecode.KismetExpression SlotCall(string function,
@@ -5901,7 +5963,8 @@ if (command == "bp-add-function")
 
     void LoadSlot(string ioId)
     {
-        EnsureSlotMember();
+        string member = SlotMemberName(ioId);
+        EnsureSlotMember(member);
         string slotVar = ioSlotNames.TryGetValue(ioId, out var mapped)
             && mapped.Length > 0 ? mapped : "IO" + ioId;
         var component = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
@@ -5912,8 +5975,8 @@ if (command == "bp-add-function")
             "ChildSlotComponent", "MakeReference");
         body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
         {
-            Value = Pointer(classIndex, "AOYSlot"),
-            Variable = SlotMember(),
+            Value = Pointer(classIndex, member),
+            Variable = SlotMember(ioId),
             Expression = reference,
         });
     }
@@ -5948,23 +6011,24 @@ if (command == "bp-add-function")
         {
             var item = BuildExpr(op.GetProperty("item"));
             body.Add(PureCall("/Script/Astro", "SlotStatics", "AddItem",
-                SlotMember(), item, IntConst(1), FloatConst(0f)));
+                SlotMember(ioId), item, IntConst(1), FloatConst(0f)));
         }
         else if (action == "remove" || action == "replace")
         {
-            var index = MathCall("Truncate",
+            var index = MathCall("FFloor",
                 BuildExpr(op.GetProperty("number")));
-            DestroyActorExpression(SlotCall("GetSlotItem", SlotMember(), index));
+            DestroyActorExpression(SlotCall("GetSlotItem",
+                SlotMember(ioId), index));
             if (action == "replace")
             {
                 var item = BuildExpr(op.GetProperty("item"));
                 body.Add(PureCall("/Script/Astro", "SlotStatics", "AddItem",
-                    SlotMember(), item, IntConst(1), FloatConst(0f)));
+                    SlotMember(ioId), item, IntConst(1), FloatConst(0f)));
             }
         }
         else if (action == "modify")
         {
-            var primary = SlotCall("GetSlotPrimaryItem", SlotMember());
+            var primary = SlotCall("GetSlotPrimaryItem", SlotMember(ioId));
             int physical = EnsureAssetImport(asset,
                 "/Script/Astro/PhysicalItem", "Class",
                 "/Script/CoreUObject").Index;

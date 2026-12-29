@@ -7422,6 +7422,8 @@ NODE_TITLES = {
     "getvar": "Get Variable",
     "timer": "Timer",
     "setattr": "Change Attribute",
+    "list_count": "Count Items",
+    "list_item": "Item in List",
 }
 
 CHANGE_ATTRIBUTES = ("title", "description", "subtitle")
@@ -7435,6 +7437,7 @@ PORT_TITLES = {
     "every": "its Every pin. Plug in a number of seconds",
     "number": "its Number pin. Plug in a Number value",
     "item": "its Item pin. Plug in an Item value",
+    "list": "its List pin. Plug in the List from a storage IO node",
     "a": "pin A",
     "b": "pin B",
 }
@@ -7763,6 +7766,11 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             raise ValueError(
                 "On Use's key is fixed when the item is built, so it "
                 "can't go through an If. Plug the Key straight in.")
+        if types & {"list", "item"}:
+            raise ValueError(
+                "An If can only pass numbers, true/false values or text. "
+                "Plug List and Item values straight into the node that "
+                "needs them.")
         if types and types <= set(NUMBER_TYPES):
             # Every number is the same kind of cable.
             sides = [side if side is None or side["type"] == NUMBER_TYPE
@@ -7819,6 +7827,25 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
         if kind == "getvar":
             prop, var_type, _name = variable_info(node)
             return {"var": prop, "type": var_type}
+        if kind == "list_count":
+            items = input_value(node_id, "list")
+            if items["type"] != "list":
+                raise ValueError(
+                    "The Count Items node needs a List on its List pin. "
+                    "Plug in the List from a storage IO node.")
+            return {"list_count": items, "type": NUMBER_TYPE}
+        if kind == "list_item":
+            items = input_value(node_id, "list")
+            if items["type"] != "list":
+                raise ValueError(
+                    "The Item in List node needs a List on its List pin. "
+                    "Plug in the List from a storage IO node.")
+            position = input_value(node_id, "number")
+            if not _is_number_type(position["type"]):
+                raise ValueError(
+                    "The Item in List node needs a number on its Number pin "
+                    "for the position (0 is the first item).")
+            return {"list_item": items, "at": position, "type": "item"}
         if kind == "int":
             return {"const": int(node.get("int_value", 1)),
                     "type": NUMBER_TYPE}
@@ -7873,10 +7900,13 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                 operand = "str"
             elif left["type"] == right["type"] == "bool":
                 operand = "bool"
+            elif left["type"] == right["type"] == "item":
+                operand = "item"
             else:
                 raise ValueError(
                     "A Compare node needs two values of the same kind: two "
-                    "numbers, two true/false values or two texts.")
+                    "numbers, two true/false values, two texts or two "
+                    "items.")
             op = str(node.get("op") or "gt")
             if op not in ("gt", "lt", "gte", "lte", "eq", "neq"):
                 raise ValueError("A Compare node has an unknown operation.")
@@ -7887,6 +7917,10 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             if operand == "str" and op not in ("eq", "neq"):
                 raise ValueError(
                     "Text comparisons can only use 'is the same as' (==) or "
+                    "'is different from' (!=).")
+            if operand == "item" and op not in ("eq", "neq"):
+                raise ValueError(
+                    "Item comparisons can only use 'is the same as' (==) or "
                     "'is different from' (!=).")
             return {"cmp": op, "a": left, "b": right,
                     "type": "bool", "operand": operand}

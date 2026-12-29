@@ -46,14 +46,16 @@ class FeatureEditorTests(unittest.TestCase):
     def test_palette_stays_small_with_one_logic_node(self):
         entries = [e for _group, group in nodegraph.CATALOG for e in group]
         kinds = [e["kind"] for e in entries]
-        self.assertEqual(len(entries), 14)
+        self.assertEqual(len(entries), 16)
         self.assertEqual([len(group) for _title, group in nodegraph.CATALOG],
-                         [3, 6, 5])
+                         [3, 6, 7])
         self.assertEqual(kinds.count("bool"), 1)
         self.assertEqual(kinds.count("setvar"), 1)
         self.assertEqual(kinds.count("getvar"), 1)
         self.assertEqual(kinds.count("timer"), 1)
         self.assertEqual(kinds.count("setattr"), 1)
+        self.assertEqual(kinds.count("list_count"), 1)
+        self.assertEqual(kinds.count("list_item"), 1)
         self.assertFalse({"and", "or", "not", "call"} & set(kinds))
         self.assertEqual([e["event"] for e in entries if e["kind"] == "event"],
                          ["use", "tick"])
@@ -563,6 +565,25 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual(node.item_button.text(), "Resin")
         self.assertEqual(node.const_value,
                          "/Game/Items/ItemTypes/Compounds/Resin")
+
+    def test_list_nodes_count_and_pick_items_from_a_storage_slot(self):
+        editor = self.make(ios=[{"id": "1", "type": "t1"}])
+        count = editor.add_node_at("list_count", QPointF(0, 0))
+        self.assertEqual(count.pin_kind(count.port("value", False)), "number")
+        self.assertEqual(count.pin_kind(count.port("list", True)), "list")
+        pick = editor.add_node_at("list_item", QPointF(0, 0))
+        self.assertEqual(pick.pin_kind(pick.port("value", False)), "item")
+        self.assertEqual(pick.pin_kind(pick.port("list", True)), "list")
+        self.assertEqual(pick.pin_kind(pick.port("number", True)), "number")
+        io = editor.add_node_at("io", QPointF(0, 0))
+        self.assertTrue(nodegraph.connect(io.port("list", False),
+                                          pick.port("list", True)))
+        saved = editor.to_graph()
+        self.assertEqual(
+            sorted(n["kind"] for n in saved["nodes"]),
+            ["event", "io", "list_count", "list_item"])
+        compiled = nodegraph.compile_graph(saved, [{"id": "1", "type": "t1"}])
+        self.assertEqual(compiled["ops"], [])
 
     def test_storage_io_node_has_actions_and_item_pins(self):
         ios = [{"id": "1", "type": "t2"}]
