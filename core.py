@@ -4887,10 +4887,117 @@ IO_SLOT_TYPES = {
 }
 
 
-def io_slot_class(io_type) -> str:
+SLOT_TYPES_FILE = ".aoy_slottypes.json"
+SLOT_GRID = 8
+
+
+def _slot_types_path(workspace_path, root=None) -> Path:
+    return _resolve_workspace(workspace_path, root) / SLOT_TYPES_FILE
+
+
+def _clean_slot_shape(data) -> dict:
+    """Clamp a slot type's drawn strokes and slotlets to the design grid."""
+    strokes = []
+    for raw in (data or {}).get("strokes") or []:
+        points = []
+        for point in raw or []:
+            try:
+                x, y = (int(round(float(point[0]))), int(round(float(point[1]))))
+            except (TypeError, ValueError, IndexError):
+                continue
+            xy = [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
+            if not points or points[-1] != xy:
+                points.append(xy)
+        if len(points) >= 2:
+            strokes.append(points)
+    slotlets = []
+    for point in (data or {}).get("slotlets") or []:
+        try:
+            x, y = (int(round(float(point[0]))), int(round(float(point[1]))))
+        except (TypeError, ValueError, IndexError):
+            continue
+        xy = [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
+        if xy not in slotlets:
+            slotlets.append(xy)
+    return {"strokes": strokes, "slotlets": slotlets}
+
+
+def list_slot_types(workspace_path, root=None) -> list[dict]:
+    """The custom slot types this mod made, in the order they were made."""
+    try:
+        data = json.loads(_slot_types_path(workspace_path, root)
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    entries = data.get("slots") if isinstance(data, dict) else None
+    result = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        slot_id = str(entry.get("id") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if not slot_id or not name:
+            continue
+        result.append({"id": slot_id, "name": name,
+                       **_clean_slot_shape(entry)})
+    return result
+
+
+def _write_slot_types(workspace_path, slots, root=None) -> None:
+    _write_json(_slot_types_path(workspace_path, root), {"slots": slots})
+
+
+def save_slot_type(workspace_path, slot: dict, root=None) -> dict:
+    """Create or update a custom slot type; returns the saved entry."""
+    slots = list_slot_types(workspace_path, root)
+    name = str(slot.get("name") or "").strip()
+    if not name:
+        raise ValueError("A slot type needs a name.")
+    slot_id = str(slot.get("id") or "").strip()
+    if not slot_id:
+        base = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "slot"
+        slot_id = base
+        number = 2
+        taken = {entry["id"] for entry in slots} | set(IO_SLOT_TYPES)
+        while slot_id in taken:
+            slot_id = f"{base}_{number}"
+            number += 1
+    entry = {"id": slot_id, "name": name, **_clean_slot_shape(slot)}
+    for index, old in enumerate(slots):
+        if old["id"] == slot_id:
+            slots[index] = entry
+            break
+    else:
+        slots.append(entry)
+    _write_slot_types(workspace_path, slots, root)
+    return entry
+
+
+def delete_slot_type(workspace_path, slot_id, root=None) -> bool:
+    slots = list_slot_types(workspace_path, root)
+    kept = [entry for entry in slots if entry["id"] != str(slot_id)]
+    if len(kept) == len(slots):
+        return False
+    _write_slot_types(workspace_path, kept, root)
+    if not kept:
+        try:
+            _slot_types_path(workspace_path, root).unlink()
+        except OSError:
+            pass
+    return True
+
+
+def io_slot_class(io_type, slot_types=None) -> str:
     """The game slot blueprint for an IO's slot type."""
-    entry = IO_SLOT_TYPES.get(str(io_type or "").strip().lower())
-    return (entry or IO_SLOT_TYPES["cable_plug"])["slot_class"]
+    key = str(io_type or "").strip().lower()
+    entry = IO_SLOT_TYPES.get(key)
+    if entry:
+        return entry["slot_class"]
+    if slot_types and any(str(item.get("id") or "") == key
+                          for item in slot_types):
+        # Custom slot types use the game's generic item slot for now.
+        return "/Game/Slots/Any_Slot"
+    return IO_SLOT_TYPES["cable_plug"]["slot_class"]
 
 
 def _io_type_of(io_type) -> str:

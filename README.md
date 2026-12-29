@@ -110,6 +110,11 @@
   boost, terrain tool power and size, shredder speed and launch force, wind
   power threshold, and switches for missions on and off (including in creative
   mode).
+- **Slot types** &mdash; IOs can be cable plugs or T1–T4 item slots. Advanced
+  &rarr; Add Slot Type... opens a small designer: draw straight or curved
+  lines on a grid, right-click a dead end to make a slotlet, watch the repeat
+  preview, then pick that slot type in Edit IO. Each slot type gets its own
+  workspace tile to reopen, rename or delete it.
 - **Notes** &mdash; Edit &rarr; Add Note... puts a `.txt` or `.md` file in the
   mod for whoever opens it later (a readme, credits or a few words about how it
   works). Notes sit beside the game's files, so they never change how the mod

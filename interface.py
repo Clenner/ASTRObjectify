@@ -14,6 +14,7 @@ try:
     import appearance
     import effects
     import gamerules
+    import slotdesigner
     import catalog
     import itembuilder
     import loading
@@ -109,6 +110,7 @@ TILE_ICONS = {
     "stations": "Modules-Components/ui_icon_comp_smelter",
     "files": "Modules-Components/ui_icon_comp_package",
     "notes": "Items/ui_icon_item_data",
+    "slottype": "Actions/ui_action_build",
 }
 
 
@@ -554,8 +556,11 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       every few seconds; type how many seconds in its box). Plug a <b>Text</b>
       into <b>On Use</b> to change the word USE, and a <b>Key</b> to change
       which key or mouse button it waits for. In the Model tab, <b>Edit IO</b>
-      chooses what each IO is: a <b>Cable Plug</b> or a <b>T1–T4</b> item
-      slot. The <b>IO</b> node uses the IO you
+      chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
+      slot, or one of your own slot types made with <b>Advanced &rarr; Add
+      Slot Type...</b> (drag to draw straight or curved lines, right-click a
+      dead end to add a slotlet, and the preview shows how it repeats). The
+      <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per
       second, and tells you how much is available. All cable plugs on one item
       share the same power. <b>Set Variable</b> saves a value under a name you
@@ -821,6 +826,8 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogNewFolder)
         add_action(self.advanced_menu, "Edit Item...", self.edit_items,
                    QStyle.SP_FileDialogContentsView)
+        add_action(self.advanced_menu, "Add Slot Type...",
+                   self.add_slot_type, QStyle.SP_FileDialogNewFolder)
         add_action(self.advanced_menu, "Render All Previews",
                    self.render_all_previews, QStyle.SP_BrowserReload)
 
@@ -1442,6 +1449,10 @@ class AOYWindow(QMainWindow):
             notes = core.list_mod_notes(self.active_mod)
         except (ValueError, OSError):
             notes = []
+        try:
+            slot_types = core.list_slot_types(self.active_mod)
+        except (ValueError, OSError):
+            slot_types = []
         printer_owned = {
             core.asset_base(Path(rel).stem)
             for rel in editors.get("printers", [])
@@ -1602,6 +1613,13 @@ class AOYWindow(QMainWindow):
         if stations_bases or editors.get("stations"):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
+        for slot_type in slot_types:
+            slot_id = slot_type["id"]
+            modules.append((
+                slot_type["name"], "Slot type",
+                lambda _checked=False, ident=slot_id:
+                    self.edit_slot_type(ident),
+                f"slottype:{slot_id}"))
         if notes:
             modules.append((
                 "Notes",
@@ -1794,7 +1812,7 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError):
             saved = False
         menu = QMenu(self)
-        if ":" not in kind and kind not in ("files", "notes"):
+        if ":" not in kind and kind not in ("files", "notes", "slottype"):
             revert = menu.addAction("Revert Changes")
             revert.setEnabled(saved)
             revert.triggered.connect(
@@ -5535,6 +5553,38 @@ class AOYWindow(QMainWindow):
                 self, "Render All Previews",
                 f"All {rendered} game pictures are ready.")
 
+    def add_slot_type(self) -> None:
+        """Design a new custom slot type for this mod's item IOs."""
+        if self.active_mod is None:
+            return
+        self.edit_slot_type(None)
+
+    def edit_slot_type(self, slot_id: str | None) -> None:
+        if self.active_mod is None:
+            return
+        slot = None
+        if slot_id is not None:
+            slot = next(
+                (entry for entry in core.list_slot_types(self.active_mod)
+                 if entry["id"] == slot_id), None)
+            if slot is None:
+                return
+        dialog = slotdesigner.SlotDesignerDialog(slot, self)
+        result = dialog.exec()
+        if result == 2 and dialog.deleted:
+            if slot is not None:
+                core.delete_slot_type(self.active_mod, slot["id"])
+                self._refresh_workspace()
+            return
+        if result != QDialog.Accepted:
+            return
+        try:
+            core.save_slot_type(self.active_mod, dialog.slot_data())
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Save Slot Type", str(exc))
+            return
+        self._refresh_workspace()
+
     def add_note(self) -> None:
         """Copy a .txt or .md note into the mod so it travels in the pak."""
         if self.active_mod is None:
@@ -5693,7 +5743,8 @@ class AOYWindow(QMainWindow):
 
         builder = itembuilder.ItemBuilder(
             data, build, [str(e.get("id")) for e in made], entry, item,
-            remove, self.show_help, self)
+            remove, self.show_help, self,
+            slot_types=core.list_slot_types(self.active_mod))
         if builder.exec() != QDialog.Accepted:
             return
         self._refresh_workspace()

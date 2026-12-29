@@ -74,6 +74,25 @@ IO_TYPES = {
               "pins": ("exec", "item", "number", "list"), "rows": 1}
        for name in STORAGE_IO_TYPES},
 }
+CUSTOM_IO_TYPES = {}
+
+
+def set_custom_slot_types(slot_types) -> None:
+    """Teach the IO node about this mod's custom slot types."""
+    CUSTOM_IO_TYPES.clear()
+    for entry in slot_types or ():
+        if not isinstance(entry, dict):
+            continue
+        slot_id = str(entry.get("id") or "").strip()
+        if slot_id and slot_id not in IO_TYPES:
+            CUSTOM_IO_TYPES[slot_id] = {
+                "kind": "storage",
+                "pins": ("exec", "item", "number", "list"), "rows": 1}
+
+
+def io_type_info(io_type):
+    name = str(io_type or CABLE_PLUG)
+    return IO_TYPES.get(name) or CUSTOM_IO_TYPES.get(name) or IO_TYPES[CABLE_PLUG]
 
 # kind -> (title, inputs, outputs, header colour)
 KINDS = {
@@ -783,8 +802,7 @@ class NodeItem(QGraphicsObject):
 
     def io_type(self):
         io = self._io_entry(self.current_io_id()) or {}
-        return IO_TYPES.get(str(io.get("type") or CABLE_PLUG),
-                            IO_TYPES[CABLE_PLUG])
+        return io_type_info(io.get("type"))
 
     def _show_io_type(self):
         """Only offer the pins and boxes the picked IO's type has."""
@@ -1407,8 +1425,9 @@ def _iter_nodes(graph):
 
 
 class NodeGraphDialog(QDialog):
-    def __init__(self, graph=None, parent=None, ios=None):
+    def __init__(self, graph=None, parent=None, ios=None, slot_types=()):
         super().__init__(parent)
+        set_custom_slot_types(slot_types)
         self.setWindowTitle("Item Logic")
         self.resize(1020, 700)
         self.ios = list(ios or [])
@@ -1418,8 +1437,8 @@ class NodeGraphDialog(QDialog):
             "Drag from a <b>right-side pin</b> to a <b>left-side pin</b> to "
             "connect nodes. <b>White arrow pins</b> are the order things "
             "happen in; <b>coloured round pins</b> are values (green = "
-            "decimal number, blue = whole number, red = true/false, pink = "
-            "text, yellow = key); <b>Any</b> takes either. Right-click to add a node. <b>To remove a "
+            "number, red = true/false, pink = text, yellow = key, blue = "
+            "list, orange = item); <b>Any</b> takes either. Right-click to add a node. <b>To remove a "
             "wire</b>, right-click it or drag it off its left-side pin. "
             "<b>Arrow keys</b> "
             "move around; the <b>mouse wheel</b> or <b>-</b> and <b>=</b> "

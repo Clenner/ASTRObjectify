@@ -94,8 +94,7 @@ class IOPoint:
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
         # Older saves have a power direction here; those were all cable plugs.
-        kind = str(io_type or "").strip().lower()
-        self.type = kind if kind in core.IO_SLOT_TYPES else CABLE_PLUG
+        self.type = str(io_type or "").strip().lower() or CABLE_PLUG
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -135,7 +134,17 @@ class ModelCanvas(ModelView):
         self._stroke = None
         self.io_edit_requested = None
         self.item_size = None
+        self.slot_types = []
         self._plug_scale = 1.0
+
+    def _known_type(self, kind: str) -> str:
+        kind = str(kind or "").strip().lower()
+        if kind in core.IO_SLOT_TYPES:
+            return kind
+        if any(str(entry.get("id") or "") == kind
+               for entry in self.slot_types):
+            return kind
+        return CABLE_PLUG
 
     # ---- data -------------------------------------------------------
     def set_mesh(self, source: str) -> None:
@@ -197,8 +206,10 @@ class ModelCanvas(ModelView):
                 if len(values) > 7 and isinstance(values[7], str):
                     io_type = values[7]
             try:
-                self._ios.append(IOPoint(
-                    point, rotation, io_id=io_id, io_type=io_type))
+                entry = IOPoint(
+                    point, rotation, io_id=io_id, io_type=io_type)
+                entry.type = self._known_type(entry.type)
+                self._ios.append(entry)
             except (TypeError, ValueError, IndexError):
                 continue
         self._selected = -1
@@ -360,7 +371,13 @@ class ModelCanvas(ModelView):
     def _paint_slot(self, painter: QPainter, x: float, y: float,
                     io: IOPoint, selected: bool) -> None:
         """A storage slot pad: rounded square, four slotlets and its tier."""
-        tier = str(io.type or "t1").upper()
+        if str(io.type) in core.IO_SLOT_TYPES:
+            tier = str(io.type).upper()
+        else:
+            custom = next((entry for entry in self.slot_types
+                           if entry.get("id") == io.type), None)
+            tier = (str(custom.get("name") or "Slot")[:2].upper()
+                    if custom else "IO")
         size = {"T1": 11.0, "T2": 13.0, "T3": 15.0, "T4": 17.0}.get(tier, 13.0)
         painter.save()
         painter.translate(x, y)
@@ -702,8 +719,9 @@ class FeaturesDialog(QDialog):
     """Tabs: Model (viewport + paint + IO) and Logic (node graph)."""
 
     def __init__(self, mesh_source="", graph=None, parent=None, connectors=None,
-                 paint=None, size=None):
+                 paint=None, size=None, slot_types=()):
         super().__init__(parent)
+        self._slot_types = list(slot_types or ())
         self.setWindowTitle("Edit Features")
         # A real window frame: minimise, maximise, system menu and close.
         self.setWindowFlags(
@@ -718,6 +736,7 @@ class FeaturesDialog(QDialog):
         layout.addWidget(self.tabs, 1)
 
         self.canvas = ModelCanvas()
+        self.canvas.slot_types = list(self._slot_types)
         self.canvas.item_size = size
         self.canvas.io_edit_requested = self._open_edit_io
 
@@ -791,7 +810,8 @@ class FeaturesDialog(QDialog):
         self.tabs.addTab(model_tab, "Model")
 
         self.node_editor = NodeGraphDialog(
-            graph, self, ios=self.canvas.io_summaries())
+            graph, self, ios=self.canvas.io_summaries(),
+            slot_types=self._slot_types)
         self.node_editor.setWindowFlags(Qt.Widget)
         for box in self.node_editor.findChildren(QDialogButtonBox):
             box.hide()
@@ -858,6 +878,9 @@ class FeaturesDialog(QDialog):
         slot_combo = QComboBox()
         for name, entry in core.IO_SLOT_TYPES.items():
             slot_combo.addItem(entry["label"], name)
+        for custom in self._slot_types:
+            slot_combo.addItem(str(custom.get("name") or "Slot Type"),
+                               str(custom.get("id") or ""))
         slot_combo.setCurrentIndex(max(0, slot_combo.findData(io.type)))
         slot_combo.setToolTip(
             "What this IO is: a power cable plug, or an item slot of a size.")

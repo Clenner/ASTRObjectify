@@ -1663,6 +1663,53 @@ class LogicGraphTests(unittest.TestCase):
                          (True, 5.0))
 
 
+class SlotTypeTests(WorkspaceCase):
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Slots", self.root)
+
+    def test_a_slot_type_is_saved_listed_renamed_and_deleted(self):
+        entry = core.save_slot_type(self.workspace, {
+            "name": "Twin Port",
+            "strokes": [[[1, 1], [7, 1]], [[4, 1], [4, 6]]],
+            "slotlets": [[1, 1], [7, 1], [4, 6]]}, self.root)
+        self.assertEqual(entry["id"], "twin_port")
+        self.assertEqual(len(entry["strokes"]), 2)
+        listed = core.list_slot_types(self.workspace, self.root)
+        self.assertEqual([(s["id"], s["name"]) for s in listed],
+                         [("twin_port", "Twin Port")])
+        renamed = core.save_slot_type(self.workspace, {
+            "id": "twin_port", "name": "Socket",
+            "strokes": [[[0, 0], [99, 2]]], "slotlets": [[-4, 9]]},
+            self.root)
+        self.assertEqual(renamed["name"], "Socket")
+        self.assertEqual(renamed["strokes"], [[[0, 0], [8, 2]]])
+        self.assertEqual(renamed["slotlets"], [[0, 8]])
+        self.assertEqual(len(core.list_slot_types(self.workspace, self.root)),
+                         1)
+        second = core.save_slot_type(self.workspace, {"name": "Socket"},
+                                     self.root)
+        self.assertEqual(second["id"], "socket")
+        self.assertTrue(core.delete_slot_type(self.workspace, "twin_port",
+                                              self.root))
+        self.assertEqual(
+            [s["id"] for s in core.list_slot_types(self.workspace, self.root)],
+            ["socket"])
+        self.assertFalse(core.delete_slot_type(self.workspace, "missing",
+                                               self.root))
+
+    def test_a_slot_type_needs_a_name_and_custom_types_use_a_game_slot(self):
+        with self.assertRaisesRegex(ValueError, "name"):
+            core.save_slot_type(self.workspace, {"name": "  "}, self.root)
+        slots = [{"id": "socket", "name": "Socket"}]
+        self.assertEqual(core.io_slot_class("socket", slots),
+                         "/Game/Slots/Any_Slot")
+        self.assertEqual(core.io_slot_class("socket"),
+                         core.io_slot_class("cable_plug"))
+        self.assertEqual(core.io_slot_class("t2"),
+                         "/Game/Slots/ChassisSlots/ChassisSlot_Tier2")
+
+
 class NumberTypeTests(unittest.TestCase):
     def test_whole_and_decimal_numbers_are_the_same_number_kind(self):
         body = core.compile_logic_graph({

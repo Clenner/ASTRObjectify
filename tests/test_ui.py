@@ -23,6 +23,7 @@ import features  # noqa: E402
 import interface  # noqa: E402
 import modelview  # noqa: E402
 import nodegraph  # noqa: E402
+import slotdesigner  # noqa: E402
 from test_view import CUBE  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -100,6 +101,55 @@ class FeatureEditorTests(unittest.TestCase):
         canvas.paint_overlay(painter)
         painter.end()
         self.assertEqual(painted, ["cable_plug", "t2"])
+
+
+class SlotDesignerTests(unittest.TestCase):
+    def test_drawing_lines_curves_and_slotlets_on_the_grid(self):
+        canvas = slotdesigner.SlotCanvas()
+        canvas.resize(360, 360)
+        cell = canvas._cell()
+        margin = canvas._margin()
+
+        def at(gx, gy):
+            return QPointF(margin + gx * cell, margin + gy * cell).toPoint()
+
+        QTest.mousePress(canvas, Qt.LeftButton, pos=at(1, 1))
+        QTest.mouseMove(canvas, at(4, 1))
+        QTest.mouseMove(canvas, at(7, 1))
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=at(7, 1))
+        self.assertEqual(canvas.shape_data()["strokes"],
+                         [[[1, 1], [7, 1]]])
+        QTest.mouseClick(canvas, Qt.RightButton, pos=at(7, 1))
+        self.assertEqual(canvas.shape_data()["slotlets"], [[7, 1]])
+        QTest.mouseClick(canvas, Qt.RightButton, pos=at(7, 1))
+        self.assertEqual(canvas.shape_data()["slotlets"], [])
+        canvas.set_tool("curve")
+        QTest.mousePress(canvas, Qt.LeftButton, pos=at(1, 4))
+        for x, y in ((2, 5), (3, 6), (5, 6)):
+            QTest.mouseMove(canvas, at(x, y))
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=at(5, 6))
+        self.assertEqual(canvas.shape_data()["strokes"][1],
+                         [[1, 4], [2, 5], [3, 6], [5, 6]])
+        canvas.clear()
+        self.assertEqual(canvas.shape_data(),
+                         {"strokes": [], "slotlets": []})
+
+    def test_custom_slot_types_can_be_picked_for_ios(self):
+        slots = [{"id": "twin_port", "name": "Twin Port",
+                  "strokes": [], "slotlets": []}]
+        dialog = features.FeaturesDialog(
+            connectors=[[0, 0, 0, 0, 0, 0, "1"]], slot_types=slots)
+        window, id_edit, slot_combo = dialog._build_edit_io_dialog(0)
+        self.assertIn("twin_port", [slot_combo.itemData(i)
+                                    for i in range(slot_combo.count())])
+        self.assertEqual(
+            slot_combo.itemText(slot_combo.findData("twin_port")),
+            "Twin Port")
+        editor = dialog.node_editor
+        editor.set_ios([{"id": "1", "type": "twin_port"}])
+        node = editor.add_node_at("io", QPointF(0, 0))
+        self.assertEqual({p.name for p in node.ports if p.isVisible()},
+                         {"exec", "item", "number", "list"})
 
 
 class LogicEditorTests(unittest.TestCase):
@@ -833,6 +883,39 @@ class WindowTests(unittest.TestCase):
             self.workspace)["package_folder"])
         self.assertFalse((package / "notes" / "hello.txt").exists())
         self.assertNotIn("Notes", [t.heading for t in self.window.tiles])
+
+    def test_slot_types_are_saved_as_tiles_and_can_be_renamed(self):
+        self.window.open_mod_workspace(self.workspace)
+
+        def design(dialog):
+            dialog.name_edit.setText("Twin Port")
+            dialog.canvas.strokes = [[[1, 1], [7, 1]]]
+            dialog.canvas.slotlets = [[1, 1], [7, 1]]
+            dialog._sync_preview()
+            dialog._save()
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", design):
+            self.window.add_slot_type()
+        stored = core.list_slot_types(self.workspace)
+        self.assertEqual([(s["id"], s["name"]) for s in stored],
+                         [("twin_port", "Twin Port")])
+        self.assertEqual(stored[0]["strokes"], [[[1, 1], [7, 1]]])
+        self.assertIn("Twin Port", [tile.heading for tile in self.window.tiles])
+        seen = {}
+
+        def rename(dialog):
+            seen["name"] = dialog.name_edit.text()
+            dialog.name_edit.setText("Socket")
+            dialog._save()
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", rename):
+            self.window.edit_slot_type("twin_port")
+        self.assertEqual(seen["name"], "Twin Port")
+        self.assertEqual(core.list_slot_types(self.workspace)[0]["name"],
+                         "Socket")
+        self.assertIn("Socket", [tile.heading for tile in self.window.tiles])
 
     def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)
