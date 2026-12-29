@@ -554,7 +554,7 @@ editable.</p>
       <b>If</b>, <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Value</b> and
       <b>Destroy Item</b> are the other friendly nodes. The arrow keys move
       around, and the mouse wheel or <b>-</b> and <b>=</b> zoom.</li>
-  <li><b>More Options</b> has the catalog page, the place on that page and the
+  <li><b>More Options</b> has the catalog page (picked for you by size), the place on that page and the
       internal name, which is made from the name for you.</li>
   <li>Click <b>Create Item</b>. AOY runs the ModdingKit to build, cook and
       stage the item (the first run can take a couple of minutes). The item

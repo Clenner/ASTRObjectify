@@ -238,6 +238,21 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(shown.pixelColor(side // 2, 6).name(), "#0000ff")
         self.assertEqual(shown.pixelColor(0, 0).alpha(), 0)
 
+    def test_the_catalog_page_can_be_left_to_aoy(self):
+        window = self.make()
+        self.assertEqual(window.page.itemText(0), "Automatic")
+        window.page.setCurrentIndex(0)
+        self.assertFalse(window.place.isEnabled())
+        window.page.setCurrentIndex(1)
+        self.assertTrue(window.place.isEnabled())
+        entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp", "category": "",
+                 "display_name": "Lamp", "icon": ICON, "catalog_mesh": MESH}
+        built = {"name_text": "Lamp", "category": PAGE, "category_sequence": 90}
+        self.assertEqual(self.make(entry, built).changes()["category"], "")
+        # A place picked in the printer editor is kept.
+        moved = self.make({**entry, "spot": {"category": PAGE}}, built)
+        self.assertEqual(moved.changes()["category"], PAGE)
+
     def test_the_saved_choices_show_even_if_the_built_item_lost_them(self):
         entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",
                  "display_name": "Lamp", "icon": ICON, "icon_source": "",

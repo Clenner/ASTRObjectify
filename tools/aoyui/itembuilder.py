@@ -470,7 +470,8 @@ class ItemBuilder(QDialog):
         rows = QFormLayout(extra)
         rows.setContentsMargins(0, 0, 0, 0)
         self.page = QComboBox()
-        self.page.addItem("None", "")
+        self.page.addItem("Automatic", "")
+        self.page.setToolTip("Automatic picks the page for your item's size")
         for category in self._data.get("categories") or []:
             self.page.addItem(str(category.get("label")
                                   or category.get("name") or ""),
@@ -481,6 +482,9 @@ class ItemBuilder(QDialog):
                                           "same place")):
             box.setRange(0, 9999)
             box.setToolTip(words)
+            box.setEnabled(False)
+            self.page.currentIndexChanged.connect(
+                lambda _index, b=box: b.setEnabled(bool(self.page.currentData())))
         self.internal = QLineEdit()
         self.internal.setToolTip("What the game calls it behind the scenes. "
                                  "It is made from the name for you.")
@@ -573,7 +577,9 @@ class ItemBuilder(QDialog):
         # What was chosen here still counts if the built item lacks it.
         self._fill({**item,
                     "icon_path": item.get("icon_path") or entry.get("icon"),
-                    "category": item.get("category") or entry.get("category")})
+                    "category": (item.get("category") if entry.get("spot")
+                                 or "category" not in entry
+                                 else entry["category"])})
         self.name.setText(str(item.get("name_text")
                               or entry.get("display_name") or ""))
         self.subtitle.setText(str(entry.get("tooltip_subtitle") or ""))

@@ -915,8 +915,8 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                 if item.pop("spot", None):
                     _write_spot(workspace, item, {
                         "base_item": None,
-                        "category": item.get("category") or None,
-                        "category_sequence": 0, "variation_sequence": 0}, root)
+                        **catalog_spot({**item, "category_sequence": 0,
+                                        "variation_sequence": 0})}, root)
             sync_custom_item_integrator(workspace, plan, root)
             write_item_plan(workspace, plan, root)
     # The mission plan lives beside the workspace, not in the package, so it
@@ -4634,6 +4634,22 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     }
 
 
+# The catalog page the game keeps each size of item on, T0 to T4.
+CATALOG_PAGES = ("Backpack", "Backpack", "SmFab", "MedFab", "LgFab")
+CATALOG_END = 90            # Past every place the game uses itself.
+
+
+def catalog_spot(item: dict) -> dict:
+    """Where an item sits in the catalog; without a page it can't be found."""
+    if item.get("category"):
+        return {"category": item["category"],
+                "category_sequence": item.get("category_sequence") or 0,
+                "variation_sequence": item.get("variation_sequence") or 0}
+    page = f"ItemCategory_{CATALOG_PAGES[_item_size(item.get('size'))]}"
+    return {"category": f"/Game/Items/ItemTypes/CatalogCategories/{page}/{page}",
+            "category_sequence": CATALOG_END, "variation_sequence": 0}
+
+
 # How the game itself shows most items: a blue icon on a white tile.
 BADGE_BLUE = "#129af0"
 WHITE_BADGE = "/Game/UI/Textures/Icons/Mouse-Kb/ui_kb_num_blank/ui_kb_num_blank"
@@ -6779,6 +6795,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     project = _resolve_project(aoy_kit_project(root))
     editor = _resolve_editor(None)
 
+    spec = {**spec, **catalog_spot(spec)}
     if spec.get("mesh_object") and not spec.get("mesh_source"):
         # The kit may not have this model, so Unreal is told how big it is.
         spec = {**spec, "mesh_bounds": _mesh_bounds(

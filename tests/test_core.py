@@ -738,6 +738,39 @@ class KitBuildTests(WorkspaceCase):
         self.assertIn("TerminateProcess", script.read_text("utf-8"))
         compile(script.read_text("utf-8"), "build.py", "exec")
 
+    def test_every_item_gets_a_place_in_the_catalog(self):
+        for size, page in ((0, "Backpack"), (1, "Backpack"), (2, "SmFab"),
+                           (3, "MedFab"), (4, "LgFab")):
+            spot = core.catalog_spot({"size": size, "category": "",
+                                      "category_sequence": 0,
+                                      "variation_sequence": 3})
+            self.assertTrue(spot["category"].endswith(f"ItemCategory_{page}"))
+            # The game's own places end at 20; sharing one hides the item
+            # behind another.
+            self.assertGreater(spot["category_sequence"], 20)
+            self.assertEqual(spot["variation_sequence"], 0)
+        picked = {"category": "/Game/Page/Page", "category_sequence": 4,
+                  "variation_sequence": 2}
+        self.assertEqual(core.catalog_spot(picked), picked)
+
+    def test_a_build_without_a_page_still_lands_in_the_catalog(self):
+        workspace = core.create_mod_workspace("Cat", self.root)
+        with mock.patch.object(core, "_run_in_unreal",
+                               side_effect=OSError("stop")) as run, \
+                mock.patch.object(core, "_resolve_editor", return_value="ue"), \
+                mock.patch.object(core, "aoy_kit_project"), \
+                mock.patch.object(core, "_resolve_project",
+                                  return_value=Path("Astro.uproject")), \
+                mock.patch.object(core, "_kit_item_script",
+                                  return_value="") as script:
+            with self.assertRaisesRegex(OSError, "stop"):
+                core.build_kit_item(workspace, "Lamp",
+                                    core._kit_spec_from_changes({}, "Lamp"),
+                                    self.root)
+        run.assert_called_once()
+        self.assertTrue(script.call_args.args[2]["category"]
+                        .endswith("ItemCategory_Backpack"))
+
     def test_the_square_behind_the_icon_reaches_the_build(self):
         spec = core._kit_spec_from_changes(
             {"square_icon_background": False}, "Lamp")
