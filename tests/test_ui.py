@@ -910,6 +910,30 @@ class WindowTests(unittest.TestCase):
              "picture": "/Game/UI/Icons/Rocket/Rocket"}])
         self.assertEqual(seen["icon"], "/Game/UI/Icons/Beacon/Beacon")
 
+    def test_the_mission_editor_has_no_category_field(self):
+        self.window.open_mod_workspace(self.workspace)
+        seen = {}
+
+        def run(dialog):
+            if dialog.windowTitle() == "Missions":
+                seen["labels"] = [label.text() for label in
+                                  dialog.findChildren(QLabel)]
+                seen["placeholders"] = [edit.placeholderText() for edit in
+                                        dialog.findChildren(QLineEdit)]
+            return QDialog.Rejected
+
+        mission = {"id": "M1", "title": "First", "icon": "",
+                   "description": "", "category": "Crafting",
+                   "priority": 1000, "dependencies": [], "tasks": [],
+                   "rewards": []}
+        with mock.patch.object(core, "read_mission_plan",
+                               return_value={"missions": [mission]}), \
+                mock.patch.object(QDialog, "exec", run):
+            self.window.edit_missions()
+        self.assertNotIn("Category:", seen["labels"])
+        self.assertFalse(any("Crafting, Exploration" in text
+                             for text in seen["placeholders"]))
+
     def test_locate_actions_live_in_the_file_menu(self):
         wanted = {"Locate Game Folder...", "Locate Unreal Engine..."}
         self.assertLessEqual(wanted, set(self.labels(self.window.file_menu)))
