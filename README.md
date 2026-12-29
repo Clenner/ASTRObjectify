@@ -176,6 +176,7 @@ These environment variables override what AOY finds:
 Contact **jamee6232** on Discord, or email **clennersupport@gmail.com**.
 
 ## License
-Copyright &copy; 2026 Clenner. All rights reserved. You may not use, copy, change or
-share this project without written permission from Clenner. See [LICENSE](LICENSE), and
-ask through the contacts above.
+Copyright &copy; 2026 Clenner. All rights reserved. You may run AOY for free and
+share the mods you make with it. You may not copy, change or share AOY itself without
+written permission from Clenner. See [LICENSE](LICENSE), and ask through the contacts
+above.
