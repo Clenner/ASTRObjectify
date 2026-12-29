@@ -559,7 +559,9 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       share the same power. <b>Set Variable</b> saves a value under a name you
       type (pick <b>Number (decimal)</b> or <b>True / False</b>), and
       <b>Get Variable</b> reads it back anywhere in the logic; names are not
-      case sensitive.
+      case sensitive. <b>Change Attribute</b> swaps the item's
+      <b>Title</b>, <b>Description</b> or <b>Subtitle</b> for the words you
+      type while the game is running.
       To remove a wire, right-click it or drag it off its left-side pin.
       <b>If</b> picks one of two things: while its <b>Check</b> is true, it
       passes on what is plugged into <b>True</b>, otherwise what is plugged
@@ -1562,7 +1564,7 @@ class AOYWindow(QMainWindow):
             modules.append(("Generators", "Fuel and power",
                             self.edit_generators, "generators"))
         if gamerule_bases or editors.get("gamerules"):
-            modules.append(("Gamerules", "Rover & train caps",
+            modules.append(("Gamerules", "Change how the game works",
                             self.edit_gamerules, "gamerules"))
         if plant_bases or editors.get("plants"):
             modules.append(("Tapper", "Plant drops and speed",
@@ -2855,7 +2857,7 @@ class AOYWindow(QMainWindow):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Gamerule Editor")
-        dialog.setMinimumSize(540, 340)
+        dialog.setMinimumSize(620, 480)
         layout = QVBoxLayout(dialog)
         title = QLabel("Gamerule Editor")
         title.setObjectName("title")
@@ -2864,9 +2866,13 @@ class AOYWindow(QMainWindow):
         hint.setObjectName("detailHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        grid = QGridLayout()
-        layout.addLayout(grid)
-        layout.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        holder = QWidget()
+        grid = QGridLayout(holder)
+        scroll.setWidget(holder)
+        layout.addWidget(scroll, 1)
 
         def refresh_tiles() -> None:
             while grid.count():
@@ -2874,7 +2880,21 @@ class AOYWindow(QMainWindow):
                 if item.widget() is not None:
                     item.widget().deleteLater()
             columns = 3
-            for index, entry in enumerate(gamerules.GAMERULES):
+            row = 0
+            column = 0
+            current_group = None
+            for entry in gamerules.GAMERULES:
+                group = entry.get("group") or ""
+                if group != current_group:
+                    if column:
+                        row += 1
+                        column = 0
+                    current_group = group
+                    if group:
+                        heading = QLabel(group)
+                        heading.setObjectName("detailTitle")
+                        grid.addWidget(heading, row, 0, 1, columns)
+                        row += 1
                 value = gamerules.read_gamerule(self.active_mod, entry["id"])
                 shown = "—" if value is None else str(value)
                 button = QPushButton(f'{entry["label"]}\n{shown}')
@@ -2882,7 +2902,10 @@ class AOYWindow(QMainWindow):
                 button.setMinimumSize(150, 90)
                 button.clicked.connect(
                     lambda _checked=False, e=entry: edit_rule(e))
-                grid.addWidget(button, index // columns, index % columns)
+                grid.addWidget(button, row + column // columns,
+                                column % columns)
+                column += 1
+            grid.setRowStretch(row + (column + columns - 1) // columns, 1)
 
         def edit_rule(entry: dict) -> None:
             form = QDialog(dialog)
@@ -2897,7 +2920,7 @@ class AOYWindow(QMainWindow):
             row.addWidget(QLabel("Value:"))
             current = gamerules.read_gamerule(self.active_mod, entry["id"])
             if entry["kind"] == "bool":
-                control = QCheckBox()
+                control = QCheckBox("On")
                 control.setChecked(bool(current))
             elif entry["kind"] == "float":
                 control = QDoubleSpinBox()

@@ -103,6 +103,25 @@ class BuiltItemTests(unittest.TestCase):
                      b"GetWorldDeltaSeconds"):
             self.assertIn(name, names)
 
+    def test_changing_the_title_builds_into_the_item(self):
+        names = self.finish({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "setattr", "attribute": "title",
+                 "text": "Glow Lamp"},
+                {"id": 3, "kind": "setattr", "attribute": "description",
+                 "text": "It glows."},
+                {"id": 4, "kind": "setattr", "attribute": "subtitle",
+                 "text": "From Sylva"}],
+            "edges": [
+                {"from": [1, "exec"], "to": [2, "exec"]},
+                {"from": [2, "exec"], "to": [3, "exec"]},
+                {"from": [3, "exec"], "to": [4, "exec"]}]})
+        for name in (b"SetTooltipTitle", b"GetFunctionalItemTypeCDO",
+                     b"UpdateWidgetOverrideDescriptionText",
+                     b"UpdateWidgetOverrideSubtitleText", b"ControlSymbol"):
+            self.assertIn(name, names)
+
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"
         core._write_item_settings(lamp, {"side": "right"})

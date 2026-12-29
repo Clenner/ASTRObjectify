@@ -5330,6 +5330,16 @@ if (command == "bp-add-function")
         return 4;
     }
     int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    // Cooked game blueprints may not have these names yet, and a name added
+    // while saving is too late.
+    foreach (var knownName in new[]
+             {
+                 "ArrayProperty", "StructProperty", "NameProperty",
+                 "EnumProperty", "BoolProperty", "FloatProperty",
+                 "TextProperty", "ObjectProperty", "ByteProperty",
+                 "IntProperty",
+             })
+        asset.AddNameReference(new FString(knownName));
     // Kismet property pointers use the FFieldPath form only when the package
     // advertises a recent FReleaseObjectVersion. Kit-built packages can be
     // older than the extracted game assets, so raise it before emitting.
@@ -5383,6 +5393,26 @@ if (command == "bp-add-function")
                 { Value = value }
             : new UAssetAPI.Kismet.Bytecode.Expressions.EX_UnicodeStringConst
                 { Value = value };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression TextConst(string value)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_TextConst
+        {
+            Value = new UAssetAPI.Kismet.Bytecode.FScriptText
+            {
+                TextLiteralType = UAssetAPI.Kismet.Bytecode
+                    .EBlueprintTextLiteralType.InvariantText,
+                InvariantLiteralString = StringConst(value),
+            },
+        };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression NameConst(string value)
+    {
+        asset.AddNameReference(new FString(value));
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+        {
+            Value = new FName(asset, value),
+        };
+    }
 
     UAssetAPI.Kismet.Bytecode.KismetExpression MathCall(string func,
         params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
@@ -6023,6 +6053,146 @@ if (command == "bp-add-function")
                         asset.Exports.Count)),
                     ContextExpression = show,
                 });
+            }
+            else if (op.TryGetProperty("set_attr", out var attrEl))
+            {
+                string attribute = attrEl.GetString() ?? "title";
+                string words = op.TryGetProperty("text", out var wordsEl)
+                    ? wordsEl.GetString() ?? "" : "";
+                UAssetAPI.Kismet.Bytecode.KismetExpression ItemTypeCDO()
+                    => CallOn(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self(),
+                        "/Script/Astro", "PhysicalItem",
+                        "GetFunctionalItemTypeCDO");
+                int symbolClass = EnsureAssetImport(asset,
+                    "/Script/Astro/ControlSymbol", "Class",
+                    "/Script/CoreUObject").Index;
+                void SetItemWords(string propName, string value)
+                {
+                    var propPointer = Pointer(symbolClass, propName);
+                    var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                    {
+                        Variable = propPointer,
+                    };
+                    var where = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                    {
+                        ObjectExpression = ItemTypeCDO(),
+                        Offset = (uint)SizeOf(asset, read),
+                        RValuePointer = propPointer,
+                        ContextExpression = read,
+                    };
+                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+                    {
+                        Value = propPointer,
+                        Variable = where,
+                        Expression = TextConst(value),
+                    });
+                }
+                int physicalItem = EnsureAssetImport(asset,
+                    "/Script/Astro/PhysicalItem", "Class",
+                    "/Script/CoreUObject").Index;
+                UAssetAPI.Kismet.Bytecode.KismetExpression TooltipComponent()
+                    => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                    {
+                        Variable = Pointer(physicalItem, "TooltipComponent"),
+                    };
+                void TooltipCall(string function,
+                    params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+                {
+                    var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+                    {
+                        StackNode = new FPackageIndex(EnsureFunctionImport(
+                            "/Script/Astro", "TooltipComponent", function)),
+                        Parameters = parameters,
+                    };
+                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                    {
+                        ObjectExpression = TooltipComponent(),
+                        Offset = (uint)SizeOf(asset, call),
+                        RValuePointer = new KismetPropertyPointer(new FFieldPath(
+                            Array.Empty<FName>(), new FPackageIndex(0),
+                            asset.Exports.Count)),
+                        ContextExpression = call,
+                    });
+                }
+                void UpdateOverride(string function)
+                {
+                    var skip = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+                    {
+                        BooleanExpression = CallOn(TooltipComponent(),
+                            "/Script/Astro", "TooltipComponent",
+                            "HasTooltipOverride", NameConst("AOY_Prompt")),
+                    };
+                    body.Add(skip);
+                    TooltipCall(function, NameConst("AOY_Prompt"),
+                        TextConst(words));
+                    jumps.Add((skip, body.Count));
+                }
+                if (attribute == "title")
+                {
+                    SetItemWords("Name", words);
+                    SetItemWords("AllCapsName", words.ToUpperInvariant());
+                    TooltipCall("SetTooltipTitle", TextConst(words));
+                }
+                else if (attribute == "description")
+                {
+                    SetItemWords("Description", words);
+                    UpdateOverride("UpdateWidgetOverrideDescriptionText");
+                }
+                else if (attribute == "subtitle")
+                {
+                    SetItemWords("TooltipSubtitle", words);
+                    UpdateOverride("UpdateWidgetOverrideSubtitleText");
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        "Unknown attribute: " + attribute);
+                }
+            }
+            else if (op.TryGetProperty("missions", out var missionRule))
+            {
+                bool missionsOn = missionRule.GetProperty("enabled").GetBoolean();
+                bool inCreative = missionRule.GetProperty("in_creative").GetBoolean();
+                UAssetAPI.Kismet.Bytecode.KismetExpression Manager()
+                    => PureCall("/Script/Astro", "AstroStatics",
+                        "GetAstroMissionsManager",
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
+                var noManager = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+                {
+                    BooleanExpression = PureCall("/Script/Engine",
+                        "KismetSystemLibrary", "IsValid", Manager()),
+                };
+                body.Add(noManager);
+                int managerClass = EnsureAssetImport(asset,
+                    "/Script/Astro/AstroMissionsManager", "Class",
+                    "/Script/CoreUObject").Index;
+                var pointer = Pointer(managerClass, "bMissionsDisabled");
+                var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+                {
+                    Variable = pointer,
+                };
+                var where = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                {
+                    ObjectExpression = Manager(),
+                    Offset = (uint)SizeOf(asset, read),
+                    RValuePointer = pointer,
+                    ContextExpression = read,
+                };
+                UAssetAPI.Kismet.Bytecode.KismetExpression wanted;
+                if (!missionsOn)
+                    wanted = new UAssetAPI.Kismet.Bytecode.Expressions.EX_True();
+                else if (inCreative)
+                    wanted = new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
+                else
+                    wanted = PureCall("/Script/Astro", "AstroStatics",
+                        "IsCreativeMode",
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                {
+                    VariableExpression = where,
+                    AssignmentExpression = wanted,
+                });
+                jumps.Add((noManager, body.Count));
             }
             else if (op.TryGetProperty("power_apply", out var powerApply))
                 ApplyPower(powerApply.GetProperty("both").GetBoolean(),
@@ -8098,7 +8268,9 @@ List<(string name, string? key)>? ParsePath(string spec)
     var steps = new List<(string name, string? key)>();
     foreach (var part in spec.Split('.', StringSplitOptions.RemoveEmptyEntries))
     {
-        var m = System.Text.RegularExpressions.Regex.Match(part, @"^([A-Za-z0-9_]+)(?:\[(-?\d+|'[^']+')\])?$");
+        // Property names may contain spaces or other characters (for example
+        // "Tether Distance" and "Power Battery_GEN_VARIABLE").
+        var m = System.Text.RegularExpressions.Regex.Match(part, @"^([^\[\].]+)(?:\[(-?\d+|'[^']+')\])?$");
         if (!m.Success)
             return null;
         string? key = m.Groups[2].Success ? m.Groups[2].Value.Trim('\'') : null;

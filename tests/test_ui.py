@@ -44,13 +44,14 @@ class FeatureEditorTests(unittest.TestCase):
     def test_palette_stays_small_with_one_logic_node(self):
         entries = [e for _group, group in nodegraph.CATALOG for e in group]
         kinds = [e["kind"] for e in entries]
-        self.assertEqual(len(entries), 13)
+        self.assertEqual(len(entries), 14)
         self.assertEqual([len(group) for _title, group in nodegraph.CATALOG],
-                         [3, 5, 5])
+                         [3, 6, 5])
         self.assertEqual(kinds.count("bool"), 1)
         self.assertEqual(kinds.count("setvar"), 1)
         self.assertEqual(kinds.count("getvar"), 1)
         self.assertEqual(kinds.count("timer"), 1)
+        self.assertEqual(kinds.count("setattr"), 1)
         self.assertFalse({"and", "or", "not", "call"} & set(kinds))
         self.assertEqual([e["event"] for e in entries if e["kind"] == "event"],
                          ["use", "tick"])
@@ -434,6 +435,34 @@ class LogicEditorTests(unittest.TestCase):
         compiled = core.compile_logic_graph(saved)
         self.assertEqual(compiled["ops"][0]["set_var"], "AOYVar_count")
         self.assertEqual(compiled["tick_ops"][0]["timer"], "AOYTimer6")
+
+    def test_change_attribute_node_has_a_dropdown_and_a_text_box(self):
+        editor = self.make()
+        change = editor.add_node_at("setattr", QPointF(0, 0))
+        self.assertEqual([(p.name, p.is_input) for p in change.ports],
+                         [("exec", True), ("exec", False)])
+        self.assertEqual(change.control_data(),
+                         {"attribute": "title", "text": ""})
+        self.assertEqual(
+            [change.attr_combo.itemData(i)
+             for i in range(change.attr_combo.count())],
+            ["title", "description", "subtitle"])
+        change.attr_combo.setCurrentIndex(
+            change.attr_combo.findData("subtitle"))
+        change.attr_edit.setText("Glows softly")
+        self.assertEqual(change.control_data(),
+                         {"attribute": "subtitle", "text": "Glows softly"})
+        saved = editor.to_graph()
+        node = next(n for n in saved["nodes"] if n["kind"] == "setattr")
+        self.assertEqual((node["attribute"], node["text"]),
+                         ("subtitle", "Glows softly"))
+        again = self.make(saved)
+        change = next(n for n in again._nodes.values()
+                      if n.kind == "setattr")
+        self.assertEqual(change.attr_combo.currentData(), "subtitle")
+        self.assertEqual(change.attr_edit.text(), "Glows softly")
+        self.assertEqual(change.control_data(),
+                         {"attribute": "subtitle", "text": "Glows softly"})
 
     def test_a_value_pin_keeps_one_wire(self):
         editor = self.make()

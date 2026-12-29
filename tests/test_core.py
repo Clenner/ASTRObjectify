@@ -1623,6 +1623,38 @@ class LogicGraphTests(unittest.TestCase):
                          (True, 5.0))
 
 
+class ChangeAttributeTests(unittest.TestCase):
+    def compile(self, attribute, text):
+        return core.compile_logic_graph({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "setattr", "attribute": attribute,
+                 "text": text},
+                {"id": 3, "kind": "destroy"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [2, "exec"], "to": [3, "exec"]}]})
+
+    def test_it_changes_the_title_description_or_subtitle(self):
+        for attribute, text in (("title", "Old Lamp"),
+                                ("description", "It glows."),
+                                ("subtitle", "Made on Sylva")):
+            with self.subTest(attribute):
+                body = self.compile(attribute, text)
+                self.assertEqual(body["ops"], [
+                    {"set_attr": attribute, "text": text},
+                    {"destroy": True}])
+
+    def test_it_passes_on_the_white_arrow_and_takes_any_text(self):
+        body = self.compile("title", "A very long name " * 10)
+        self.assertEqual(body["ops"][1], {"destroy": True})
+        self.assertEqual(self.compile("description", "")["ops"][0],
+                         {"set_attr": "description", "text": ""})
+
+    def test_it_needs_a_known_attribute(self):
+        with self.assertRaisesRegex(ValueError, "Title"):
+            self.compile("colour", "red")
+
+
 class ExportTests(WorkspaceCase):
     def pack(self, findings):
         source = self.root / "mod"

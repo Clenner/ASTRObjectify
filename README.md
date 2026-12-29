@@ -90,7 +90,8 @@
   **IO** (pick a cable plug to give, take or read power; plug the amount in), **Toggle** (an on/off
   switch that flips each time it runs and can start either way), **Set Variable**
   and **Get Variable** (remember a number or true/false under a name you type
-  and read it back anywhere in the logic), **If** (passes
+  and read it back anywhere in the logic), **Change Attribute** (swap the item's
+  title, description or subtitle for words you type while the game is running), **If** (passes
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
@@ -103,6 +104,12 @@
   the Add Item window previews the chosen model and icon live. Advanced &rarr;
   Render All Previews gets every catalog picture and model ready ahead of time
   (AOY also prepares them as you browse).
+- **Gamerules** &mdash; Registry &rarr; Gamerule Editor changes how the game
+  plays: printer and research speed, oxygen tank capacity, tether range and
+  leash, safe zone size, rover and rail train limits, rover trains and tow
+  boost, terrain tool power and size, shredder speed and launch force, wind
+  power threshold, and switches for missions on and off (including in creative
+  mode).
 - **Notes** &mdash; Edit &rarr; Add Note... puts a `.txt` or `.md` file in the
   mod for whoever opens it later (a readme, credits or a few words about how it
   works). Notes sit beside the game's files, so they never change how the mod

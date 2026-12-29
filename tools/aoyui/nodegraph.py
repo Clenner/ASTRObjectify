@@ -49,6 +49,8 @@ CATALOG = (
          "label": "IO — use one of this item's IOs, such as a cable plug"},
         {"kind": "setvar",
          "label": "Set Variable — remember a number or true/false"},
+        {"kind": "setattr",
+         "label": "Change Attribute — change the item's title, description or subtitle"},
     )),
     ("Values — numbers, text, keys and true/false", (
         {"kind": "constant",
@@ -87,6 +89,7 @@ KINDS = {
     "timer": ("Timer", [], ["exec"], "#b03a2e"),
     "setvar": ("Set Variable", ["exec", "value"], ["exec"], "#2e6f8f"),
     "getvar": ("Get Variable", [], ["value"], "#2a9d8f"),
+    "setattr": ("Change Attribute", ["exec"], ["exec"], "#8e6c3a"),
 }
 
 # Port definitions per kind: (name, label, pin_kind).
@@ -125,6 +128,7 @@ PORT_LAYOUT = {
     "setvar": ([("exec", "", "exec"), ("value", "Value", "dynamic")],
                [("exec", "", "exec")]),
     "getvar": ([], [("value", "Value", "dynamic")]),
+    "setattr": ([("exec", "", "exec")], [("exec", "", "exec")]),
 }
 
 # kind -> embedded control type
@@ -138,6 +142,7 @@ CONTROLS = {
     "setvar": "variable",
     "getvar": "variable",
     "timer": "timer",
+    "setattr": "attribute",
 }
 
 PIN_COLORS = {
@@ -234,6 +239,12 @@ HELP = {
         "Reads back what a Set Variable node saved under the same name. "
         "Pick the same Number or True/False type. Before anything sets it, "
         "a number is 0 and true/false is false."),
+    "setattr": (
+        "Change Attribute",
+        "Changes what this item is called or what its tooltip says while "
+        "the game is running. Pick Title, Description or Subtitle in the "
+        "dropdown and type the new words in the box. The white arrow carries "
+        "on afterwards, so you can chain several changes together."),
 }
 
 DEFAULT_HELP = (
@@ -539,6 +550,10 @@ class NodeItem(QGraphicsObject):
         self.name_edit = None
         self.var_type_combo = None
         self.seconds_edit = None
+        self.attr_name = "title"
+        self.attr_text = ""
+        self.attr_combo = None
+        self.attr_edit = None
         self.ios = []
         self.dialog = None
         self._hover = False
@@ -569,6 +584,7 @@ class NodeItem(QGraphicsObject):
             "toggle": 2,
             "variable": 2,
             "timer": 1,
+            "attribute": 2,
         }.get(self.control, 0)
         self.controls_top = (self.port_top + self.row_count * ROW_H
                              + (6.0 if control_rows else 0.0))
@@ -710,6 +726,20 @@ class NodeItem(QGraphicsObject):
             row.addWidget(self.seconds_edit, 1)
             row.addWidget(QLabel("seconds"))
             self._add_control(scene, box, 10, self._row_y(0), w)
+        elif self.control == "attribute":
+            self.attr_combo = NodeCombo()
+            self.attr_combo.addItem("Title (the name)", "title")
+            self.attr_combo.addItem("Description (the words under it)",
+                                    "description")
+            self.attr_combo.addItem("Subtitle (the small line)", "subtitle")
+            self.attr_combo.setCurrentIndex(max(
+                0, self.attr_combo.findData(self.attr_name)))
+            self.attr_edit = QLineEdit(self.attr_text)
+            self.attr_edit.setPlaceholderText("New words to show")
+            self.attr_edit.setToolTip(
+                "What the item changes to while the game is running.")
+            self._add_control(scene, self.attr_combo, 10, self._row_y(0), w)
+            self._add_control(scene, self.attr_edit, 10, self._row_y(1), w)
 
     def _variable_type_changed(self, *_args):
         if self.var_type_combo is None:
@@ -871,6 +901,12 @@ class NodeItem(QGraphicsObject):
             seconds = (self.seconds_edit.text()
                        if self.seconds_edit is not None else self.timer_value)
             return {"seconds": seconds}
+        if self.control == "attribute":
+            name = (self.attr_combo.currentData()
+                    if self.attr_combo is not None else self.attr_name)
+            text = (self.attr_edit.text() if self.attr_edit is not None
+                    else self.attr_text)
+            return {"attribute": str(name or "title"), "text": text}
         return {}
 
     def restore_controls(self, data):
@@ -926,6 +962,16 @@ class NodeItem(QGraphicsObject):
             self.timer_value = str("5" if raw is None else raw)
             if self.seconds_edit is not None:
                 self.seconds_edit.setText(self.timer_value)
+        elif self.control == "attribute":
+            name = str(data.get("attribute") or "title").lower()
+            self.attr_name = (name if name in ("title", "description",
+                                               "subtitle") else "title")
+            self.attr_text = str(data.get("text") or "")
+            if self.attr_combo is not None:
+                self.attr_combo.setCurrentIndex(max(
+                    0, self.attr_combo.findData(self.attr_name)))
+            if self.attr_edit is not None:
+                self.attr_edit.setText(self.attr_text)
         self._pins_changed()
 
     # ---- pin helpers ------------------------------------------------

@@ -7258,7 +7258,10 @@ NODE_TITLES = {
     "setvar": "Set Variable",
     "getvar": "Get Variable",
     "timer": "Timer",
+    "setattr": "Change Attribute",
 }
+
+CHANGE_ATTRIBUTES = ("title", "description", "subtitle")
 
 PORT_TITLES = {
     "exec": "the white arrow pin",
@@ -7762,6 +7765,14 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                     "The Set Variable node needs a true/false value on its "
                     f"Value pin to match the true/false variable '{name}'.")
             return [{"set_var": prop, "type": var_type, "value": value}], False
+        if kind == "setattr":
+            attribute = str(node.get("attribute") or "title").strip().lower()
+            if attribute not in CHANGE_ATTRIBUTES:
+                raise ValueError(
+                    "The Change Attribute node needs to pick Title, "
+                    "Description or Subtitle in its dropdown.")
+            text = "" if node.get("text") is None else str(node.get("text"))
+            return [{"set_attr": attribute, "text": text}], False
         if kind in ("io", "output_io"):
             check_io(node)
             power = {
@@ -8051,6 +8062,88 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
         added_tick = build_function(TICK_FUNCTION, tick_ops)
         statements += int(added_tick.get("statements") or 0)
     return {"applied": True, "statements": statements}
+
+
+MISSION_GAMERULE_TARGETS = (
+    "Astro/Content/Globals/AstroGameModeInstance.uasset",
+    "Astro/Content/Globals/Astro_Gates_GameMode_Instance.uasset",
+    "Astro/Content/U32_Expansion/GW_Astro_Gates_GameMode_Instance.uasset",
+)
+
+
+def apply_mission_gamerules(workspace_path, enabled: bool = True,
+                            in_creative: bool = True,
+                            root: str | Path | None = None) -> list[str]:
+    """Turn missions on or off by teaching the game modes to set the flag.
+
+    The mission manager is a native class with no asset to edit, so the game
+    mode blueprints get a small tick function that sets ``bMissionsDisabled``
+    on it: always when missions are off, or while creative mode is on when
+    they are not allowed there. With both switches at their defaults the
+    staged game mode files are removed again so the game's own files stay.
+    """
+    import tempfile
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder") or ""
+    if not package_name:
+        return []
+    package = (workspace / package_name).resolve()
+    whole_default = bool(enabled) and bool(in_creative)
+    touched: list[str] = []
+    removed: list[str] = []
+    for rel in MISSION_GAMERULE_TARGETS:
+        game_file = get_extracted_game_path(root) / rel
+        if whole_default:
+            staged = package / rel
+            if staged.is_file():
+                for sibling in staged.parent.glob(staged.stem + ".*"):
+                    try:
+                        sibling.unlink()
+                    except OSError:
+                        pass
+                removed.append(rel)
+            continue
+        if not game_file.is_file():
+            continue
+        stage_game_asset(workspace, rel, root)
+        staged = mod_game_asset(workspace, rel, root)
+        if not staged.is_file():
+            continue
+        payload = {"ops": [{"missions": {"enabled": bool(enabled),
+                                          "in_creative": bool(in_creative)}}]}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(payload, handle)
+            body_file = Path(handle.name)
+        try:
+            _aoytrade_json("bp-add-function", staged, "ReceiveTick",
+                           body_file, timeout=300)
+        finally:
+            body_file.unlink(missing_ok=True)
+        touched.append(rel)
+    if removed:
+        _unmark_workspace_editor(workspace, "gamerules", removed)
+    return touched
+
+
+def _unmark_workspace_editor(workspace: Path, editor: str,
+                             game_rels) -> None:
+    path = _workspace_editors_path(workspace)
+    data = read_workspace_editors(workspace)
+    drop = {str(rel).replace("\\", "/") for rel in game_rels}
+    before = data.get(editor) or []
+    kept = [rel for rel in before if rel not in drop]
+    if len(kept) == len(before):
+        return
+    if kept:
+        data[editor] = kept
+    else:
+        data.pop(editor, None)
+    if data:
+        _write_json(path, data)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _find_aoymesh() -> Path | None:
