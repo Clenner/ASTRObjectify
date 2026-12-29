@@ -8,19 +8,21 @@ White arrow pins carry "do this next" order; coloured round pins carry values
 Only Astroneer item logic is offered: On Use, On Tick and Timer events plus
 a handful of friendly action and value nodes (including saved variables).
 """
+import json
 import sys
 
 import core
 import theme
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
-                           QPainterPath, QPainterPathStroker, QPen)
+from PySide6.QtGui import (QBrush, QColor, QFont, QKeySequence,
+                           QLinearGradient, QPainter, QPainterPath,
+                           QPainterPathStroker, QPen, QShortcut)
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGraphicsItem,
-    QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-    QPushButton, QVBoxLayout, QWidget,
+    QGraphicsObject, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene,
+    QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QPushButton, QVBoxLayout, QWidget,
 )
 
 NODE_W = 236.0
@@ -74,7 +76,7 @@ CABLE_PLUG = "cable_plug"
 STORAGE_IO_TYPES = ("t1", "t2", "t3", "t4")
 IO_TYPES = {
     CABLE_PLUG: {"kind": "power",
-                 "pins": ("exec", "amount", "value", "mode",
+                 "pins": ("exec", "amount", "mode",
                           "generated", "consumed", "stored"), "rows": 1},
     **{name: {"kind": "storage",
               "pins": ("exec", "item", "number", "list"), "rows": 1}
@@ -152,7 +154,8 @@ PORT_LAYOUT = {
     "io": ([("exec", "", "exec"), ("amount", "Amount", "number"),
             ("mode", "Mode (1 give, 2 take)", "number"),
             ("item", "Item", "item"), ("number", "Number", "number")],
-           [("exec", "", "exec"), ("value", "Power available", "number"),
+           [("exec", "", "exec"),
+            ("value", "Power available", "number"),
             ("generated", "Power generated", "number"),
             ("consumed", "Power consumed", "number"),
             ("stored", "Power stored", "number"),
@@ -231,12 +234,12 @@ HELP = {
     "io": (
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
-        "follow the white arrows to move Amount per second, or read 'Power "
-        "available' without them. Plug a number into Mode to choose what it "
-        "does each time it runs: 1 gives power, 2 takes power, anything else "
-        "turns it off. Three more number pins tell you about the network "
-        "this item is plugged into: Power generated, Power consumed and "
-        "Power stored (the charge in its batteries). A storage slot (T1-T4) "
+        "follow the white arrows to move Amount per second. Plug a number "
+        "into Mode to choose what it does each time it runs: 1 gives power, "
+        "2 takes power, anything else turns it off. Three number pins tell "
+        "you about the network this item is plugged into: Power generated, "
+        "Power consumed and Power stored (the charge in its batteries). "
+        "A storage slot (T1-T4) "
         "adds, removes, modifies or replaces the items on it and gives the "
         "List of items on it."),
     "constant": (
@@ -818,6 +821,26 @@ class NodeItem(QGraphicsObject):
                 "What the item changes to while the game is running.")
             self._add_control(scene, self.attr_combo, 10, self._row_y(0), w)
             self._add_control(scene, self.attr_edit, 10, self._row_y(1), w)
+        self._connect_edits()
+
+    def _edited(self, *_args):
+        if self.dialog is not None:
+            self.dialog.record()
+
+    def _connect_edits(self):
+        """Tell Undo about control changes the player makes."""
+        for proxy in self.proxies:
+            widget = proxy.widget()
+            if isinstance(widget, QComboBox):
+                widget.currentIndexChanged.connect(self._edited)
+            elif isinstance(widget, QCheckBox):
+                widget.toggled.connect(self._edited)
+            elif isinstance(widget, QLineEdit):
+                widget.editingFinished.connect(self._edited)
+            elif isinstance(widget, KeyButton):
+                widget.changed.connect(self._edited)
+            elif isinstance(widget, QPushButton):
+                widget.clicked.connect(self._edited)
 
     def _variable_type_changed(self, *_args):
         if self.var_type_combo is None:
@@ -1281,11 +1304,15 @@ class NodeView(QGraphicsView):
         self.scene_.setSceneRect(-4000, -4000, 8000, 8000)
         self.setScene(self.scene_)
         self.setRenderHint(QPainter.Antialiasing)
-        self.setDragMode(QGraphicsView.RubberBandDrag)
+        self.setDragMode(QGraphicsView.NoDrag)
         self.setBackgroundBrush(QBrush(QColor("#1a1c22")))
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self._drag_port = None
         self._rubber = None
+        self._band = None
+        self._band_origin = None
+        self._band_additive = False
+        self._band_moved = False
 
     def drawBackground(self, painter, rect):
         super().drawBackground(painter, rect)
@@ -1315,6 +1342,17 @@ class NodeView(QGraphicsView):
 
     def keyPressEvent(self, event):
         """Arrow keys move around; - and = zoom on the middle."""
+        if event.modifiers() & Qt.ControlModifier:
+            key = event.key()
+            if key == Qt.Key_Z and not (event.modifiers() & Qt.ShiftModifier):
+                self.owner.undo()
+                event.accept()
+                return
+            if key == Qt.Key_Y or (key == Qt.Key_Z
+                                   and event.modifiers() & Qt.ShiftModifier):
+                self.owner.redo()
+                event.accept()
+                return
         if self.scene_.focusItem() is not None:     # Typing in a node.
             super().keyPressEvent(event)
             return
@@ -1335,26 +1373,64 @@ class NodeView(QGraphicsView):
             return
         event.accept()
 
+    def _hit_item(self, pos):
+        """The pin, node or wire under a view position (None on canvas)."""
+        item = self.itemAt(pos)
+        while item is not None and not isinstance(
+                item, (PortItem, NodeItem, EdgeItem)):
+            item = item.parentItem()
+        return item
+
+    def _start_band(self, event):
+        self._band_origin = self.mapToScene(event.pos())
+        self._band_additive = bool(
+            event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
+        self._band_moved = False
+        self._band = QGraphicsRectItem()
+        self._band.setPen(QPen(QColor("#7aa2ff"), 1.4, Qt.DashLine))
+        self._band.setBrush(QBrush(QColor(122, 162, 255, 36)))
+        self._band.setZValue(NODE_Z + 10)
+        self.scene_.addItem(self._band)
+        if not self._band_additive:
+            self.scene_.clearSelection()
+        self.setFocus()
+
+    def _update_band(self, scene_pos):
+        rect = QRectF(self._band_origin, scene_pos).normalized()
+        self._band.setRect(rect)
+        if rect.width() > 2 or rect.height() > 2:
+            self._band_moved = True
+        keep = set(self.scene_.selectedItems()) \
+            if self._band_additive else set()
+        for node in self.owner._nodes.values():
+            node.setSelected(node in keep
+                             or rect.intersects(node.sceneBoundingRect()))
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            item = self.itemAt(event.pos())
-            while item is not None and not isinstance(item, PortItem):
-                item = item.parentItem()
-            if isinstance(item, PortItem) and item.is_input and item.edges:
-                # Pull the wire off; letting go on nothing removes it.
-                edge = item.edges[-1]
-                item = edge.source
-                disconnect(edge)
-            if isinstance(item, PortItem) and not item.is_input:
-                self._drag_port = item
-                self._rubber = QGraphicsPathItem()
-                self._rubber.setPen(QPen(item.color(), 2.4, Qt.DashLine))
-                self._rubber.setZValue(5)
-                self.scene_.addItem(self._rubber)
+            item = self._hit_item(event.pos())
+            if isinstance(item, PortItem):
+                if item.is_input and item.edges:
+                    # Pull the wire off; letting go on nothing removes it.
+                    edge = item.edges[-1]
+                    item = edge.source
+                    disconnect(edge)
+                if not item.is_input:
+                    self._drag_port = item
+                    self._rubber = QGraphicsPathItem()
+                    self._rubber.setPen(QPen(item.color(), 2.4, Qt.DashLine))
+                    self._rubber.setZValue(5)
+                    self.scene_.addItem(self._rubber)
+                    return
+            elif not isinstance(item, NodeItem):
+                self._start_band(event)
                 return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._band is not None:
+            self._update_band(self.mapToScene(event.pos()))
+            return
         if self._drag_port is not None:
             a = self._drag_port.scene_center()
             b = self.mapToScene(event.pos())
@@ -1366,15 +1442,22 @@ class NodeView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._band is not None:
+            if self._band_origin is not None:
+                self._update_band(self.mapToScene(event.pos()))
+            band = self._band
+            self._band = None
+            self._band_origin = None
+            if band is not None and band.scene() is not None:
+                self.scene_.removeItem(band)
+            return
         if self._drag_port is not None:
             source = self._drag_port
             self._drag_port = None
             if self._rubber is not None:
                 self.scene_.removeItem(self._rubber)
                 self._rubber = None
-            item = self.itemAt(event.pos())
-            while item is not None and not isinstance(item, PortItem):
-                item = item.parentItem()
+            item = self._hit_item(event.pos())
             if isinstance(item, PortItem) and item.is_input \
                     and item.node is not source.node:
                 if not connect(source, item):
@@ -1384,8 +1467,10 @@ class NodeView(QGraphicsView):
                         "other values to values.")
                 else:
                     self.owner.show_status("")
+            self.owner.record()
             return
         super().mouseReleaseEvent(event)
+        self.owner.record()
 
     def contextMenuEvent(self, event):
         view_pos = event.pos()
@@ -1406,8 +1491,13 @@ class NodeView(QGraphicsView):
         if wires:
             action = menu.addAction(
                 "Remove wire" if len(wires) == 1 else "Remove these wires")
-            action.triggered.connect(
-                lambda: [disconnect(edge) for edge in wires])
+
+            def remove_wires():
+                for edge in wires:
+                    disconnect(edge)
+                self.owner.record()
+
+            action.triggered.connect(remove_wires)
             menu.exec(event.globalPos())
             return
         if isinstance(node, NodeItem):
@@ -1419,6 +1509,7 @@ class NodeView(QGraphicsView):
                     if ok and text:
                         node.value = text
                         node.update()
+                        self.owner.record()
                 return
             action = menu.addAction(f"Delete '{node.title}'")
             action.triggered.connect(lambda: self.owner.delete_node(node))
@@ -1540,7 +1631,8 @@ class NodeGraphDialog(QDialog):
             "wire</b>, right-click it or drag it off its left-side pin. "
             "<b>Arrow keys</b> "
             "move around; the <b>mouse wheel</b> or <b>-</b> and <b>=</b> "
-            "zoom.")
+            "zoom. Drag on empty space to box select nodes. <b>Ctrl+Z</b> "
+            "undoes and <b>Ctrl+Y</b> redoes.")
         hint.setWordWrap(True)
         hint.setObjectName("detailHint")
         layout.addWidget(hint)
@@ -1589,11 +1681,22 @@ class NodeGraphDialog(QDialog):
         self._next_id = 1
         self._nodes = {}
         self.graph = None
+        self._restoring = False
+        self._history = []
+        self._history_pos = -1
         if graph and graph.get("nodes"):
             self.load_graph(graph)
         else:
             self._add("event", -340.0, 40.0, event="use")
         self._centered = False
+        self._reset_history()
+        self._shortcuts = []
+        for keys, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo),
+                             ("Ctrl+Shift+Z", self.redo)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.activated.connect(action)
+            self._shortcuts.append(shortcut)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1657,6 +1760,7 @@ class NodeGraphDialog(QDialog):
         node.setSelected(True)
         self.show_help_for(node)
         self.view.setFocus()
+        self.record()
         return node
 
     def add_node(self):
@@ -1671,7 +1775,7 @@ class NodeGraphDialog(QDialog):
                     center.y() - 80.0 + offset),
             entry.get("event"))
 
-    def delete_node(self, node):
+    def delete_node(self, node, record=True):
         for port in node.ports:
             for edge in list(port.edges):
                 disconnect(edge)
@@ -1680,6 +1784,8 @@ class NodeGraphDialog(QDialog):
             node.scene().removeItem(node)
         node.deleteLater()
         self.show_help_for(None)
+        if record:
+            self.record()
 
     def contextMenuEvent(self, event):
         # Events inside the graphics view are handled by NodeView itself.
@@ -1690,9 +1796,13 @@ class NodeGraphDialog(QDialog):
         return QInputDialog.getText(self, title, title, QLineEdit.Normal, value)
 
     def delete_selected(self):
+        removed = False
         for item in list(self.view.scene_.selectedItems()):
             if isinstance(item, NodeItem):
-                self.delete_node(item)
+                self.delete_node(item, record=False)
+                removed = True
+        if removed:
+            self.record()
 
     def _clear(self):
         for node in list(self._nodes.values()):
@@ -1705,7 +1815,63 @@ class NodeGraphDialog(QDialog):
         self._nodes = {}
         self._next_id = 1
 
+    # ---- undo / redo -------------------------------------------------
+    def _history_key(self):
+        return json.dumps(self.to_graph(), sort_keys=True, ensure_ascii=False)
+
+    def _reset_history(self):
+        self._history = [self._history_key()]
+        self._history_pos = 0
+
+    def record(self):
+        """Save the graph after a change, unless nothing changed."""
+        if self._restoring or self._history_pos < 0:
+            return
+        key = self._history_key()
+        if key == self._history[self._history_pos]:
+            return
+        self._history = self._history[:self._history_pos + 1]
+        self._history.append(key)
+        if len(self._history) > 100:
+            self._history = self._history[-100:]
+        self._history_pos = len(self._history) - 1
+
+    def undo(self):
+        if self._restoring:
+            return
+        self.record()
+        if self._history_pos <= 0:
+            return
+        self._history_pos -= 1
+        self._apply_history()
+
+    def redo(self):
+        if self._restoring:
+            return
+        self.record()
+        if self._history_pos >= len(self._history) - 1:
+            return
+        self._history_pos += 1
+        self._apply_history()
+
+    def _apply_history(self):
+        self._restoring = True
+        try:
+            self.load_graph(json.loads(self._history[self._history_pos]))
+        finally:
+            self._restoring = False
+        self.view.scene_.clearSelection()
+        self.status.setText("")
+
     def load_graph(self, graph):
+        previous = self._restoring
+        self._restoring = True
+        try:
+            self._load_graph(graph)
+        finally:
+            self._restoring = previous
+
+    def _load_graph(self, graph):
         self._clear()
         mapping = {}
         for data in _iter_nodes(graph):

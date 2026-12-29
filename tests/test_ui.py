@@ -195,22 +195,24 @@ class LogicEditorTests(unittest.TestCase):
         editor = self.make()
         node = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "mode", "value", "generated",
+                         {"exec", "amount", "mode", "generated",
                           "consumed", "stored"})
+        # Power available is no longer a built-in pin on the IO node.
+        self.assertFalse(node.port("value", False).isVisible())
         self.assertFalse([p for p in node.proxies
                           if isinstance(p.widget(), QLineEdit)])
         # Unknown slot types act like a cable plug; storage slots show
         # their own pins instead.
         editor.set_ios([{"id": "1", "type": "something_new"}])
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "mode", "value", "generated",
+                         {"exec", "amount", "mode", "generated",
                           "consumed", "stored"})
         editor.set_ios([{"id": "2", "type": "t3"}])
         node._select_io("2")
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
                          {"exec", "item", "number", "list"})
         editor.set_ios(self.IOS)
-        self.assertTrue(node.port("value", False).isVisible())
+        self.assertFalse(node.port("value", False).isVisible())
 
     def test_a_cable_plug_io_can_take_its_mode_from_a_number(self):
         editor = self.make(ios=[{"id": "1", "type": "cable_plug"}])
@@ -234,12 +236,93 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual(io.control_data(), {"io_id": "1"})
         outputs = {p.name: p for p in io.ports
                    if not p.is_input and p.isVisible() and p.name != "exec"}
-        self.assertEqual(set(outputs), {"value", "generated", "consumed",
-                                        "stored"})
+        self.assertEqual(set(outputs), {"generated", "consumed", "stored"})
         self.assertEqual(outputs["generated"].label, "Power generated")
         self.assertEqual(outputs["consumed"].label, "Power consumed")
         self.assertEqual(outputs["stored"].label, "Power stored")
         self.assertEqual(io.pin_kind(outputs["generated"]), "number")
+
+    def test_box_selecting_nodes_with_the_mouse(self):
+        editor = self.make()
+        editor.show()
+        APP.processEvents()
+        use = next(n for n in editor._nodes.values() if n.kind == "event")
+        use.setPos(0, 0)
+        value = editor.add_node_at("constant", QPointF(300, 0))
+        sums = editor.add_node_at("math", QPointF(0, 250))
+        editor.view.centerOn(150, 150)
+        APP.processEvents()
+        before = {n.node_id: n.pos() for n in editor._nodes.values()}
+        view = editor.view
+        viewport = view.viewport()
+        start = view.mapFromScene(QPointF(-60, -60))
+        middle = view.mapFromScene(QPointF(150, 150))
+        end = view.mapFromScene(QPointF(380, 420))
+        QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, start)
+        APP.processEvents()
+        self.assertIsNotNone(view._band)
+        QTest.mouseMove(viewport, middle)
+        APP.processEvents()
+        QTest.mouseMove(viewport, end)
+        APP.processEvents()
+        QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, end)
+        APP.processEvents()
+        self.assertIsNone(view._band)
+        selected = {item.node_id for item in view.scene_.selectedItems()
+                    if isinstance(item, nodegraph.NodeItem)}
+        self.assertEqual(selected, {use.node_id, value.node_id,
+                                    sums.node_id})
+        self.assertEqual({n.node_id: n.pos() for n in editor._nodes.values()},
+                         before)
+
+    def test_undo_and_redo_with_ctrl_z_and_ctrl_y(self):
+        editor = self.make()
+        editor.show()
+        APP.processEvents()
+        editor.view.setFocus()
+        start = editor.to_graph()
+        added = editor.add_node_at("math", QPointF(120, 90))
+        self.assertEqual(len(editor.to_graph()["nodes"]), 2)
+        QTest.keyClick(editor.view, Qt.Key_Z, Qt.ControlModifier)
+        APP.processEvents()
+        self.assertEqual(editor.to_graph(), start)
+        QTest.keyClick(editor.view, Qt.Key_Y, Qt.ControlModifier)
+        APP.processEvents()
+        self.assertEqual(len(editor.to_graph()["nodes"]), 2)
+        # Deleting a node can be undone and redone too.
+        math = next(n for n in editor._nodes.values() if n.kind == "math")
+        editor.delete_node(math)
+        self.assertEqual(len(editor.to_graph()["nodes"]), 1)
+        editor.undo()
+        self.assertEqual(len(editor.to_graph()["nodes"]), 2)
+        editor.redo()
+        self.assertEqual(len(editor.to_graph()["nodes"]), 1)
+
+    def test_undo_and_redo_wires_and_control_changes(self):
+        editor = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "tick"},
+            {"id": 2, "kind": "if"}], "edges": []})
+        value = editor.add_node_at("constant", QPointF(-100, 100))
+        check = next(n for n in editor._nodes.values() if n.kind == "if")
+        self.assertTrue(nodegraph.connect(
+            value.port("value", False), check.port("cond", True)))
+        editor.record()
+        self.assertEqual(len(editor.to_graph()["edges"]), 1)
+        editor.undo()
+        self.assertEqual(editor.to_graph()["edges"], [])
+        editor.redo()
+        self.assertEqual(len(editor.to_graph()["edges"]), 1)
+        # Changing a control box is one undo step.
+        constant = next(n for n in editor._nodes.values()
+                        if n.kind == "constant")
+        constant.value_edit.setText("7")
+        constant.value_edit.editingFinished.emit()
+        saved = {n["id"]: n for n in editor.to_graph()["nodes"]}
+        self.assertEqual(saved[constant.node_id]["const_value"], "7")
+        editor.undo()
+        restored = next(n for n in editor._nodes.values()
+                        if n.kind == "constant")
+        self.assertEqual(restored.value_edit.text(), "1")
 
     def test_wires_survive_opening_an_io_node_before_its_ios_are_known(self):
         editor = self.make({"nodes": [

@@ -563,9 +563,9 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       an item that uses your slot type turns the drawing into its own slot pad
       in the game. The <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per
-      second, and tells you how much is available. Plug a number into
+      second. Plug a number into
       <b>Mode</b> to pick what it does each time it runs: 1 gives power, 2
-      takes power (anything else turns it off). Three more number pins tell
+      takes power (anything else turns it off). Three number pins tell
       you about the network it is plugged into: <b>Power generated</b>,
       <b>Power consumed</b> and <b>Power stored</b> (the charge in its
       batteries). A storage slot (T1–T4 or a custom slot type) can
@@ -580,6 +580,8 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       <b>Title</b>, <b>Description</b> or <b>Subtitle</b> for the words you
       type while the game is running.
       To remove a wire, right-click it or drag it off its left-side pin.
+      Drag on empty space to box select nodes. <b>Ctrl+Z</b> undoes and
+      <b>Ctrl+Y</b> redoes.
       <b>If</b> picks one of two things: while its <b>Check</b> is true, it
       passes on what is plugged into <b>True</b>, otherwise what is plugged
       into <b>False</b>. They take values or white arrows, and two Texts can

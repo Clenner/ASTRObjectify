@@ -95,7 +95,8 @@
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,
-  true/false or a game item) and **Destroy Item**. A cable-plug IO moves
+  true/false or a game item) and **Destroy Item**. Drag on empty space to box
+  select nodes; Ctrl+Z undoes and Ctrl+Y redoes. A cable-plug IO moves
   **Amount** per second; its **Mode** pin picks what it does each run
   (1 = give power, 2 = take power, anything else = off). It also tells you
   the network's **Power generated**, **Power consumed** and **Power stored**
