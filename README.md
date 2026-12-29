@@ -174,3 +174,8 @@ These environment variables override what AOY finds:
 
 ## Issues / support
 Contact **jamee6232** on Discord, or email **clennersupport@gmail.com**.
+
+## License
+Copyright &copy; 2026 Clenner. All rights reserved. You may not use, copy, change or
+share this project without written permission from Clenner. See [LICENSE](LICENSE), and
+ask through the contacts above.
