@@ -309,6 +309,10 @@ class ItemBuilder(QDialog):
                  parent=None, slot_types=()):
         super().__init__(parent)
         self._slot_types = list(slot_types or ())
+        self._items = [
+            {"name": _item_name(item), "value": str(item.get("item_path") or "")}
+            for item in data.get("items") or []
+            if not item.get("custom") and str(item.get("item_path") or "")]
         self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint)
         self.setWindowTitle("Edit Item" if entry else "Add Item")
         self.setMinimumSize(820, 560)
@@ -817,7 +821,8 @@ class ItemBuilder(QDialog):
         editor = features.FeaturesDialog(
             self.mesh_file or self.mesh, self.logic, self,
             connectors=self.connectors, paint=self.paint,
-            size=self.size_box.currentData(), slot_types=self._slot_types)
+            size=self.size_box.currentData(), slot_types=self._slot_types,
+            items=self._items)
         if editor.exec() == QDialog.Accepted:
             self.logic = getattr(editor, "graph", None)
             self.connectors = [

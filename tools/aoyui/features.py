@@ -719,9 +719,10 @@ class FeaturesDialog(QDialog):
     """Tabs: Model (viewport + paint + IO) and Logic (node graph)."""
 
     def __init__(self, mesh_source="", graph=None, parent=None, connectors=None,
-                 paint=None, size=None, slot_types=()):
+                 paint=None, size=None, slot_types=(), items=()):
         super().__init__(parent)
         self._slot_types = list(slot_types or ())
+        self._items = list(items or ())
         self.setWindowTitle("Edit Features")
         # A real window frame: minimise, maximise, system menu and close.
         self.setWindowFlags(
@@ -811,7 +812,7 @@ class FeaturesDialog(QDialog):
 
         self.node_editor = NodeGraphDialog(
             graph, self, ios=self.canvas.io_summaries(),
-            slot_types=self._slot_types)
+            slot_types=self._slot_types, items=self._items)
         self.node_editor.setWindowFlags(Qt.Widget)
         for box in self.node_editor.findChildren(QDialogButtonBox):
             box.hide()

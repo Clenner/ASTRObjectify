@@ -94,8 +94,10 @@
   title, description or subtitle for words you type while the game is running), **If** (passes
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
-  **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key or
-  true/false) and **Destroy Item**. To remove a wire, right-click it or drag
+  **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,
+  true/false or a game item) and **Destroy Item**. A storage-slot IO (T1–T4
+  or your own slot type) adds, removes, modifies or replaces the items in
+  that slot and gives the List of items on it. To remove a wire, right-click it or drag
   it off its pin. Arrow keys move around the graph; the mouse
   wheel or `-` and `=` zoom. All sockets on one item share the same power, so any of
   them gives the same result. Items with IO connectors automatically get a power

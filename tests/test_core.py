@@ -1759,6 +1759,52 @@ class NumberTypeTests(unittest.TestCase):
             "value": {"const": 1, "type": "number"}}])
 
 
+class StorageIOTests(unittest.TestCase):
+    IOS = [{"id": "1", "type": "t2"}]
+
+    def compile(self, action, *inputs):
+        nodes = [node(1, "event", event="use"),
+                 node(2, "io", io_id="1", io_action=action)]
+        edges = [wire(1, "exec", 2, "exec")]
+        for number, (pin, kind, value) in enumerate(inputs, 3):
+            nodes.append(node(number, "constant", const_type=kind,
+                              const_value=value))
+            edges.append(wire(number, "value", 2, pin))
+        return core.compile_logic_graph({"nodes": nodes, "edges": edges},
+                                        self.IOS)
+
+    def test_storage_io_actions_compile(self):
+        remove = self.compile("remove", ("number", "number", "1"))
+        self.assertEqual(remove["ops"], [{"storage_io": {
+            "io": "1", "action": "remove",
+            "number": {"const": 1.0, "type": "number"}}}])
+        add = self.compile("add", ("item", "item", "/Game/A/B"))
+        self.assertEqual(add["ops"], [{"storage_io": {
+            "io": "1", "action": "add",
+            "item": {"item": "/Game/A/B", "type": "item"}}}])
+        modify = self.compile("modify", ("number", "number", "0.5"))
+        self.assertEqual(modify["ops"][0]["storage_io"]["action"], "modify")
+        replace = self.compile("replace", ("number", "number", "0"),
+                               ("item", "item", "/Game/A/B"))
+        step = replace["ops"][0]["storage_io"]
+        self.assertEqual((step["action"], step["io"]), ("replace", "1"))
+        self.assertEqual(step["number"], {"const": 0.0, "type": "number"})
+        self.assertEqual(step["item"], {"item": "/Game/A/B", "type": "item"})
+
+    def test_storage_io_needs_its_pins(self):
+        with self.assertRaisesRegex(ValueError, "Number"):
+            self.compile("remove")
+        with self.assertRaisesRegex(ValueError, "Item"):
+            self.compile("add")
+        with self.assertRaisesRegex(ValueError, "Item"):
+            self.compile("add", ("item", "number", "2"))
+
+    def test_a_storage_io_does_not_move_power(self):
+        body = self.compile("remove", ("number", "number", "0"))
+        self.assertEqual(core._find_in(body["ops"], "power_set"), [])
+        self.assertFalse(core._power_part(body)["props"][1]["value"])
+
+
 class ChangeAttributeTests(unittest.TestCase):
     def compile(self, attribute, text):
         return core.compile_logic_graph({

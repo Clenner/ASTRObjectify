@@ -7433,6 +7433,8 @@ PORT_TITLES = {
     "amount": "its Amount pin. Plug in a Value set to a number",
     "value": "its Value pin. Plug in a number or true/false value",
     "every": "its Every pin. Plug in a number of seconds",
+    "number": "its Number pin. Plug in a Number value",
+    "item": "its Item pin. Plug in an Item value",
     "a": "pin A",
     "b": "pin B",
 }
@@ -7720,6 +7722,10 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                         "type": "bool"}
             if kind == "key":
                 return {"const": text, "type": "key"}
+            if kind == "item":
+                if not text.startswith("/Game/"):
+                    raise ValueError("Pick a game item for the Item value.")
+                return {"item": text, "type": "item"}
             return {"const": str(raw), "type": "str"}
         except ValueError as exc:
             raise ValueError(
@@ -8219,6 +8225,7 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
         raise FileNotFoundError(f"Item blueprint is missing: {rel}")
 
     ios = None
+    io_slots: dict[str, str] = {}
     if connectors is not None:
         ios = []
         for item in connectors or []:
@@ -8233,17 +8240,16 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
             if not io_type or io_type in ("take", "output"):
                 io_type = CABLE_PLUG
             ios.append({"id": io_id, "type": io_type})
+        for index, (_point, _rotation, io_id, _io_type) in enumerate(
+                _connector_slot_specs("", connectors)):
+            if io_id:
+                io_slots[io_id] = _io_slot_name(io_id, index)
     graph = graph or {}
     nodes = graph.get("nodes") or []
     body = (compile_logic_graph(graph, ios) if nodes
             else {"ops": [], "tick_ops": [], "prompt": None})
     use_ops = body.get("ops") or []
     tick_ops = body.get("tick_ops") or []
-    if _find_in([use_ops, tick_ops], "storage_io") \
-            or _find_in([use_ops, tick_ops], "storage_list"):
-        raise ValueError(
-            "Storage IO logic can't be built into items yet. Pick a cable "
-            "plug IO for now.")
 
     uses_power = any(str(node.get("kind")) in ("io", "input_io", "output_io")
                      for node in nodes)
@@ -8288,10 +8294,11 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
             data_file.unlink(missing_ok=True)
 
     def build_function(name, ops):
-        return with_file(
-            {"ops": ops, "switches_on": body.get("switches_on") or [],
-             "switches_unsaved": body.get("switches_unsaved") or []},
-            "bp-add-function", name)
+        data = {"ops": ops, "switches_on": body.get("switches_on") or [],
+                "switches_unsaved": body.get("switches_unsaved") or []}
+        if io_slots:
+            data["io_slots"] = io_slots
+        return with_file(data, "bp-add-function", name)
 
     if prompt:
         with_file(prompt, "bp-set-prompt")

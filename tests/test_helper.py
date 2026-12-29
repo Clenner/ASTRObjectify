@@ -122,6 +122,47 @@ class BuiltItemTests(unittest.TestCase):
                      b"UpdateWidgetOverrideSubtitleText", b"ControlSymbol"):
             self.assertIn(name, names)
 
+    def test_a_storage_io_can_remove_modify_add_and_replace_items(self):
+        lamp = self.folder / "Lamp_BP.uasset"
+        slots_file = self.folder / "slots.json"
+        slots_file.write_text(json.dumps({"slots": [{
+            "name": "IO1", "variable": True,
+            "slot_class": "/Game/Slots/Any_Slot",
+            "location": [0, 0, 0], "rotation": [0, 0, 0]}]}),
+            encoding="utf-8")
+        core._aoytrade_json("bp-add-child-slots", lamp, slots_file)
+        graph = {
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "io", "io_id": "1", "io_action": "remove"},
+                {"id": 3, "kind": "constant", "const_type": "number",
+                 "const_value": "0"},
+                {"id": 4, "kind": "io", "io_id": "1", "io_action": "modify"},
+                {"id": 5, "kind": "constant", "const_type": "number",
+                 "const_value": "0.5"},
+                {"id": 6, "kind": "io", "io_id": "1", "io_action": "add"},
+                {"id": 7, "kind": "constant", "const_type": "item",
+                 "const_value":
+                     "/Game/Items/ItemTypes/Minables/Astronium/Astronium"},
+                {"id": 8, "kind": "io", "io_id": "1", "io_action": "replace"},
+                {"id": 9, "kind": "constant", "const_type": "number",
+                 "const_value": "1"}],
+            "edges": [
+                {"from": [1, "exec"], "to": [2, "exec"]},
+                {"from": [2, "exec"], "to": [4, "exec"]},
+                {"from": [4, "exec"], "to": [6, "exec"]},
+                {"from": [6, "exec"], "to": [8, "exec"]},
+                {"from": [3, "value"], "to": [2, "number"]},
+                {"from": [5, "value"], "to": [4, "number"]},
+                {"from": [7, "value"], "to": [6, "item"]},
+                {"from": [7, "value"], "to": [8, "item"]},
+                {"from": [9, "value"], "to": [8, "number"]}]}
+        names = self.finish(graph, [[0, 0, 0, 0, 0, 0, "1", "t1"]])
+        for name in (b"GetSlotItem", b"GetSlotPrimaryItem",
+                     b"SetAmountUsingFullness", b"MakeReference",
+                     b"AddItem", b"K2_DestroyActor", b"AOYSlot", b"IO1"):
+            self.assertIn(name, names)
+
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"
         core._write_item_settings(lamp, {"side": "right"})

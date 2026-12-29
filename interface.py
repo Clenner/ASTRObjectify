@@ -562,8 +562,11 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       dead end to add a slotlet, and the preview shows how it repeats). The
       <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per
-      second, and tells you how much is available. All cable plugs on one item
-      share the same power. <b>Set Variable</b> saves a value under a name you
+      second, and tells you how much is available. A storage slot (T1–T4 or a
+      custom slot type) can <b>Add Item</b>, <b>Remove Item</b>, <b>Modify
+      Item</b> or <b>Replace Item</b> using the Item and Number pins, and gives
+      the List of items on it. All cable plugs on one item share the same
+      power. <b>Set Variable</b> saves a value under a name you
       type (pick <b>Number (decimal)</b> or <b>True / False</b>), and
       <b>Get Variable</b> reads it back anywhere in the logic; names are not
       case sensitive. <b>Change Attribute</b> swaps the item's

@@ -155,8 +155,8 @@ class SlotDesignerTests(unittest.TestCase):
 class LogicEditorTests(unittest.TestCase):
     IOS = [{"id": "1", "type": "cable_plug"}, {"id": "2", "type": "cable_plug"}]
 
-    def make(self, graph=None, ios=IOS):
-        editor = nodegraph.NodeGraphDialog(graph, ios=ios)
+    def make(self, graph=None, ios=IOS, items=()):
+        editor = nodegraph.NodeGraphDialog(graph, ios=ios, items=items)
         self.addCleanup(editor.deleteLater)
         return editor
 
@@ -521,6 +521,49 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual(compiled["ops"][0]["set_var"], "AOYVar_count")
         self.assertEqual(compiled["tick_ops"][0]["timer"], "AOYTimer6")
 
+    def test_a_value_node_can_be_an_item_picked_from_the_game(self):
+        items = [
+            {"name": "Astronium",
+             "value": "/Game/Items/ItemTypes/Minables/Astronium"},
+            {"name": "Resin",
+             "value": "/Game/Items/ItemTypes/Compounds/Resin"}]
+        editor = self.make(items=items)
+        value = editor.add_node_at("constant", QPointF(0, 0))
+        self.assertEqual(
+            [value.type_combo.itemData(i)
+             for i in range(value.type_combo.count())],
+            ["number", "bool", "str", "key", "item"])
+        value.type_combo.setCurrentIndex(value.type_combo.findData("item"))
+        self.assertTrue(value.item_button.isVisible())
+        self.assertFalse(value.value_edit.isVisible())
+
+        def pick(dialog):
+            listing = dialog.findChild(QListWidget)
+            search = dialog.findChild(QLineEdit)
+            search.setText("res")
+            self.assertEqual([listing.item(i).isHidden()
+                              for i in range(2)], [True, False])
+            listing.setCurrentRow(1)
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", pick):
+            value.item_button.click()
+        self.assertEqual(value.control_data(), {
+            "const_type": "item",
+            "const_value": "/Game/Items/ItemTypes/Compounds/Resin"})
+        self.assertEqual(value.item_button.text(), "Resin")
+        self.assertEqual(value.pin_kind(value.port("value", False)), "item")
+        saved = editor.to_graph()
+        node = next(n for n in saved["nodes"] if n["kind"] == "constant")
+        self.assertEqual((node["const_type"], node["const_value"]),
+                         ("item", "/Game/Items/ItemTypes/Compounds/Resin"))
+        again = self.make(saved, items=items)
+        node = next(n for n in again._nodes.values() if n.kind == "constant")
+        self.assertEqual(node.type_combo.currentData(), "item")
+        self.assertEqual(node.item_button.text(), "Resin")
+        self.assertEqual(node.const_value,
+                         "/Game/Items/ItemTypes/Compounds/Resin")
+
     def test_storage_io_node_has_actions_and_item_pins(self):
         ios = [{"id": "1", "type": "t2"}]
         editor = self.make(ios=ios)
@@ -555,7 +598,7 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual(
             [value.type_combo.itemData(i)
              for i in range(value.type_combo.count())],
-            ["number", "bool", "str", "key"])
+            ["number", "bool", "str", "key", "item"])
         self.assertEqual(value.control_data(),
                          {"const_type": "number", "const_value": "1"})
         self.assertEqual(value.pin_kind(value.port("value", False)), "number")

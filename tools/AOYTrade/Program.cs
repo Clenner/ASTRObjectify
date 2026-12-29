@@ -5830,7 +5830,167 @@ if (command == "bp-add-function")
             };
             return MathCall(name, a, b);
         }
+        if (expr.TryGetProperty("storage_list", out var listIo))
+        {
+            LoadSlot(listIo.GetString() ?? "");
+            return SlotCall("GetSlotItems", SlotMember());
+        }
+        if (expr.TryGetProperty("item", out var itemRef))
+        {
+            var classImport = EnsureBlueprintClassImport(asset,
+                itemRef.GetString() ?? "");
+            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_ObjectConst
+            {
+                Value = classImport,
+            };
+        }
         throw new InvalidOperationException("Unsupported expression");
+    }
+
+    var ioSlotNames = new Dictionary<string, string>();
+    if (bodyJson != null)
+    {
+        using var slotDoc = System.Text.Json.JsonDocument.Parse(bodyJson);
+        if (slotDoc.RootElement.TryGetProperty("io_slots", out var slotMap)
+            && slotMap.ValueKind == System.Text.Json.JsonValueKind.Object)
+            foreach (var pair in slotMap.EnumerateObject())
+                ioSlotNames[pair.Name] = pair.Value.GetString() ?? "";
+    }
+
+    void EnsureSlotMember()
+    {
+        foreach (var word in new[] { "AOYSlot", "StructProperty" })
+            asset.AddNameReference(new FString(word));
+        var known = classExport.LoadedProperties
+            ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+        if (known.Any(p => p.Name.ToString() == "AOYSlot"))
+            return;
+        var slotType = EnsureAssetImport(asset,
+            "/Script/Astro/SlotReference", "ScriptStruct",
+            "/Script/CoreUObject");
+        AddPreloadDep(classExport.SerializationBeforeSerializationDependencies,
+            slotType);
+        classExport.LoadedProperties = known.Append(
+            new UAssetAPI.FieldTypes.FStructProperty
+            {
+                SerializedType = new FName(asset, "StructProperty"),
+                Name = new FName(asset, "AOYSlot"),
+                Flags = EObjectFlags.RF_Public | EObjectFlags.RF_LoadCompleted,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 16,
+                PropertyFlags = EPropertyFlags.CPF_Edit
+                    | EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_DisableEditOnInstance
+                    | EPropertyFlags.CPF_Transient,
+                RepNotifyFunc = new FName(asset, "None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                Struct = slotType,
+            }).ToArray();
+    }
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression SlotMember()
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, "AOYSlot"),
+        };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression SlotCall(string function,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+        => PureCall("/Script/Astro", "SlotsComponent", function, parameters);
+
+    void LoadSlot(string ioId)
+    {
+        EnsureSlotMember();
+        string slotVar = ioSlotNames.TryGetValue(ioId, out var mapped)
+            && mapped.Length > 0 ? mapped : "IO" + ioId;
+        var component = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, slotVar),
+        };
+        var reference = CallOn(component, "/Script/Astro",
+            "ChildSlotComponent", "MakeReference");
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, "AOYSlot"),
+            Variable = SlotMember(),
+            Expression = reference,
+        });
+    }
+
+    void DestroyActorExpression(UAssetAPI.Kismet.Bytecode.KismetExpression actor)
+    {
+        var destroy = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        {
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                "/Script/Engine", "Actor", "K2_DestroyActor")),
+            Parameters = Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>(),
+        };
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = actor,
+            Offset = (uint)SizeOf(asset, destroy),
+            RValuePointer = new KismetPropertyPointer(new FFieldPath(
+                Array.Empty<FName>(), new FPackageIndex(0),
+                asset.Exports.Count)),
+            ContextExpression = destroy,
+        });
+    }
+
+    void StorageOp(System.Text.Json.JsonElement op)
+    {
+        string ioId = op.TryGetProperty("io", out var ioEl)
+            ? ioEl.GetString() ?? "" : "";
+        string action = op.TryGetProperty("action", out var actionEl)
+            ? actionEl.GetString() ?? "remove" : "remove";
+        LoadSlot(ioId);
+        if (action == "add")
+        {
+            var item = BuildExpr(op.GetProperty("item"));
+            body.Add(PureCall("/Script/Astro", "SlotStatics", "AddItem",
+                SlotMember(), item, IntConst(1), FloatConst(0f)));
+        }
+        else if (action == "remove" || action == "replace")
+        {
+            var index = MathCall("Truncate",
+                BuildExpr(op.GetProperty("number")));
+            DestroyActorExpression(SlotCall("GetSlotItem", SlotMember(), index));
+            if (action == "replace")
+            {
+                var item = BuildExpr(op.GetProperty("item"));
+                body.Add(PureCall("/Script/Astro", "SlotStatics", "AddItem",
+                    SlotMember(), item, IntConst(1), FloatConst(0f)));
+            }
+        }
+        else if (action == "modify")
+        {
+            var primary = SlotCall("GetSlotPrimaryItem", SlotMember());
+            int physical = EnsureAssetImport(asset,
+                "/Script/Astro/PhysicalItem", "Class",
+                "/Script/CoreUObject").Index;
+            asset.AddNameReference(new FString("ItemComponent"));
+            var pointer = Pointer(physical, "ItemComponent");
+            var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+            {
+                Variable = pointer,
+            };
+            var component = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+            {
+                ObjectExpression = primary,
+                Offset = (uint)SizeOf(asset, read),
+                RValuePointer = pointer,
+                ContextExpression = read,
+            };
+            body.Add(CallOn(component, "/Script/Astro", "ItemComponent",
+                "SetAmountUsingFullness",
+                BuildExpr(op.GetProperty("number")),
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_False()));
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                "Unknown storage action: " + action);
+        }
     }
 
     void EmitOps(System.Text.Json.JsonElement ops)
@@ -6025,6 +6185,8 @@ if (command == "bp-add-function")
                     ContextExpression = show,
                 });
             }
+            else if (op.TryGetProperty("storage_io", out var storage))
+                StorageOp(storage);
             else if (op.TryGetProperty("set_attr", out var attrEl))
             {
                 string attribute = attrEl.GetString() ?? "title";

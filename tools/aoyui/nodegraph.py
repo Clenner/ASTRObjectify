@@ -19,7 +19,8 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGraphicsItem,
     QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+    QPushButton, QVBoxLayout, QWidget,
 )
 
 NODE_W = 236.0
@@ -220,8 +221,9 @@ HELP = {
         "on it."),
     "constant": (
         "Value",
-        "A fixed value. Choose Number, true/false, Text or a Key. For a Key, "
-        "click its button and press any key or mouse button."),
+        "A fixed value. Choose Number, true/false, Text, a Key or an Item "
+        "from the game. For a Key, click its button and press any key or "
+        "mouse button; for an Item, pick it from the list."),
     "math": (
         "Math",
         "Does arithmetic with the two numbers plugged into A and B. The "
@@ -572,6 +574,8 @@ class NodeItem(QGraphicsObject):
         self.value_edit = None
         self.bool_check = None
         self.key_button = None
+        self.item_button = None
+        self.item_name = ""
         self.op_combo = None
         self.start_combo = None
         self.io_combo = None
@@ -661,7 +665,8 @@ class NodeItem(QGraphicsObject):
             self.type_combo = NodeCombo()
             for label, value in (("Number", "number"),
                                  ("True / False", "bool"),
-                                 ("Text", "str"), ("Key", "key")):
+                                 ("Text", "str"), ("Key", "key"),
+                                 ("Item", "item")):
                 self.type_combo.addItem(label, value)
             self.type_combo.setCurrentIndex(
                 max(0, self.type_combo.findData(self.const_type)))
@@ -671,12 +676,17 @@ class NodeItem(QGraphicsObject):
             self.bool_check.setChecked(
                 str(self.const_value).lower() in ("true", "1"))
             self.key_button = KeyButton(self.const_value)
+            self.item_button = QPushButton("Pick Item...")
+            self.item_button.setToolTip(
+                "Pick the game item this value gives to an Item pin.")
+            self.item_button.clicked.connect(self._pick_item)
             self.type_combo.currentIndexChanged.connect(
                 self._const_type_changed)
             self._add_control(scene, self.type_combo, 10, self._row_y(0), w)
             self._add_control(scene, self.value_edit, 10, self._row_y(1), w)
             self._add_control(scene, self.bool_check, 12, self._row_y(1), w)
             self._add_control(scene, self.key_button, 10, self._row_y(1), w)
+            self._add_control(scene, self.item_button, 10, self._row_y(1), w)
             self._const_type_changed()
         elif self.control in ("math", "bool", "cmp"):
             self.op_combo = NodeCombo()
@@ -887,10 +897,65 @@ class NodeItem(QGraphicsObject):
             return
         kind = self.type_combo.currentData()
         is_bool = kind == "bool"
-        self.value_edit.setVisible(kind not in ("bool", "key"))
+        self.value_edit.setVisible(kind not in ("bool", "key", "item"))
         self.bool_check.setVisible(is_bool)
         self.key_button.setVisible(kind == "key")
+        self.item_button.setVisible(kind == "item")
+        self._show_item_name()
         self._pins_changed()
+
+    def _show_item_name(self) -> None:
+        if self.item_button is None:
+            return
+        if self.item_name and self.const_value:
+            self.item_button.setText(self.item_name)
+        else:
+            self.item_button.setText("Pick Item...")
+
+    def _pick_item(self, *_args):
+        items = list(getattr(self.dialog, "items", ()) or ())
+        if not items:
+            return
+        dialog = QDialog(self.dialog)
+        dialog.setWindowTitle("Pick an Item")
+        dialog.resize(420, 460)
+        layout = QVBoxLayout(dialog)
+        search = QLineEdit()
+        search.setPlaceholderText("Search by name...")
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        listing = QListWidget()
+        for entry in items:
+            row = QListWidgetItem(str(entry.get("name") or "Item"))
+            row.setData(Qt.UserRole, str(entry.get("value") or ""))
+            listing.addItem(row)
+        layout.addWidget(listing, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok
+                                   | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        def filter_items(text: str) -> None:
+            words = text.casefold().split()
+            for row in range(listing.count()):
+                entry = listing.item(row)
+                name = entry.text().casefold()
+                entry.setHidden(not all(word in name for word in words))
+
+        def picked(_item=None) -> None:
+            if listing.currentItem() is not None:
+                dialog.accept()
+
+        search.textChanged.connect(filter_items)
+        listing.itemDoubleClicked.connect(picked)
+        if dialog.exec() == QDialog.Accepted and listing.currentItem():
+            self.const_value = str(listing.currentItem().data(Qt.UserRole))
+            self.item_name = listing.currentItem().text()
+            self._show_item_name()
+            if self.dialog is not None:
+                self.dialog.show_help_for(self)
+            self._pins_changed()
 
     def set_ios(self, ios):
         """Refresh the IO dropdown with the item's current IO connectors."""
@@ -953,6 +1018,8 @@ class NodeItem(QGraphicsObject):
                 value = "true" if self.bool_check.isChecked() else "false"
             elif self.type_combo.currentData() == "key":
                 value = self.key_button.key()
+            elif self.type_combo.currentData() == "item":
+                value = str(self.const_value or "")
             else:
                 value = self.value_edit.text()
             return {"const_type": self.type_combo.currentData(),
@@ -997,7 +1064,7 @@ class NodeItem(QGraphicsObject):
             self.const_type = kind
             self.const_value = str(data.get("const_value")
                                    if data.get("const_value") is not None
-                                   else "1")
+                                   else ("0" if kind == "item" else "1"))
             if self.type_combo is not None:
                 self.type_combo.setCurrentIndex(
                     max(0, self.type_combo.findData(self.const_type)))
@@ -1005,6 +1072,12 @@ class NodeItem(QGraphicsObject):
                 self.key_button.set_key(self.const_value)
                 self.bool_check.setChecked(
                     self.const_value.lower() in ("true", "1"))
+                if self.item_button is not None:
+                    name = next((str(entry.get("name") or "")
+                                 for entry in getattr(self.dialog, "items", ())
+                                 if str(entry.get("value") or "")
+                                 == self.const_value), "")
+                    self.item_name = name
                 self._const_type_changed()
         elif self.control in ("math", "bool", "cmp"):
             key = {"math": "math_op", "bool": "bool_op",
@@ -1425,12 +1498,14 @@ def _iter_nodes(graph):
 
 
 class NodeGraphDialog(QDialog):
-    def __init__(self, graph=None, parent=None, ios=None, slot_types=()):
+    def __init__(self, graph=None, parent=None, ios=None, slot_types=(),
+                 items=()):
         super().__init__(parent)
         set_custom_slot_types(slot_types)
         self.setWindowTitle("Item Logic")
         self.resize(1020, 700)
         self.ios = list(ios or [])
+        self.items = list(items or [])
         layout = QVBoxLayout(self)
 
         hint = QLabel(
