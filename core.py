@@ -5444,10 +5444,17 @@ def _package_of(object_path) -> str:
 
 def _listed_items(root: str | Path | None = None) -> set[str]:
     """Packages of the items the game's catalog can show."""
-    source = get_extracted_game_path(root) / "Astro" / "Content" / "Items" \
-        / "ItemTypes" / "MasterItemList.uasset"
-    data = _aoytrade_json("station-outputs", source)
-    return {str(item.get("item_path") or "") for item in data.get("items", [])}
+    content = get_extracted_game_path(root) / "Astro" / "Content"
+    found = set()
+    for rel in ("Items/ItemTypes/MasterItemList",
+                "Items/ItemTypes/BaseGameInitialKnownItemList",
+                "U32_Expansion/Items/GW_InitialKnownItemList"):
+        source = content / f"{rel}.uasset"
+        if source.is_file():
+            data = _aoytrade_json("station-outputs", source)
+            found.update(str(item.get("item_path") or "")
+                         for item in data.get("items", []))
+    return found
 
 
 def read_catalog(workspace_path, root: str | Path | None = None) -> list[dict]:
@@ -5482,7 +5489,9 @@ def read_catalog(workspace_path, root: str | Path | None = None) -> list[dict]:
             "name": item["display_name"], "package": package,
             "asset_rel": item["asset_rel"], "icon": item.get("icon_path") or "",
             "custom": bool(item.get("custom")), "cost": spot["cost"],
-            "shown": bool(item.get("custom")) or package in listed,
+            # The starter shelters sit on a page the game never shows.
+            "shown": bool(item.get("custom")) or package in listed
+            and "Shelter_T4_Starter_IT" not in package,
             "side": item.get("variant_side") or "right", "was": spot}
         moved = plan.get(package, {}).get("spot") or {}
         if moved.get("base_item") and not moved.get("side"):
@@ -6019,9 +6028,13 @@ def _run_in_unreal(editor, project, script: Path, timeout: int | None = None
         str(editor), str(project), "-run=pythonscript",
         f"-script={script.as_posix()}",
         "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-nohmd", f"-DisablePlugins=AssetGenerator,AssetDumper,{VR_PLUGINS}",
         "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
     ], timeout)
+
+
+# Unreal turns these on by itself, and then SteamVR opens.
+VR_PLUGINS = "SteamVR,OpenXR,OpenXREyeTracker,OpenXRHandTracking,OculusVR"
 
 
 def cook_project(project_file: str | Path,
@@ -6037,7 +6050,8 @@ def cook_project(project_file: str | Path,
         raise ValueError("target_platform must be one Unreal platform name, such as WindowsNoEditor")
     command = [str(editor), str(project), "-run=Cook",
                f"-TargetPlatform={target_platform}", "-unattended", "-nop4",
-               "-stdout", "-NoLogTimes"]
+               "-stdout", "-NoLogTimes",
+               "-nohmd", f"-DisablePlugins={VR_PLUGINS}"]
     if cook_all:
         command.append("-CookAll")
     if iterative:
@@ -7588,14 +7602,11 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         # list of keys. That list isn't saved and is made anew when a player
         # changes a setting, so keep the action in it.
         tick_ops = [{"add_key": key, "action": f"AOY_{key}"}] + tick_ops
-    if keeps_power:
-        # A saved Toggle comes back on, so its power has to come back too.
-        tick_ops = [{"if": {"bool": "not", "type": "bool",
-                            "a": {"toggled": "AOYShownPower", "type": "bool"}},
-                     "then": [{"power_restore": True},
-                              {"set": "AOYShownPower",
-                               "value": {"const": True, "type": "bool"}}]}
-                    ] + tick_ops
+    modes = {move["mode"] for move in _find_in([ops, tick_ops], "power_set")}
+    if modes:
+        # Last, and also when a saved Toggle comes back on after loading.
+        tick_ops = tick_ops + [{"power_apply": {
+            "both": len(modes) > 1, "keep": keeps_power}}]
     return {"ops": ops, "tick_ops": tick_ops, "prompt": prompt,
             "switches_unsaved": [
                 f"AOYToggle{node_id}" for node_id, node in nodes.items()
@@ -7604,6 +7615,43 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             "switches_on": [f"AOYToggle{node_id}" for node_id, node in
                             nodes.items() if node.get("kind") == "toggle"
                             and node.get("starts_on")]}
+
+
+def _find_in(value, key: str) -> list:
+    """Every value stored under ``key`` anywhere in a logic graph's ops."""
+    if isinstance(value, list):
+        return [hit for part in value for hit in _find_in(part, key)]
+    if not isinstance(value, dict):
+        return []
+    return ([value[key]] if key in value else []) + [
+        hit for part in value.values() for hit in _find_in(part, key)]
+
+
+def _power_part(body: dict) -> dict:
+    """The power component for an item's logic, set up like the game's own.
+
+    A machine there either makes or uses power, has its amount built in and is
+    switched on and off.
+    """
+    everything = [body.get("ops") or [], body.get("tick_ops") or []]
+    moves = _find_in(everything, "power_set")
+    modes = [move["mode"] for move in moves]
+    props = {"ShouldReplicate": True, "Enabled": False,
+             "bIsGenerator": bool(modes) and "take" not in modes,
+             "bIsLoad": bool(modes) and "output" not in modes,
+             "QueryPower": bool(_find_in(everything, "io_input"))}
+    if modes:
+        amounts = [abs(float(number)) for move in moves
+                   for number in _find_in(move["amount"], "const")
+                   if isinstance(number, (int, float))
+                   and not isinstance(number, bool)]
+        props["NetPowerOutput"] = (max(amounts, default=0.0) or 1.0) * (
+            -1 if modes[0] == "take" else 1)
+    return {"name": "Power", "class": "/Script/Astro/PowerComponent",
+            "variable": True, "props": [
+                {"name": name, "value": value,
+                 "type": "bool" if isinstance(value, bool) else "float"}
+                for name, value in props.items()]}
 
 
 def apply_item_logic(workspace_path, class_name: str, graph: dict,
@@ -7646,16 +7694,7 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     # component, so add one for any item with IOs, even without power logic.
     if uses_power or connectors:
         component_file = None
-        component_spec = {"components": [{
-            "name": "Power",
-            "class": "/Script/Astro/PowerComponent",
-            "props": [
-                {"name": "bIsGenerator", "type": "bool", "value": True},
-                {"name": "bIsLoad", "type": "bool", "value": True},
-                {"name": "ShouldReplicate", "type": "bool", "value": True},
-                {"name": "StorageCapacity", "type": "float", "value": 0.0},
-            ],
-        }]}
+        component_spec = {"components": [_power_part(body)]}
         if connectors:
             component_spec["components"].append({
                 "name": "ActorStreamingPowerNode",

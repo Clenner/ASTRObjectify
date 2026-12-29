@@ -295,6 +295,28 @@ class CatalogEditorTests(WorkspaceCase):
         items = self.load("ABXYZ")[0]["places"][0]["items"]
         self.assertEqual([item["shown"] for item in items], [True, True, False])
 
+    def test_the_exploration_page_only_shows_what_you_put_there(self):
+        page = "/Game/X/ItemCategory_Exploration/ItemCategory_Exploration"
+        self.data["categories"].append({"path": page, "label": "Exploration"})
+        self.items[5].update(category=page, item_path=
+                             "/Game/GlitchShelter_T4_Starter_IT")
+        listed = ["GlitchShelter_T4_Starter_IT", *"ABCXY"]
+        places = next(p for p in self.load(listed)
+                      if p["path"] == page)["places"]
+        self.assertEqual([i["shown"] for i in places[0]["items"]], [False])
+        self.items[3]["category"] = page
+        places = next(p for p in self.load() if p["path"] == page)["places"]
+        self.assertTrue(any(i["shown"] for p in places for i in p["items"]))
+
+    def test_every_list_of_items_players_can_have_counts(self):
+        def read(_op, path):
+            return {"items": [{"item_path": "/Game/" + Path(path).stem}]}
+        with mock.patch.object(core, "_aoytrade_json", side_effect=read), \
+                mock.patch.object(Path, "is_file", return_value=True):
+            self.assertEqual(core._listed_items(self.root), {
+                "/Game/MasterItemList", "/Game/BaseGameInitialKnownItemList",
+                "/Game/GW_InitialKnownItemList"})
+
     def test_nothing_is_written_when_nothing_moved(self):
         self.items.pop()                # The lamp still needs a page.
         self.assertEqual(self.save(self.load()), {})
@@ -965,9 +987,17 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual(folder,
                          self.root / "out/Astro/Content/Mods/AOY/M")
         self.assertIn("-cooksinglepackagenorefs", asked[0])
+        self.assert_no_vr(asked[0])
         cooked = next(a for a in asked[0] if a.startswith("-MAP="))[5:]
         self.assertEqual(set(cooked.split("+")), {
             f"/Game/Mods/AOY/M/{n}" for n in ("LampBody", "Lamp_BP", "Lamp_IT")})
+
+    def assert_no_vr(self, command):
+        """Unreal's VR plugins open SteamVR while an item is built."""
+        self.assertIn("-nohmd", command)
+        plugins = [a for a in command if a.startswith("-DisablePlugins=")]
+        self.assertEqual(len(plugins), 1)       # Unreal reads only the first.
+        self.assertIn("SteamVR", plugins[0])
 
     def test_a_frozen_unreal_is_given_up_on_with_a_clear_message(self):
         with self.assertRaisesRegex(OSError, "took too long"):
@@ -981,6 +1011,7 @@ class KitBuildTests(WorkspaceCase):
             core._run_in_unreal("ue", "Astro.uproject", script, 60)
         command = run.call_args.args[0]
         self.assertIn("-run=pythonscript", command)
+        self.assert_no_vr(command)
         self.assertIn(f"-script={script.as_posix()}", command)
         self.assertIn("TerminateProcess", script.read_text("utf-8"))
         compile(script.read_text("utf-8"), "build.py", "exec")
@@ -1273,14 +1304,40 @@ class LogicGraphTests(unittest.TestCase):
 
         for body in (saved(), saved(save_state=True)):
             self.assertEqual(body["switches_unsaved"], [])
-            self.assertTrue(body["ops"][1]["power_set"]["keep"])
-            back = body["tick_ops"][0]
-            self.assertEqual(back["then"][0], {"power_restore": True})
-            self.assertEqual(back["then"][1]["set"], "AOYShownPower")
+            self.assertTrue(body["tick_ops"][-1]["power_apply"]["keep"])
         body = saved(save_state=False)
         self.assertEqual(body["switches_unsaved"], ["AOYToggle2"])
-        self.assertFalse(body["ops"][1]["power_set"].get("keep"))
-        self.assertEqual(body["tick_ops"], [])
+        self.assertFalse(body["tick_ops"][-1]["power_apply"]["keep"])
+
+    def test_power_is_switched_like_the_games_own_machines(self):
+        def part(*modes):
+            nodes = [node(n, "io", io_id="1", io_mode=mode)
+                     for n, mode in enumerate(modes, 2)]
+            amount = node(9, "constant", const_type="int", const_value="50")
+            wires = [wire(n - 1, "exec", n, "exec")
+                     for n in range(2, len(modes) + 2)]
+            wires += [wire(9, "value", n, "amount")
+                      for n in range(2, len(modes) + 2)]
+            body = self.compile(nodes + [amount], wires)
+            props = {p["name"]: p["value"]
+                     for p in core._power_part(body)["props"]}
+            return body["tick_ops"][-1]["power_apply"]["both"], props
+        both, props = part("take", "take")
+        self.assertFalse(both)
+        self.assertEqual((props["bIsLoad"], props["bIsGenerator"],
+                          props["NetPowerOutput"], props["Enabled"]),
+                         (True, False, -50.0, False))
+        both, props = part("output")
+        self.assertFalse(both)
+        self.assertEqual((props["bIsLoad"], props["bIsGenerator"],
+                          props["NetPowerOutput"]), (False, True, 50.0))
+        self.assertTrue(part("take", "output")[0])
+
+    def test_an_item_that_only_has_a_cable_does_nothing_with_power(self):
+        props = {p["name"]: p["value"] for p in
+                 core._power_part({"ops": [], "tick_ops": []})["props"]}
+        self.assertFalse(props["Enabled"])
+        self.assertNotIn("NetPowerOutput", props)
 
     def test_a_white_arrow_into_false_goes_on_when_it_is_false(self):
         body = self.compile(

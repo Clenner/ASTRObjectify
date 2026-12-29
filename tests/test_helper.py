@@ -71,7 +71,10 @@ class BuiltItemTests(unittest.TestCase):
                       {"from": [2, "exec"], "to": [3, "exec"]},
                       {"from": [4, "value"], "to": [3, "amount"]}]},
             [[0, 0, 1, 0, 0, 0, "1"]])
-        self.assertIn(b"AOYPower", names)
+        for name in (b"AOYPower", b"SetEnabled", b"bIsLoad", b"Enabled"):
+            self.assertIn(name, names)
+        # Only the game's character finds its power part this way.
+        self.assertNotIn(b"ActorPowerComponent", names)
 
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"

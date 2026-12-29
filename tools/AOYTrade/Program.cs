@@ -5118,6 +5118,18 @@ if (command == "bp-add-components")
         int templateIndex = asset.Exports.Count;
         WireComponentExport(template, componentClass, defaultObject,
             classIndex, needed.ToArray());
+        if (componentEl.TryGetProperty("variable", out _))
+        {
+            // Lets the item's own logic reach this part by its name.
+            classExport.LoadedProperties = (classExport.LoadedProperties
+                    ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>())
+                .Append(MakeObjectVariable(asset, varName, componentClass,
+                    EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_InstancedReference
+                    | EPropertyFlags.CPF_NonTransactional)).ToArray();
+            AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+                componentClass);
+        }
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -5343,10 +5355,12 @@ if (command == "bp-add-function")
             Parameters = parameters,
         };
 
+    // The item's own power part, reached by name like the game's machines do.
     UAssetAPI.Kismet.Bytecode.KismetExpression PowerComponent()
-        => PureCall("/Script/Astro", "PowerComponent",
-            "ActorPowerComponent",
-            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self());
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, "Power"),
+        };
 
     KismetPropertyPointer PowerProperty(string name)
     {
@@ -5407,18 +5421,19 @@ if (command == "bp-add-function")
 
     // The power an item gives or takes is not saved by the game, so it is kept
     // in a number of the item's own.
-    UAssetAPI.Kismet.Bytecode.KismetExpression SavedPower()
+    UAssetAPI.Kismet.Bytecode.KismetExpression PowerNumber(string name,
+                                                           bool saved)
     {
-        asset.AddNameReference(new FString("AOYPower"));
+        asset.AddNameReference(new FString(name));
         asset.AddNameReference(new FString("FloatProperty"));
         var known = classExport.LoadedProperties
             ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
-        if (known.All(p => p.Name.ToString() != "AOYPower"))
+        if (known.All(p => p.Name.ToString() != name))
             classExport.LoadedProperties = known.Append(
                 new UAssetAPI.FieldTypes.FGenericProperty
                 {
                     SerializedType = new FName(asset, "FloatProperty"),
-                    Name = new FName(asset, "AOYPower"),
+                    Name = new FName(asset, name),
                     Flags = EObjectFlags.RF_Public
                         | EObjectFlags.RF_LoadCompleted,
                     ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
@@ -5426,14 +5441,15 @@ if (command == "bp-add-function")
                     PropertyFlags = EPropertyFlags.CPF_Edit
                         | EPropertyFlags.CPF_BlueprintVisible
                         | EPropertyFlags.CPF_DisableEditOnInstance
-                        | EPropertyFlags.CPF_SaveGame,
+                        | (saved ? EPropertyFlags.CPF_SaveGame
+                            : EPropertyFlags.CPF_Transient),
                     RepNotifyFunc = new FName(asset, "None"),
                     BlueprintReplicationCondition =
                         UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
                 }).ToArray();
         return new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
         {
-            Variable = Pointer(classIndex, "AOYPower"),
+            Variable = Pointer(classIndex, name),
         };
     }
 
@@ -5497,31 +5513,71 @@ if (command == "bp-add-function")
 
     var body = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
 
-    void SetPower(UAssetAPI.Kismet.Bytecode.KismetExpression amount)
+    var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
+                         int target)>();
+
+    void PowerCall(string function, UAssetAPI.Kismet.Bytecode.KismetExpression value)
     {
-        var powerCall = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+        var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
         {
             StackNode = new FPackageIndex(EnsureFunctionImport(
-                "/Script/Astro", "PowerComponent",
-                "SetNetPowerOutput")),
-            Parameters = new[] { amount },
+                "/Script/Astro", "PowerComponent", function)),
+            Parameters = new[] { value },
         };
-        asset.AddNameReference(new FString(
-            "CallFunc_SetNetPowerOutput_ReturnValue"));
-        var tempPath = new FFieldPath(
-            new[] { new FName(asset,
-                "CallFunc_SetNetPowerOutput_ReturnValue") },
-            new FPackageIndex(classIndex), asset.Exports.Count);
         body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
         {
             ObjectExpression = PowerComponent(),
-            Offset = (uint)SizeOf(asset, powerCall),
-            RValuePointer = new KismetPropertyPointer(tempPath),
-            ContextExpression = powerCall,
+            Offset = (uint)SizeOf(asset, call),
+            RValuePointer = new KismetPropertyPointer(new FFieldPath(
+                Array.Empty<FName>(), new FPackageIndex(0),
+                asset.Exports.Count)),
+            ContextExpression = call,
         });
     }
-    var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
-                         int target)>();
+
+    // Hands the amount the IOs asked for to the power part, when it is a new
+    // one. The game only notices a change when the part is switched off and on.
+    void ApplyPower(bool both, bool keep)
+    {
+        UAssetAPI.Kismet.Bytecode.KismetExpression Wanted()
+            => PowerNumber("AOYPower", keep);
+        UAssetAPI.Kismet.Bytecode.KismetExpression Compare(string how)
+            => MathCall(how, Wanted(), FloatConst(0f));
+        var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+        {
+            BooleanExpression = MathCall("BooleanOR",
+                MathCall("Not_PreBool", Switch("AOYShownPower")),
+                MathCall("NotEqual_FloatFloat", Wanted(),
+                    PowerNumber("AOYPowerNow", false))),
+        };
+        body.Add(jump);
+        PowerCall("SetEnabled",
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_False());
+        if (both)
+            foreach (var (name, how) in new[] {
+                ("bIsGenerator", "Greater_FloatFloat"),
+                ("bIsLoad", "Less_FloatFloat") })
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                {
+                    VariableExpression = PowerPropertyRead(name),
+                    AssignmentExpression = Compare(how),
+                });
+        PowerCall("SetNetPowerOutput", Wanted());
+        PowerCall("SetEnabled", Compare("NotEqual_FloatFloat"));
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, "AOYPowerNow"),
+            Variable = PowerNumber("AOYPowerNow", false),
+            Expression = Wanted(),
+        });
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+        {
+            VariableExpression = Switch("AOYShownPower"),
+            AssignmentExpression =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_True(),
+        });
+        jumps.Add((jump, body.Count));
+    }
 
     string ExprType(System.Text.Json.JsonElement expr)
         => expr.TryGetProperty("type", out var typeEl)
@@ -5846,8 +5902,9 @@ if (command == "bp-add-function")
                     ContextExpression = show,
                 });
             }
-            else if (op.TryGetProperty("power_restore", out _))
-                SetPower(SavedPower());
+            else if (op.TryGetProperty("power_apply", out var powerApply))
+                ApplyPower(powerApply.GetProperty("both").GetBoolean(),
+                    powerApply.GetProperty("keep").GetBoolean());
             else if (op.TryGetProperty("power_set", out var powerSet))
             {
                 var amount = BuildExpr(powerSet.GetProperty("amount"));
@@ -5858,17 +5915,15 @@ if (command == "bp-add-function")
                 if (take)
                     amount = MathCall("Multiply_FloatFloat", amount,
                         FloatConst(-1f));
-                if (powerSet.TryGetProperty("keep", out _))
+                // Applied once at the end of the frame, so several IOs in a
+                // row don't switch the item's power on and off.
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
                 {
-                    body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
-                    {
-                        Value = Pointer(classIndex, "AOYPower"),
-                        Variable = SavedPower(),
-                        Expression = amount,
-                    });
-                    amount = SavedPower();
-                }
-                SetPower(amount);
+                    Value = Pointer(classIndex, "AOYPower"),
+                    Variable = PowerNumber("AOYPower",
+                        powerSet.TryGetProperty("keep", out _)),
+                    Expression = amount,
+                });
             }
             else if (op.TryGetProperty("call", out var call))
             {
