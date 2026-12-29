@@ -76,6 +76,35 @@ class BuiltItemTests(unittest.TestCase):
         # Only the game's character finds its power part this way.
         self.assertNotIn(b"ActorPowerComponent", names)
 
+    def test_cable_plug_power_totals_build_into_the_item(self):
+        names = self.finish({
+            "nodes": [{"id": 1, "kind": "event", "event": "use"},
+                      {"id": 2, "kind": "io", "io_id": "1",
+                       "io_mode": "output"},
+                      {"id": 3, "kind": "constant", "const_type": "number",
+                       "const_value": "5"},
+                      {"id": 4, "kind": "setvar", "var_name": "Gen",
+                       "var_type": "number"},
+                      {"id": 5, "kind": "setvar", "var_name": "Use",
+                       "var_type": "number"},
+                      {"id": 6, "kind": "setvar", "var_name": "Store",
+                       "var_type": "number"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [3, "value"], "to": [2, "amount"]},
+                      {"from": [2, "exec"], "to": [4, "exec"]},
+                      {"from": [4, "exec"], "to": [5, "exec"]},
+                      {"from": [5, "exec"], "to": [6, "exec"]},
+                      {"from": [2, "generated"], "to": [4, "value"]},
+                      {"from": [2, "consumed"], "to": [5, "value"]},
+                      {"from": [2, "stored"], "to": [6, "value"]}]},
+            [[0, 0, 1, 0, 0, 0, "1"]])
+        for name in (b"EntityLinkComponent",
+                     b"StreamingPowerNodeComponentContainer",
+                     b"FindStreamingPowerNodeComponent", b"PowerGenerators",
+                     b"PowerConsumers", b"Batteries", b"NetPowerOutput",
+                     b"CurrentCharge", b"AOYNetGenerated", b"AOYNetStored"):
+            self.assertIn(name, names)
+
     def test_a_cable_plug_mode_can_be_chosen_by_a_number(self):
         names = self.finish({
             "nodes": [{"id": 1, "kind": "event", "event": "use"},

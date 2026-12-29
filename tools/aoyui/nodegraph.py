@@ -74,7 +74,8 @@ CABLE_PLUG = "cable_plug"
 STORAGE_IO_TYPES = ("t1", "t2", "t3", "t4")
 IO_TYPES = {
     CABLE_PLUG: {"kind": "power",
-                 "pins": ("exec", "amount", "value", "mode"), "rows": 1},
+                 "pins": ("exec", "amount", "value", "mode",
+                          "generated", "consumed", "stored"), "rows": 1},
     **{name: {"kind": "storage",
               "pins": ("exec", "item", "number", "list"), "rows": 1}
        for name in STORAGE_IO_TYPES},
@@ -152,6 +153,9 @@ PORT_LAYOUT = {
             ("mode", "Mode (1 give, 2 take)", "number"),
             ("item", "Item", "item"), ("number", "Number", "number")],
            [("exec", "", "exec"), ("value", "Power available", "number"),
+            ("generated", "Power generated", "number"),
+            ("consumed", "Power consumed", "number"),
+            ("stored", "Power stored", "number"),
             ("list", "Items on it", "list")]),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
@@ -230,9 +234,11 @@ HELP = {
         "follow the white arrows to move Amount per second, or read 'Power "
         "available' without them. Plug a number into Mode to choose what it "
         "does each time it runs: 1 gives power, 2 takes power, anything else "
-        "turns it off. With nothing on the Mode pin, the dropdown picks give "
-        "or take. A storage slot (T1-T4) adds, removes, modifies or replaces "
-        "the items on it and gives the List of items on it."),
+        "turns it off. Three more number pins tell you about the network "
+        "this item is plugged into: Power generated, Power consumed and "
+        "Power stored (the charge in its batteries). A storage slot (T1-T4) "
+        "adds, removes, modifies or replaces the items on it and gives the "
+        "List of items on it."),
     "constant": (
         "Value",
         "A fixed value. Choose Number, true/false, Text, a Key or an Item "
@@ -587,11 +593,10 @@ class NodeItem(QGraphicsObject):
         self.bool_op = "and"
         self.cmp_op = "gt"
         self.io_id = ""
-        self.io_mode = "take"
+        self.io_mode = ""
         self.io_action = "remove"
         self.action_combo = None
         self._io_combo_proxy = None
-        self._io_mode_proxy = None
         self._io_action_proxy = None
         self.ports = []
         self.proxies = []
@@ -604,7 +609,6 @@ class NodeItem(QGraphicsObject):
         self.op_combo = None
         self.start_combo = None
         self.io_combo = None
-        self.mode_combo = None
         self.var_name = ""
         self.var_type = "number"
         self.timer_value = "5"
@@ -757,17 +761,6 @@ class NodeItem(QGraphicsObject):
                 scene, self.io_combo, 10, self._row_y(0), w)
             self.io_combo.currentIndexChanged.connect(self._io_picked)
             self.set_ios(self.ios)
-            self.mode_combo = NodeCombo()
-            self.mode_combo.addItem("Take power from the network", "take")
-            self.mode_combo.addItem("Give power to the network", "output")
-            self.mode_combo.setCurrentIndex(max(
-                0, self.mode_combo.findData(self.io_mode)))
-            self.mode_combo.setToolTip(
-                "Used when no number is plugged into the Mode pin: 1 gives "
-                "power, 2 takes power.")
-            self.mode_combo.currentIndexChanged.connect(self._pins_changed)
-            self._io_mode_proxy = self._add_control(
-                scene, self.mode_combo, 10, self._row_y(1), w)
             self.action_combo = NodeCombo()
             self.action_combo.addItem("Remove Item", "remove")
             self.action_combo.addItem("Add Item", "add")
@@ -844,7 +837,7 @@ class NodeItem(QGraphicsObject):
 
     def _show_io_type(self):
         """Only offer the pins and boxes the picked IO's type has."""
-        if self.control != "io" or self.mode_combo is None:
+        if self.control != "io" or self.io_combo is None:
             return
         offered = self.io_type()
         storage = offered.get("kind") == "storage"
@@ -872,15 +865,16 @@ class NodeItem(QGraphicsObject):
         rows = max(len(inputs), len(outputs), 1)
         has_controls = offered.get("rows", 0) > 0
         self.prepareGeometryChange()
+        control_rows = (2 if storage else 1) if has_controls else 0
         self.controls_top = (self.port_top + rows * ROW_H
                              + (6.0 if has_controls else 0.0))
         self.height = (self.controls_top
-                       + (2 if has_controls else 0) * CONTROL_STEP + 4.0)
-        self.mode_combo.setVisible(has_controls and not storage)
-        self.action_combo.setVisible(has_controls and storage)
+                       + control_rows * CONTROL_STEP + 4.0)
+        if self.action_combo is not None:
+            self.action_combo.setVisible(has_controls and storage)
         if self._io_combo_proxy is not None:
             self._io_combo_proxy.setPos(10, self._row_y(0))
-            self._io_mode_proxy.setPos(10, self._row_y(1))
+        if self._io_action_proxy is not None:
             self._io_action_proxy.setPos(10, self._row_y(1))
         self._pins_changed()
 
@@ -1064,8 +1058,12 @@ class NodeItem(QGraphicsObject):
                             self.action_combo.currentData()
                             if self.action_combo is not None
                             else self.io_action)}
-            return {"io_id": self.current_io_id(),
-                    "io_mode": self.mode_combo.currentData()}
+            data = {"io_id": self.current_io_id()}
+            if self.io_mode in ("take", "output"):
+                # Kept for the two old IO nodes that became one; new cable
+                # plug nodes pick give or take with the Mode number pin.
+                data["io_mode"] = self.io_mode
+            return data
         if self.control == "variable":
             name = (self.name_edit.text() if self.name_edit is not None
                     else self.var_name)
@@ -1129,9 +1127,6 @@ class NodeItem(QGraphicsObject):
                 self.io_mode = str(data.get("io_mode") or "take")
             if data.get("io_action") is not None:
                 self.io_action = str(data.get("io_action") or "remove")
-            if self.mode_combo is not None:
-                self.mode_combo.setCurrentIndex(max(
-                    0, self.mode_combo.findData(self.io_mode)))
             if self.action_combo is not None:
                 self.action_combo.blockSignals(True)
                 self.action_combo.setCurrentIndex(max(
@@ -1724,6 +1719,8 @@ class NodeGraphDialog(QDialog):
                 item_data["const_value"] = str(data.get("int_value", 1))
             elif kind in ("input_io", "output_io"):
                 kind = "io"             # They were two nodes once.
+                if raw_kind == "input_io" and not item_data.get("io_mode"):
+                    item_data["io_mode"] = "take"
             elif kind in ("and", "or", "not"):
                 item_data["op"] = kind
                 kind = "bool"

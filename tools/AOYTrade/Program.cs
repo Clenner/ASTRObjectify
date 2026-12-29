@@ -5634,6 +5634,13 @@ if (command == "bp-add-function")
     var jumps = new List<(UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot node,
                          int target)>();
 
+    // Network power totals (generated / consumed / stored) are sums over the
+    // item's power network, computed once per function when first read.
+    bool netPowerReady = false;
+    var netLabels = new List<int>();
+    var netPatches = new List<(UAssetAPI.Kismet.Bytecode.KismetExpression jump,
+                               int label)>();
+
     void PowerCall(string function, UAssetAPI.Kismet.Bytecode.KismetExpression value)
     {
         var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
@@ -5815,6 +5822,17 @@ if (command == "bp-add-function")
         }
         if (expr.TryGetProperty("io_input", out _))
             return PowerPropertyRead("CurrentAvailablePower");
+        if (expr.TryGetProperty("power_total", out var powerTotal))
+        {
+            EnsureNetPower();
+            string which = powerTotal.GetString() ?? "generated";
+            return FloatMember(which switch
+            {
+                "consumed" => "AOYNetConsumed",
+                "stored" => "AOYNetStored",
+                _ => "AOYNetGenerated",
+            });
+        }
         if (expr.TryGetProperty("cmp", out var cmp))
         {
             string op = cmp.GetString() ?? "gt";
@@ -5979,6 +5997,161 @@ if (command == "bp-add-function")
             Variable = SlotMember(ioId),
             Expression = reference,
         });
+    }
+
+    // ---- Power totals of the network a cable plug is joined to ----------
+    int ReserveNetLabel()
+    {
+        netLabels.Add(-1);
+        return netLabels.Count - 1;
+    }
+
+    void PlaceNetLabel(int label) => netLabels[label] = body.Count;
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression TempBool(string name)
+    {
+        switchesUnsaved.Add(name);
+        return Switch(name);
+    }
+
+    KismetPropertyPointer OwnerPointer(string ownerPath, string className,
+        string name)
+    {
+        int owner = EnsureAssetImport(asset, ownerPath, className,
+            "/Script/CoreUObject").Index;
+        asset.AddNameReference(new FString(name));
+        var path = new FFieldPath(new[] { new FName(asset, name) },
+            new FPackageIndex(owner), asset.Exports.Count);
+        return new KismetPropertyPointer(path);
+    }
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression FloatMember(string name)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, name),
+        };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression NetEntityRef()
+    {
+        var link = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = OwnerPointer("/Script/Astro/PhysicalItem", "Class",
+                "EntityLinkComponent"),
+        };
+        var pointer = OwnerPointer("/Script/Astro/ActorEntityLinkComponent",
+            "Class", "EntityRef");
+        var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = pointer,
+        };
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = link,
+            Offset = (uint)SizeOf(asset, read),
+            RValuePointer = pointer,
+            ContextExpression = read,
+        };
+    }
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression NetNodeStruct()
+        => PureCall("/Script/Astro", "StreamingPowerNodeComponentContainer",
+            "FindStreamingPowerNodeComponent", NetEntityRef(),
+            TempBool("AOYNetFound"));
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression NetArray(string field)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_StructMemberContext
+        {
+            StructExpression = NetNodeStruct(),
+            StructMemberExpression = OwnerPointer(
+                "/Script/Astro/StreamingPowerNodeComponent", "ScriptStruct",
+                field),
+        };
+
+    UAssetAPI.Kismet.Bytecode.KismetExpression PowerReadFrom(
+        UAssetAPI.Kismet.Bytecode.KismetExpression component, string name)
+    {
+        var pointer = PowerProperty(name);
+        var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = pointer,
+        };
+        return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+        {
+            ObjectExpression = component,
+            Offset = (uint)SizeOf(asset, read),
+            RValuePointer = pointer,
+            ContextExpression = read,
+        };
+    }
+
+    void EmitNetSum(string member, string arrayField, string prop,
+        bool negate)
+    {
+        PowerNumber(member, false);          // add the hidden number member
+        PowerNumber("AOYNetIndex", false);
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, member),
+            Variable = FloatMember(member),
+            Expression = FloatConst(0f),
+        });
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, "AOYNetIndex"),
+            Variable = FloatMember("AOYNetIndex"),
+            Expression = FloatConst(0f),
+        });
+        int loop = ReserveNetLabel();
+        PlaceNetLabel(loop);
+        int finish = ReserveNetLabel();
+        var condition = MathCall("Less_FloatFloat",
+            FloatMember("AOYNetIndex"),
+            MathCall("Conv_IntToFloat",
+                ArrayCall("Array_Length", NetArray(arrayField))));
+        var exit = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+        {
+            BooleanExpression = condition,
+        };
+        body.Add(exit);
+        netPatches.Add((exit, finish));
+        var element = new UAssetAPI.Kismet.Bytecode.Expressions.EX_ArrayGetByRef
+        {
+            ArrayVariable = NetArray(arrayField),
+            ArrayIndex = MathCall("FFloor", FloatMember("AOYNetIndex")),
+        };
+        var value = PowerReadFrom(element, prop);
+        if (negate)
+            value = MathCall("Multiply_FloatFloat", value, FloatConst(-1f));
+        value = MathCall("FMax", value, FloatConst(0f));
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, member),
+            Variable = FloatMember(member),
+            Expression = MathCall("Add_FloatFloat", FloatMember(member),
+                value),
+        });
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = Pointer(classIndex, "AOYNetIndex"),
+            Variable = FloatMember("AOYNetIndex"),
+            Expression = MathCall("Add_FloatFloat",
+                FloatMember("AOYNetIndex"), FloatConst(1f)),
+        });
+        var back = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Jump();
+        body.Add(back);
+        netPatches.Add((back, loop));
+        PlaceNetLabel(finish);
+    }
+
+    void EnsureNetPower()
+    {
+        if (netPowerReady) return;
+        netPowerReady = true;
+        EmitNetSum("AOYNetGenerated", "PowerGenerators", "NetPowerOutput",
+            false);
+        EmitNetSum("AOYNetConsumed", "PowerConsumers", "NetPowerOutput",
+            true);
+        EmitNetSum("AOYNetStored", "Batteries", "CurrentCharge", false);
     }
 
     void DestroyActorExpression(UAssetAPI.Kismet.Bytecode.KismetExpression actor)
@@ -6523,6 +6696,17 @@ if (command == "bp-add-function")
         offsets[i + 1] = offsets[i] + SizeOf(asset, body[i]);
     foreach (var (node, target) in jumps)
         node.CodeOffset = (uint)offsets[Math.Min(target, body.Count)];
+    foreach (var (node, label) in netPatches)
+    {
+        int at = netLabels[label];
+        uint offset = (uint)offsets[Math.Min(
+            at < 0 ? body.Count : at, body.Count)];
+        if (node is UAssetAPI.Kismet.Bytecode.Expressions.EX_Jump jump)
+            jump.CodeOffset = offset;
+        else if (node is UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+                     conditional)
+            conditional.CodeOffset = offset;
+    }
     int totalSize = offsets[^1];
 
     bool isTickEvent = fnName == "ReceiveTick";

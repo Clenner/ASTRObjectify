@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -4979,6 +4980,7 @@ def delete_slot_type(workspace_path, slot_id, root=None) -> bool:
     if len(kept) == len(slots):
         return False
     _write_slot_types(workspace_path, kept, root)
+    _remove_staged_slot_visual(workspace_path, slot_id, root)
     if not kept:
         try:
             _slot_types_path(workspace_path, root).unlink()
@@ -4987,16 +4989,198 @@ def delete_slot_type(workspace_path, slot_id, root=None) -> bool:
     return True
 
 
+def _custom_slot_asset_name(slot_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", str(slot_id or "")).strip("_")
+    return "AOYSlot_" + (safe or "Slot")
+
+
+def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
+    """The game slot blueprint a custom slot type uses in this mod."""
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    mod_name = str(metafile.get("mod_name") or "Mod")
+    return f"{_kit_package_path(mod_name)}/{_custom_slot_asset_name(slot_id)}"
+
+
+def _slot_types_for_workspace(workspace_path, root=None) -> list[dict]:
+    """Custom slot types with the slot blueprint each one builds into."""
+    entries = list_slot_types(workspace_path, root)
+    for entry in entries:
+        entry["slot_class"] = custom_slot_class(workspace_path, entry["id"],
+                                                root)
+    return entries
+
+
+def _staged_slot_folder(workspace_path, root=None) -> Path | None:
+    try:
+        workspace = _resolve_workspace(workspace_path, root)
+        metafile = read_mod_metafile(workspace, root)
+        package = str(metafile.get("package_folder") or "")
+        if not package:
+            return None
+        mod_name = str(metafile.get("mod_name") or "Mod")
+        rel = _kit_package_path(mod_name)[len("/Game/"):]
+        return workspace / package / "Astro" / "Content" / rel
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_staged_slot_visual(workspace_path, slot_id, root=None) -> None:
+    folder = _staged_slot_folder(workspace_path, root)
+    if folder is None or not folder.is_dir():
+        return
+    name = _custom_slot_asset_name(slot_id)
+    stems = {name, name + "Mesh"}
+    for path in sorted(folder.iterdir()):
+        if (path.is_file() and path.stem in stems
+                and not path.is_symlink()):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _slot_smooth_points(points) -> list[tuple[float, float]]:
+    """Grid points to a world-space polyline, rounded like the designer."""
+    grid = [(float(point[0]), float(point[1])) for point in points]
+
+    def world(point):
+        return ((point[0] - 4.0) * SLOT_CELL,
+                (4.0 - point[1]) * SLOT_CELL)
+
+    if len(grid) <= 2:
+        return [world(point) for point in grid]
+    out = [world(grid[0])]
+    previous = grid[0]
+    for index in range(1, len(grid) - 1):
+        current, following = grid[index], grid[index + 1]
+        middle = ((current[0] + following[0]) / 2.0,
+                  (current[1] + following[1]) / 2.0)
+        for step in range(1, 6):
+            t = step / 5.0
+            out.append(world((
+                (1 - t) ** 2 * previous[0] + 2 * (1 - t) * t * current[0]
+                + t * t * middle[0],
+                (1 - t) ** 2 * previous[1] + 2 * (1 - t) * t * current[1]
+                + t * t * middle[1])))
+        previous = middle
+    out.append(world(grid[-1]))
+    return out
+
+
+SLOT_CELL = 8.5            # one design square in game units (8 squares = 68)
+
+
+def slot_mesh_obj(slot: dict) -> str:
+    """A small OBJ model of a drawn slot type.
+
+    The drawing becomes a flat pad the size of a T1 slot, with the drawn
+    lines as raised bars and the slotlets as little socket rims.
+    """
+    shape = _clean_slot_shape(slot)
+    verts: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
+    faces: list[tuple[int, ...]] = []
+
+    def vertex(x, y, z):
+        verts.append((x, y, z))
+        uvs.append((max(0.0, min(1.0, (x + 34.0) / 68.0)),
+                    max(0.0, min(1.0, (y + 34.0) / 68.0))))
+        return len(verts)
+
+    def face(points):
+        images = [vertex(*point) for point in points]
+        if len(images) >= 3:
+            faces.append(tuple(images))
+
+    def prism(corners, z0, z1):
+        """A solid whose top is ``corners`` (counter-clockwise from above)."""
+        if len(corners) < 3:
+            return
+        face([(x, y, z1) for x, y in corners])
+        face([(x, y, z0) for x, y in reversed(corners)])
+        for index, first in enumerate(corners):
+            second = corners[(index + 1) % len(corners)]
+            face([(first[0], first[1], z0), (second[0], second[1], z0),
+                  (second[0], second[1], z1), (first[0], first[1], z1)])
+
+    points = [point for stroke in shape["strokes"] for point in stroke]
+    points += shape["slotlets"]
+
+    def span(values, fallback_low, fallback_high):
+        low = fallback_low if not values else max(0, min(values) - 1)
+        high = fallback_high if not values else min(SLOT_GRID, max(values) + 1)
+        while high - low < 2:
+            if low > 0:
+                low -= 1
+            elif high < SLOT_GRID:
+                high += 1
+            else:
+                break
+        return low, high
+
+    low_x, high_x = span([int(point[0]) for point in points],
+                         0, SLOT_GRID)
+    low_y, high_y = span([int(point[1]) for point in points],
+                         0, SLOT_GRID)
+    x0, x1 = (low_x - 4.0) * SLOT_CELL, (high_x - 4.0) * SLOT_CELL
+    y0, y1 = (4.0 - high_y) * SLOT_CELL, (4.0 - low_y) * SLOT_CELL
+    pad_top = 3.0
+    prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0.0, pad_top)
+
+    half_width = 1.2
+    for stroke in shape["strokes"]:
+        line = _slot_smooth_points(stroke)
+        for first, second in zip(line, line[1:]):
+            dx, dy = second[0] - first[0], second[1] - first[1]
+            length = math.hypot(dx, dy)
+            if length < 1e-6:
+                continue
+            vx, vy = -dy / length * half_width, dx / length * half_width
+            corners = [
+                (first[0] - vx, first[1] - vy),
+                (second[0] - vx, second[1] - vy),
+                (second[0] + vx, second[1] + vy),
+                (first[0] + vx, first[1] + vy),
+            ]
+            prism(corners, pad_top - 0.4, pad_top + 1.8)
+
+    outer, inner, segments = 4.0, 2.2, 16
+    for point in shape["slotlets"]:
+        cx = (point[0] - 4.0) * SLOT_CELL
+        cy = (4.0 - point[1]) * SLOT_CELL
+        z0, z1 = pad_top - 0.4, pad_top + 1.4
+        for step in range(segments):
+            a0 = 2.0 * math.pi * step / segments
+            a1 = 2.0 * math.pi * (step + 1) / segments
+            o0 = (cx + outer * math.cos(a0), cy + outer * math.sin(a0))
+            o1 = (cx + outer * math.cos(a1), cy + outer * math.sin(a1))
+            i0 = (cx + inner * math.cos(a0), cy + inner * math.sin(a0))
+            i1 = (cx + inner * math.cos(a1), cy + inner * math.sin(a1))
+            face([(i0[0], i0[1], z1), (o0[0], o0[1], z1),
+                  (o1[0], o1[1], z1), (i1[0], i1[1], z1)])
+            face([(o0[0], o0[1], z0), (o1[0], o1[1], z0),
+                  (o1[0], o1[1], z1), (o0[0], o0[1], z1)])
+            face([(i0[0], i0[1], z0), (i0[0], i0[1], z1),
+                  (i1[0], i1[1], z1), (i1[0], i1[1], z0)])
+
+    lines = ["# AOY custom slot mesh"]
+    lines += [f"v {x:.4f} {y:.4f} {z:.4f}" for x, y, z in verts]
+    lines += [f"vt {u:.5f} {v:.5f}" for u, v in uvs]
+    lines += ["f " + " ".join(f"{index}/{index}" for index in polygon)
+              for polygon in faces]
+    return "\n".join(lines) + "\n"
+
+
 def io_slot_class(io_type, slot_types=None) -> str:
     """The game slot blueprint for an IO's slot type."""
     key = str(io_type or "").strip().lower()
     entry = IO_SLOT_TYPES.get(key)
     if entry:
         return entry["slot_class"]
-    if slot_types and any(str(item.get("id") or "") == key
-                          for item in slot_types):
-        # Custom slot types use the game's generic item slot for now.
-        return "/Game/Slots/Any_Slot"
+    for item in slot_types or ():
+        if str(item.get("id") or "") == key:
+            return str(item.get("slot_class") or "/Game/Slots/Any_Slot")
     return IO_SLOT_TYPES["cable_plug"]["slot_class"]
 
 
@@ -5064,7 +5248,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         raise ValueError(f"A custom item named {name} already exists.")
 
     spec = _kit_spec_from_changes(changes, name)
-    spec["slot_types"] = list_slot_types(workspace, root)
+    spec["slot_types"] = _slot_types_for_workspace(workspace, root)
     surface_base = str(spec.get("surface_source") or "").strip()
     paint = changes.get("paint") or []
     if paint:
@@ -5152,7 +5336,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     }
     class_name = str(entry.get("class_name") or item_id)
     spec = _kit_spec_from_changes(merged, class_name)
-    spec["slot_types"] = list_slot_types(workspace, root)
+    spec["slot_types"] = _slot_types_for_workspace(workspace, root)
     old_baked = _paint_baked_path(workspace, class_name)
     requested_surface = str(merged.get("surface_source") or "").strip()
     if _is_paint_baked_path(workspace, class_name, requested_surface):
@@ -7036,6 +7220,24 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         ]
     else:
         lines.append("    material = None")
+    for slot_build in spec.get("slot_builds") or []:
+        slot_name = str(slot_build.get("name") or "").strip()
+        slot_mesh = str(slot_build.get("mesh_source") or "").strip()
+        if not slot_name or not slot_mesh:
+            continue
+        lines += [
+            f"    slot_mesh = imp({q(slot_mesh)}, {q(slot_name + 'Mesh')})",
+            "    slot_mesh.set_editor_property('has_navigation_data', False)",
+            f"    slot_path = PKG + {q('/' + slot_name)}",
+            "    if unreal.EditorAssetLibrary.does_asset_exist(slot_path):",
+            "        unreal.EditorAssetLibrary.delete_asset(slot_path)",
+            "    slot_bp = unreal.EditorAssetLibrary.duplicate_asset("
+            "'/Game/Slots/Any_Slot', slot_path)",
+            "    if slot_bp is None:",
+            f"        raise RuntimeError('Could not create slot {slot_name}')",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages("
+            "[slot_mesh.get_outermost(), slot_bp.get_outermost()], False)",
+        ]
     lines += [
         "    fac = unreal.BlueprintFactory()",
         "    fac.set_editor_property('parent_class', unreal.PhysicalItem)",
@@ -7188,15 +7390,17 @@ def _own_cooked_files(cooked: list[Path], class_name: str,
 
 def _cook_kit_item(project: Path, package: str, class_name: str,
                    item_names: Sequence[str], out: Path,
-                   timeout: int | None = None) -> Path:
-    """Cook only one item's files into ``out``; returns their folder.
-
-    Unreal would otherwise cook the whole kit, over a thousand files.
-    """
+                   timeout: int | None = None,
+                   extra_names: Sequence[str] = ()) -> Path:
+    """Cook only one item's files (and any extra slot assets) into ``out``."""
     rel = package[len("/Game/"):]
-    made = _own_cooked_files(
-        sorted((project.parent / "Content" / rel).glob("*.uasset")),
-        class_name, item_names)
+    folder = project.parent / "Content" / rel
+    made = _own_cooked_files(sorted(folder.glob("*.uasset")),
+                             class_name, item_names)
+    extra = {str(name) for name in extra_names if name}
+    if extra:
+        made = sorted(set(made) | {path for path in folder.glob("*.uasset")
+                                    if path.stem in extra})
     cook = cook_project(project, cook_all=False, timeout=timeout, extra=[
         "-cooksinglepackagenorefs",
         "-MAP=" + "+".join(f"{package}/{file.stem}" for file in made),
@@ -7242,6 +7446,38 @@ def _game_model_file(mesh: str, root: str | Path | None = None) -> Path:
         raise OSError(f"The game has no model called {mesh.rsplit('/', 1)[-1]}. "
                       "Pick another model.")
     return model
+
+
+def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
+                     root: str | Path | None = None) -> None:
+    """Give a built slot blueprint the drawn mesh as its visible pad."""
+    import tempfile
+    mesh_path = f"{package}/{name}Mesh/{name}Mesh"
+    payload = {"components": [{
+        "name": "Visible Mesh",
+        "class": "/Script/Engine/StaticMeshComponent",
+        "parent": "DefaultSceneRoot",
+        "native": False,
+        "props": [
+            {"name": "StaticMesh", "type": "object", "class": "StaticMesh",
+             "value": mesh_path},
+            {"name": "RelativeLocation", "type": "vector",
+             "value": [0.0, 0.0, 0.0]},
+            {"name": "BodyInstance", "type": "no_collision", "value": True},
+        ]}]}
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as handle:
+        json.dump(payload, handle)
+        data_file = Path(handle.name)
+    try:
+        _aoytrade_json("bp-add-components", blueprint_path, data_file,
+                       timeout=300)
+    finally:
+        data_file.unlink(missing_ok=True)
+    try:
+        fill_mesh_materials(workspace_path, mesh_path, root=root)
+    except (OSError, ValueError):
+        pass
 
 
 def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
@@ -7343,6 +7579,21 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         tile = temp_root / "badge.png"
         _badge_tile(tile, behind)
         spec = {**spec, "badge_source": tile.as_posix()}
+    used_types = {str(item[7]).strip().lower()
+                  for item in spec.get("connectors") or []
+                  if len(item) > 7 and isinstance(item[7], str)}
+    slot_builds: list[dict] = []
+    for entry in spec.get("slot_types") or []:
+        slot_id = str(entry.get("id") or "").strip()
+        if slot_id.lower() not in used_types:
+            continue
+        slot_name = _custom_slot_asset_name(slot_id)
+        slot_mesh = temp_root / f"{slot_name}Mesh.obj"
+        slot_mesh.write_text(slot_mesh_obj(entry), encoding="utf-8")
+        slot_builds.append({"name": slot_name,
+                            "mesh_source": slot_mesh.as_posix()})
+    if slot_builds:
+        spec = {**spec, "slot_builds": slot_builds}
     try:
         script.write_text(_kit_item_script(package, class_name, spec,
                                            result_file.as_posix()),
@@ -7360,11 +7611,13 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         if not result.get("ok"):
             raise OSError(f"ModdingKit item build failed: {result.get('error')}")
         rel = package[len("/Game/"):]
+        slot_names = [name for build in slot_builds
+                      for name in (build["name"], build["name"] + "Mesh")]
         cooked_root = _cook_kit_item(
             project, package, class_name,
             [str(entry.get("class_name") or entry.get("id") or "")
              for entry in read_item_plan(workspace, root)["items"]],
-            temp_root / "cooked", timeout)
+            temp_root / "cooked", timeout, extra_names=slot_names)
         cooked = sorted(p for p in cooked_root.glob("*") if p.is_file()) \
             if cooked_root.is_dir() else []
         if not cooked:
@@ -7383,6 +7636,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             target = dest_dir / source.name
             shutil.copy2(source, target)
             staged.append(str(target))
+        for build in slot_builds:
+            slot_bp = dest_dir / f"{build['name']}.uasset"
+            if slot_bp.is_file():
+                _add_slot_visual(workspace, slot_bp, package, build["name"],
+                                 root)
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -7818,10 +8076,13 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                     "This IO is a storage slot, so its IO node gives the "
                     "List of items on it. Pick a cable plug IO to read "
                     "power.")
+            if port_name in POWER_OUTPUTS:
+                return {"power_total": port_name, "type": NUMBER_TYPE}
             if port_name != "value":
                 raise ValueError(
                     "A cable plug IO node gives the power available on its "
-                    "'Power available' pin.")
+                    "'Power available' pin, and the power generated, "
+                    "consumed and stored on its other number pins.")
             return {"io_input": io_id, "type": NUMBER_TYPE}
         if kind == "toggle":
             return {"toggled": f"AOYToggle{node_id}", "type": "bool"}
@@ -8065,8 +8326,15 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                 power["mode"] = "choose"
                 power["choose"] = mode
             else:
-                power["mode"] = ("output" if node.get("io_mode") == "output"
-                                 else "take")
+                saved_mode = str(node.get("io_mode") or "").strip().lower()
+                if saved_mode not in ("take", "output") \
+                        and node.get("kind") == "output_io":
+                    saved_mode = "take"     # An old node saved before modes.
+                if saved_mode not in ("take", "output"):
+                    raise ValueError(
+                        "The IO node needs a number on its Mode pin: plug "
+                        "in 1 to give power or 2 to take power.")
+                power["mode"] = saved_mode
             if keeps_power:
                 power["keep"] = True
             return [{"power_set": power}], False
@@ -8238,7 +8506,8 @@ def _power_part(body: dict) -> dict:
     props = {"ShouldReplicate": True, "Enabled": False,
              "bIsGenerator": bool(modes) and "take" not in modes,
              "bIsLoad": bool(modes) and "output" not in modes,
-             "QueryPower": bool(_find_in(everything, "io_input"))}
+             "QueryPower": bool(_find_in(everything, "io_input"))
+             or bool(_find_in(everything, "power_total"))}
     if modes:
         amounts = [abs(float(number)) for move in moves
                    for number in _find_in(move["amount"], "const")

@@ -97,8 +97,9 @@
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,
   true/false or a game item) and **Destroy Item**. A cable-plug IO moves
   **Amount** per second; its **Mode** pin picks what it does each run
-  (1 = give power, 2 = take power, anything else = off), or the dropdown picks
-  give/take when the pin is empty. A storage-slot IO (T1–T4
+  (1 = give power, 2 = take power, anything else = off). It also tells you
+  the network's **Power generated**, **Power consumed** and **Power stored**
+  (battery charge). A storage-slot IO (T1–T4
   or your own slot type) adds, removes, modifies or replaces the items in
   that slot and gives the List of items on it. **Count Items** tells you how
   many items are on it, and **Item in List** reads the item at a position
@@ -122,7 +123,9 @@
   &rarr; Add Slot Type... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat
   preview, then pick that slot type in Edit IO. Each slot type gets its own
-  workspace tile to reopen, rename or delete it.
+  workspace tile to reopen, rename or delete it. Saving an item that uses the
+  slot type builds the drawing into a real slot pad in the mod: the lines
+  become raised bars on a flat pad and the slotlets become round sockets.
 - **Notes** &mdash; Edit &rarr; Add Note... puts a `.txt` or `.md` file in the
   mod for whoever opens it later (a readme, credits or a few words about how it
   works). Notes sit beside the game's files, so they never change how the mod

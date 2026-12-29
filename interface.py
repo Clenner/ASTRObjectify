@@ -559,13 +559,16 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
       slot, or one of your own slot types made with <b>Advanced &rarr; Add
       Slot Type...</b> (drag to draw straight or curved lines, right-click a
-      dead end to add a slotlet, and the preview shows how it repeats). The
-      <b>IO</b> node uses the IO you
+      dead end to add a slotlet, and the preview shows how it repeats). Saving
+      an item that uses your slot type turns the drawing into its own slot pad
+      in the game. The <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per
       second, and tells you how much is available. Plug a number into
       <b>Mode</b> to pick what it does each time it runs: 1 gives power, 2
-      takes power (anything else turns it off); with Mode empty the dropdown
-      picks give or take. A storage slot (T1–T4 or a custom slot type) can
+      takes power (anything else turns it off). Three more number pins tell
+      you about the network it is plugged into: <b>Power generated</b>,
+      <b>Power consumed</b> and <b>Power stored</b> (the charge in its
+      batteries). A storage slot (T1–T4 or a custom slot type) can
       <b>Add Item</b>, <b>Remove Item</b>, <b>Modify Item</b> or <b>Replace
       Item</b> using the Item and Number pins, and gives the List of items on
       it. All cable plugs on one item share the same power, so use one cable

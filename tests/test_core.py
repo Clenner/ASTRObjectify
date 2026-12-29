@@ -913,6 +913,84 @@ class KitBuildTests(WorkspaceCase):
              "/Game/Slots/ChassisSlots/ChassisSlot_Tier2"])
         self.assertEqual([slot["name"] for slot in slots], ["IO1", "IO2"])
 
+    def test_a_custom_slot_type_uses_its_own_visual_slot_class(self):
+        asked = self.bodied({
+            **self.LOOK, "size": 1,
+            "slot_types": [{
+                "id": "twin_port", "name": "Twin Port",
+                "slot_class": "/Game/Mods/AOY/Mod/AOYSlot_twin_port"}],
+            "connectors": [[70, 0, 10, 0, 0, 0, "1", "twin_port"]]})
+        slot = asked["bp-add-child-slots"]["slots"][1]
+        self.assertEqual(slot["slot_class"],
+                         "/Game/Mods/AOY/Mod/AOYSlot_twin_port")
+
+    def test_a_slot_build_adds_a_mesh_and_duplicates_the_game_slot(self):
+        script = core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp",
+            {"slot_builds": [{"name": "AOYSlot_twin",
+                              "mesh_source": "C:/slot.obj"}]},
+            "result.json")
+        for line in ("imp('C:/slot.obj', 'AOYSlot_twinMesh')",
+                     "duplicate_asset('/Game/Slots/Any_Slot'",
+                     "slot_mesh.set_editor_property('has_navigation_data', "
+                     "False)",
+                     "PKG + '/AOYSlot_twin'"):
+            self.assertIn(line, script)
+
+    def test_a_slot_visual_gets_its_mesh_component(self):
+        asked = {}
+
+        def helper(command, _asset, *data, **_options):
+            asked[command] = json.loads(Path(data[-1]).read_text("utf-8"))
+            return {}
+
+        bp = self.root / "Astro/Content/Mods/AOY/Mod/AOYSlot_twin.uasset"
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_bytes(b"x")
+        with mock.patch.object(core, "_aoytrade_json", helper), \
+                mock.patch.object(core, "fill_mesh_materials") as fill:
+            core._add_slot_visual(self.root, bp, "/Game/Mods/AOY/Mod",
+                                  "AOYSlot_twin", self.root)
+        part, = asked["bp-add-components"]["components"]
+        self.assertEqual((part["name"], part["class"], part["parent"],
+                          part["native"]),
+                         ("Visible Mesh", "/Script/Engine/StaticMeshComponent",
+                          "DefaultSceneRoot", False))
+        props = {p["name"]: p for p in part["props"]}
+        self.assertEqual(props["StaticMesh"]["value"],
+                         "/Game/Mods/AOY/Mod/AOYSlot_twinMesh/"
+                         "AOYSlot_twinMesh")
+        self.assertEqual(props["BodyInstance"]["type"], "no_collision")
+        fill.assert_called_once_with(
+            self.root, "/Game/Mods/AOY/Mod/AOYSlot_twinMesh/AOYSlot_twinMesh",
+            root=self.root)
+
+    def test_a_slot_build_cooks_the_slots_assets_too(self):
+        project = self.root / "Kit" / "Astro.uproject"
+        made = project.parent / "Content/Mods/AOY/M"
+        made.mkdir(parents=True)
+        for name in ("Lamp_BP", "Lamp_IT", "AOYSlot_twin",
+                     "AOYSlot_twinMesh", "Other_BP"):
+            (made / f"{name}.uasset").write_bytes(b"")
+        asked = []
+
+        def run(command, _timeout=None):
+            asked.append(command)
+            return mock.Mock(returncode=0, stdout="")
+
+        with mock.patch.object(core, "_run", side_effect=run), \
+                mock.patch.object(core, "_resolve_project",
+                                  return_value=project), \
+                mock.patch.object(core, "_resolve_editor", return_value="ue"):
+            core._cook_kit_item(project, "/Game/Mods/AOY/M", "Lamp",
+                                ["Lamp"], self.root / "out", 60,
+                                extra_names=["AOYSlot_twin",
+                                             "AOYSlot_twinMesh"])
+        cooked = next(a for a in asked[0] if a.startswith("-MAP="))[5:]
+        self.assertEqual(set(cooked.split("+")), {
+            f"/Game/Mods/AOY/M/{n}" for n in (
+                "Lamp_BP", "Lamp_IT", "AOYSlot_twin", "AOYSlot_twinMesh")})
+
     def test_every_io_slot_type_has_a_label_and_a_game_slot(self):
         for name, entry in core.IO_SLOT_TYPES.items():
             with self.subTest(name):
@@ -1390,7 +1468,8 @@ class LogicGraphTests(unittest.TestCase):
     def test_a_toggle_and_its_power_are_saved_unless_turned_off(self):
         def saved(**choice):
             return self.compile(
-                [node(2, "toggle", **choice), node(3, "io", io_id="1"),
+                [node(2, "toggle", **choice),
+                 node(3, "io", io_id="1", io_mode="take"),
                  node(4, "constant", const_type="int", const_value="5")],
                 [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec"),
                  wire(4, "value", 3, "amount")])
@@ -1442,6 +1521,34 @@ class LogicGraphTests(unittest.TestCase):
                  for p in core._power_part(body)["props"]}
         self.assertEqual((props["bIsGenerator"], props["bIsLoad"],
                           props["NetPowerOutput"]), (True, True, 50.0))
+
+    def test_a_cable_plug_io_gives_the_networks_power_totals(self):
+        body = self.compile(
+            [node(2, "io", io_id="1", io_mode="output"),
+             node(9, "constant", const_type="number", const_value="1"),
+             node(3, "setvar", var_name="Gen", var_type="number"),
+             node(4, "setvar", var_name="Use", var_type="number"),
+             node(5, "setvar", var_name="Store", var_type="number")],
+            [wire(1, "exec", 2, "exec"), wire(9, "value", 2, "amount"),
+             wire(2, "exec", 3, "exec"), wire(3, "exec", 4, "exec"),
+             wire(4, "exec", 5, "exec"),
+             wire(2, "generated", 3, "value"),
+             wire(2, "consumed", 4, "value"),
+             wire(2, "stored", 5, "value")])
+        values = {step["set_var"]: step["value"]
+                  for step in body["ops"] if "set_var" in step}
+        self.assertEqual(values, {
+            "AOYVar_gen": {"power_total": "generated", "type": "number"},
+            "AOYVar_use": {"power_total": "consumed", "type": "number"},
+            "AOYVar_store": {"power_total": "stored", "type": "number"}})
+
+    def test_a_cable_plug_io_without_a_mode_choice_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "Mode"):
+            self.compile(
+                [node(2, "io", io_id="1"),
+                 node(9, "constant", const_type="number", const_value="5")],
+                [wire(1, "exec", 2, "exec"),
+                 wire(9, "value", 2, "amount")])
 
     def test_the_cable_plug_mode_number_must_be_a_number(self):
         with self.assertRaisesRegex(ValueError, "Mode"):
@@ -1748,6 +1855,48 @@ class SlotTypeTests(WorkspaceCase):
                          core.io_slot_class("cable_plug"))
         self.assertEqual(core.io_slot_class("t2"),
                          "/Game/Slots/ChassisSlots/ChassisSlot_Tier2")
+
+    def test_custom_slot_types_get_their_own_slot_class_in_the_mod(self):
+        core.save_slot_type(self.workspace, {
+            "name": "Twin Port", "strokes": [[[1, 1], [7, 1]]]}, self.root)
+        self.assertEqual(
+            core.custom_slot_class(self.workspace, "twin_port", self.root),
+            "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+        announced = core._slot_types_for_workspace(self.workspace, self.root)
+        self.assertEqual(announced[0]["id"], "twin_port")
+        self.assertEqual(announced[0]["slot_class"],
+                         "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+        self.assertEqual(
+            core.io_slot_class("twin_port", announced),
+            "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+
+    def test_a_slot_drawing_becomes_a_mesh_for_the_game(self):
+        obj = core.slot_mesh_obj({"strokes": [[[1, 1], [7, 1]]],
+                                  "slotlets": [[4, 4]]})
+        verts, texcoords, faces = [], [], []
+        for line in obj.splitlines():
+            if line.startswith("v "):
+                verts.append(tuple(float(n) for n in line.split()[1:4]))
+            elif line.startswith("vt "):
+                texcoords.append(line)
+            elif line.startswith("f "):
+                faces.append([int(part.split("/")[0])
+                              for part in line.split()[1:]])
+        self.assertTrue(verts)
+        self.assertTrue(texcoords)
+        self.assertTrue(faces)
+        self.assertTrue(all(len(face) in (3, 4) for face in faces))
+        self.assertTrue(all(1 <= i <= len(verts)
+                            for face in faces for i in face))
+        self.assertTrue(all(-34.01 <= x <= 34.01 and -34.01 <= y <= 34.01
+                            and -0.001 <= z <= 12.0
+                            for x, y, z in verts))
+        plain = core.slot_mesh_obj({"strokes": [[[0, 0], [8, 2]]],
+                                    "slotlets": []})
+        self.assertLess(plain.count("\nf "), obj.count("\nf "))
+        empty = core.slot_mesh_obj({})
+        self.assertIn("\nf ", empty)
+        self.assertNotEqual(plain, obj)
 
 
 class NumberTypeTests(unittest.TestCase):

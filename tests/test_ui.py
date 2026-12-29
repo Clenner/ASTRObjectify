@@ -195,14 +195,16 @@ class LogicEditorTests(unittest.TestCase):
         editor = self.make()
         node = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "value", "mode"})
+                         {"exec", "amount", "mode", "value", "generated",
+                          "consumed", "stored"})
         self.assertFalse([p for p in node.proxies
                           if isinstance(p.widget(), QLineEdit)])
         # Unknown slot types act like a cable plug; storage slots show
         # their own pins instead.
         editor.set_ios([{"id": "1", "type": "something_new"}])
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "amount", "value", "mode"})
+                         {"exec", "amount", "mode", "value", "generated",
+                          "consumed", "stored"})
         editor.set_ios([{"id": "2", "type": "t3"}])
         node._select_io("2")
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
@@ -226,6 +228,18 @@ class LogicEditorTests(unittest.TestCase):
         editor.set_ios([{"id": "1", "type": "cable_plug"}])
         io._select_io("1")
         self.assertTrue(io.port("mode", True).isVisible())
+        # The give/take dropdown is gone; one IO dropdown stays.
+        self.assertFalse(hasattr(io, "mode_combo"))
+        self.assertIsNotNone(io.io_combo)
+        self.assertEqual(io.control_data(), {"io_id": "1"})
+        outputs = {p.name: p for p in io.ports
+                   if not p.is_input and p.isVisible() and p.name != "exec"}
+        self.assertEqual(set(outputs), {"value", "generated", "consumed",
+                                        "stored"})
+        self.assertEqual(outputs["generated"].label, "Power generated")
+        self.assertEqual(outputs["consumed"].label, "Power consumed")
+        self.assertEqual(outputs["stored"].label, "Power stored")
+        self.assertEqual(io.pin_kind(outputs["generated"]), "number")
 
     def test_wires_survive_opening_an_io_node_before_its_ios_are_known(self):
         editor = self.make({"nodes": [
@@ -361,7 +375,7 @@ class LogicEditorTests(unittest.TestCase):
         below.setPos(0, node.height + 4)
         scene = editor.view.scene_
         APP.processEvents()             # Settle first: focus closes lists.
-        for combo in (node.io_combo, node.mode_combo):
+        for combo in (node.io_combo,):
             combo.showPopup()
             popup, = combo.graphicsProxyWidget().childItems()
             area = popup.sceneBoundingRect()
