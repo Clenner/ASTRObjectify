@@ -5419,7 +5419,7 @@ class AOYWindow(QMainWindow):
                 "Astroneer Modding\\ModdingKit-master\\Astro.uproject).")
 
     def rebuild_all(self) -> None:
-        """Save every custom item again, so AOY's latest fixes reach them."""
+        """Save every custom item again, then every recipe."""
         if self.active_mod is None:
             return
         try:
@@ -5444,12 +5444,13 @@ class AOYWindow(QMainWindow):
             return
         self._refresh_workspace()
         if failed:
-            QMessageBox.warning(self, "Some Items Were Not Rebuilt",
+            QMessageBox.warning(self, "Some Things Were Not Saved",
                                 "\n\n".join(failed))
         else:
             QMessageBox.information(
                 self, "Rebuild All",
-                "All your items are rebuilt.\n\n"
+                "All your items are rebuilt and your recipes are saved "
+                "again.\n\n"
                 "Use File > Export... to try them in the game.")
 
     def _item_builder(self, item_id: str | None = None) -> None:

@@ -4951,21 +4951,65 @@ def _catalog_place(workspace: Path, entry: dict, root=None) -> dict:
             for key in ("category_sequence", "variation_sequence")}
 
 
+def _saved_recipe(workspace: Path, entry: dict, root=None) -> list[dict]:
+    """An item's recipe from its own file, where the printer editor saves it."""
+    staged = mod_game_asset(workspace, str(entry.get("asset_rel") or ""), root)
+    if not staged.is_file():
+        return []
+    return [{"item_path": part["item_path"], "count": part.get("count", 1)}
+            for part in read_asset_recipe(staged, "*") if part.get("item_path")]
+
+
+def _resave_game_recipes(workspace: Path, root=None) -> list[str]:
+    """Save the mod's recipes for the game's own items again."""
+    failed = []
+    for rel in read_workspace_editors(workspace, root).get("printers") or []:
+        staged = mod_game_asset(workspace, rel, root)
+        if not staged.is_file():
+            continue
+        try:
+            recipe = read_asset_recipe(staged, "*")
+        except (ValueError, OSError):
+            continue                    # A printer, or an item without one.
+        if recipe:
+            try:
+                set_recipe_ingredients(staged, "*", recipe)
+            except (ValueError, OSError) as error:
+                failed.append(f"Recipe of {staged.stem}: {error}")
+    return failed
+
+
 def rebuild_custom_items(workspace_path, say=lambda _text: None,
                          root: str | Path | None = None) -> list[str]:
-    """Save every custom item again as it is; returns what went wrong."""
+    """Save every custom item again, then every recipe; returns what failed."""
     workspace = _resolve_workspace(workspace_path, root)
     items = read_item_plan(workspace, root)["items"]
-    failed = []
+    failed, recipes = [], {}
     for number, entry in enumerate(items, 1):
         name = str(entry.get("display_name") or entry.get("id"))
         say(f"Rebuilding {name} ({number} of {len(items)}).\n"
             "Each item takes about a minute.")
         try:
+            recipe = _saved_recipe(workspace, entry, root)
             update_custom_item(workspace, str(entry.get("id")),
-                               _catalog_place(workspace, entry, root), root)
+                               {**_catalog_place(workspace, entry, root),
+                                **({"recipe": recipe} if recipe else {})}, root)
+            recipes[entry.get("id")] = recipe
         except Exception as error:      # Unreal can fail in many ways.
             failed.append(f"{name}: {error}")
+    say("Saving your recipes again.")
+    plan = read_item_plan(workspace, root)
+    for entry in plan["items"]:
+        recipe = recipes.get(entry.get("id"))
+        if recipe:
+            try:
+                set_recipe_ingredients(
+                    mod_game_asset(workspace, entry["asset_rel"], root), "*",
+                    recipe)
+            except (ValueError, OSError) as error:
+                failed.append(f"Recipe of {entry.get('display_name')}: {error}")
+    failed += _resave_game_recipes(workspace, root)
+    sync_custom_item_integrator(workspace, plan, root)      # Its printers.
     return failed
 
 

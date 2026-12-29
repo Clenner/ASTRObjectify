@@ -635,9 +635,17 @@ class UpdateRenamedItemTests(WorkspaceCase):
 
 
 class RebuildAllTests(WorkspaceCase):
-    def rebuild(self, *names, fail="", spot=None):
+    GAME_ITEM = "Astro/Content/Items/ItemTypes/Components/Shelter_T2_IT.uasset"
+
+    def rebuild(self, *names, fail="", spot=None, broken_recipe=""):
         workspace = core.create_mod_workspace("Mod", self.root)
         self.add_items(workspace, "Mod", *names)
+        changed = core.mod_game_asset(workspace, self.GAME_ITEM, self.root)
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_bytes(b"x")
+        core.mark_workspace_editor(workspace, "printers", [self.GAME_ITEM],
+                                   self.root)
+        self.steps = []
         if spot:
             plan = core.read_item_plan(workspace, self.root)
             plan["items"][0]["spot"] = spot
@@ -648,6 +656,7 @@ class RebuildAllTests(WorkspaceCase):
             if name == fail:
                 raise OSError("Unreal said no")
             self.specs[name] = spec
+            self.steps.append(f"build {name}")
             return self.stage_item(ws, name, "Mod")
 
         def scan(command, _content, listing, **_kwargs):
@@ -656,8 +665,22 @@ class RebuildAllTests(WorkspaceCase):
             return {"items": [{"file": f, "category_sequence": 7,
                                "variation_sequence": 2} for f in files]}
 
+        def read(path, _export):
+            return [{"item_ref": -3, "item_path": "/Game/Made/" +
+                     Path(path).stem, "count": 4}]
+
+        def save(path, _export, wanted, **_kwargs):
+            name = Path(path).stem
+            if name == broken_recipe:
+                raise OSError("bad recipe")
+            self.steps.append(f"recipe {name}")
+            self.saved[name] = wanted
+
+        self.saved = {}
         with mock.patch.object(core, "build_kit_item", build), \
                 mock.patch.object(core, "_write_spot"), \
+                mock.patch.object(core, "read_asset_recipe", read), \
+                mock.patch.object(core, "set_recipe_ingredients", save), \
                 mock.patch.object(core, "_aoytrade_json", side_effect=scan):
             failed = core.rebuild_custom_items(
                 workspace, self.said.append, self.root)
@@ -671,6 +694,24 @@ class RebuildAllTests(WorkspaceCase):
                          [("Lamp", 7, 2), ("Rock", 7, 2)])
         self.assertIn("Lamp (1 of 2)", self.said[0])
         self.assertIn("Rock (2 of 2)", self.said[1])
+
+    def test_recipes_are_saved_again_after_all_the_items(self):
+        self.assertEqual(self.rebuild("Lamp", "Rock"), [])
+        self.assertEqual(self.steps, [
+            "build Lamp", "build Rock", "recipe Lamp_IT", "recipe Rock_IT",
+            "recipe Shelter_T2_IT"])
+        self.assertIn("recipes", self.said[-1])
+        # The recipe in the item's file wins: the printer editor changes it
+        # there. Numbers inside a rebuilt file differ, so only the path counts.
+        wanted = [{"item_path": "/Game/Made/Lamp_IT", "count": 4}]
+        self.assertEqual(self.specs["Lamp"]["recipe"], wanted)
+        self.assertEqual(self.saved["Lamp_IT"], wanted)
+        self.assertEqual(self.entries[0]["recipe"], wanted)
+
+    def test_a_broken_recipe_is_named_and_the_others_still_save(self):
+        self.assertEqual(self.rebuild("Lamp", "Rock", broken_recipe="Lamp_IT"),
+                         ["Recipe of Lamp: bad recipe"])
+        self.assertIn("recipe Rock_IT", self.steps)
 
     def test_a_place_picked_in_the_printer_editor_stays(self):
         spot = {"category": "/Game/C", "category_sequence": 3,
