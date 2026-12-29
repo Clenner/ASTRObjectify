@@ -5673,7 +5673,7 @@ if (command == "bp-add-function")
 
     string ExprType(System.Text.Json.JsonElement expr)
         => expr.TryGetProperty("type", out var typeEl)
-            ? typeEl.GetString() ?? "int" : "int";
+            ? typeEl.GetString() ?? "number" : "number";
 
     UAssetAPI.Kismet.Bytecode.KismetExpression BuildExpr(
         System.Text.Json.JsonElement expr)
@@ -5681,36 +5681,25 @@ if (command == "bp-add-function")
         if (expr.TryGetProperty("const", out var constant))
         {
             string ctype = ExprType(expr);
-            if (ctype == "float") return FloatConst((float)constant.GetDouble());
             if (ctype == "bool")
                 return constant.GetBoolean()
                     ? new UAssetAPI.Kismet.Bytecode.Expressions.EX_True()
                     : new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
             if (ctype == "str") return StringConst(constant.GetString() ?? "");
-            return IntConst(constant.GetInt32());
+            // Every number is one decimal "number" kind.
+            return FloatConst((float)constant.GetDouble());
         }
         if (expr.TryGetProperty("math", out var mathOp))
         {
             string op = mathOp.GetString() ?? "add";
             var a = BuildExpr(expr.GetProperty("a"));
             var b = BuildExpr(expr.GetProperty("b"));
-            bool useFloat = ExprType(expr.GetProperty("a")) == "float"
-                || ExprType(expr.GetProperty("b")) == "float";
-            if (useFloat)
-            {
-                if (ExprType(expr.GetProperty("a")) == "int")
-                    a = MathCall("Conv_IntToFloat", a);
-                if (ExprType(expr.GetProperty("b")) == "int")
-                    b = MathCall("Conv_IntToFloat", b);
-            }
             string name = op switch
             {
-                "add" => useFloat ? "Add_FloatFloat" : "Add_IntInt",
-                "subtract" => useFloat ? "Subtract_FloatFloat"
-                    : "Subtract_IntInt",
-                "multiply" => useFloat ? "Multiply_FloatFloat"
-                    : "Multiply_IntInt",
-                "divide" => useFloat ? "Divide_FloatFloat" : "Divide_IntInt",
+                "add" => "Add_FloatFloat",
+                "subtract" => "Subtract_FloatFloat",
+                "multiply" => "Multiply_FloatFloat",
+                "divide" => "Divide_FloatFloat",
                 _ => throw new InvalidOperationException("Unknown math: " + op),
             };
             return MathCall(name, a, b);
@@ -5748,13 +5737,11 @@ if (command == "bp-add-function")
                     MathCall("BooleanAND", next,
                         MathCall("Not_PreBool", BuildExpr(onlyIf)))),
                 "bool" => MathCall("BooleanAND", condition, passed),
-                "float" => MathCall("SelectFloat", passed,
-                    next ?? FloatConst(0f),
-                    condition),
                 "str" => MathCall("SelectString", passed,
                     next ?? StringConst(""),
                     condition),
-                _ => MathCall("SelectInt", passed, next ?? IntConst(0),
+                _ => MathCall("SelectFloat", passed,
+                    next ?? FloatConst(0f),
                     condition),
             };
         }
@@ -5801,11 +5788,7 @@ if (command == "bp-add-function")
                 });
         }
         if (expr.TryGetProperty("io_input", out _))
-        {
-            var read = PowerPropertyRead("CurrentAvailablePower");
-            return ExprType(expr) == "int"
-                ? MathCall("Truncate", read) : read;
-        }
+            return PowerPropertyRead("CurrentAvailablePower");
         if (expr.TryGetProperty("cmp", out var cmp))
         {
             string op = cmp.GetString() ?? "gt";
@@ -5835,26 +5818,14 @@ if (command == "bp-add-function")
                         "Unknown boolean comparison: " + op),
                 };
             }
-            bool useFloat = operand == "float";
-            if (useFloat)
-            {
-                // A whole number next to a decimal one counts as decimal too.
-                if (ExprType(expr.GetProperty("a")) == "int")
-                    a = MathCall("Conv_IntToFloat", a);
-                if (ExprType(expr.GetProperty("b")) == "int")
-                    b = MathCall("Conv_IntToFloat", b);
-            }
             string name = op switch
             {
-                "gt" => useFloat ? "Greater_FloatFloat" : "Greater_IntInt",
-                "lt" => useFloat ? "Less_FloatFloat" : "Less_IntInt",
-                "gte" => useFloat ? "GreaterEqual_FloatFloat"
-                    : "GreaterEqual_IntInt",
-                "lte" => useFloat ? "LessEqual_FloatFloat"
-                    : "LessEqual_IntInt",
-                "eq" => useFloat ? "EqualEqual_FloatFloat"
-                    : "EqualEqual_IntInt",
-                "neq" => useFloat ? "NotEqual_FloatFloat" : "NotEqual_IntInt",
+                "gt" => "Greater_FloatFloat",
+                "lt" => "Less_FloatFloat",
+                "gte" => "GreaterEqual_FloatFloat",
+                "lte" => "LessEqual_FloatFloat",
+                "eq" => "EqualEqual_FloatFloat",
+                "neq" => "NotEqual_FloatFloat",
                 _ => throw new InvalidOperationException("Unknown cmp: " + op),
             };
             return MathCall(name, a, b);

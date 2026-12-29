@@ -109,7 +109,7 @@ PORT_LAYOUT = {
                [("exec", "", "exec"), ("value", "Is on (true/false)", "bool")]),
     "call": ([("exec", "", "exec")], []),
     "constant": ([], [("value", "Value", "dynamic")]),
-    "int": ([], [("value", "Value", "int")]),
+    "int": ([], [("value", "Value", "number")]),
     "math": ([("a", "A", "number"), ("b", "B", "number")],
              [("value", "Result", "number")]),
     "bool": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -117,7 +117,7 @@ PORT_LAYOUT = {
     "cmp": ([("a", "A", "dynamic"), ("b", "B", "dynamic")],
             [("value", "Result (true/false)", "bool")]),
     "io": ([("exec", "", "exec"), ("amount", "Amount", "number")],
-           [("exec", "", "exec"), ("value", "Power available", "float")]),
+           [("exec", "", "exec"), ("value", "Power available", "number")]),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -147,12 +147,12 @@ CONTROLS = {
 
 PIN_COLORS = {
     "exec": "#f2f2f2",
-    "float": "#8ac926",
-    "int": "#4fc3f7",
     "number": "#8ac926",
     "bool": "#ef5350",
     "str": "#ff6bd6",
     "key": "#ffd166",
+    "list": "#4fc3f7",
+    "item": "#ff9e3d",
     "dynamic": "#c2c7d4",
 }
 
@@ -188,13 +188,12 @@ HELP = {
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
         "follow the white arrows to move Amount per second, or read 'Power "
-        "available' without them. Plug a Value or a Math into Amount. All cable plugs on an item share the same "
-        "power."),
+        "available' without them. Plug a Value or a Math into Amount. All "
+        "cable plugs on an item share the same power."),
     "constant": (
         "Value",
-        "A fixed value. Choose a whole number, a decimal, true/false, Text, "
-        "or a Key. For a Key, click its button and press any key or mouse "
-        "button."),
+        "A fixed value. Choose Number, true/false, Text or a Key. For a Key, "
+        "click its button and press any key or mouse button."),
     "math": (
         "Math",
         "Does arithmetic with the two numbers plugged into A and B. The "
@@ -527,7 +526,7 @@ class NodeItem(QGraphicsObject):
         self.event_type = "tick" if (kind == "event" and event == "tick") else "use"
         self.value = ""            # legacy call path
         self.int_value = 1
-        self.const_type = "int"
+        self.const_type = "number"
         self.const_value = "1"
         self.math_op = "add"
         self.bool_op = "and"
@@ -545,7 +544,7 @@ class NodeItem(QGraphicsObject):
         self.io_combo = None
         self.mode_combo = None
         self.var_name = ""
-        self.var_type = "float"
+        self.var_type = "number"
         self.timer_value = "5"
         self.name_edit = None
         self.var_type_combo = None
@@ -627,8 +626,7 @@ class NodeItem(QGraphicsObject):
         w = NODE_W - 20.0
         if self.control == "constant":
             self.type_combo = NodeCombo()
-            for label, value in (("Int (whole number)", "int"),
-                                 ("Float (decimal)", "float"),
+            for label, value in (("Number", "number"),
                                  ("True / False", "bool"),
                                  ("Text", "str"), ("Key", "key")):
                 self.type_combo.addItem(label, value)
@@ -702,7 +700,7 @@ class NodeItem(QGraphicsObject):
                 "Set and Get Variable nodes with the same name share one "
                 "value.")
             self.var_type_combo = NodeCombo()
-            self.var_type_combo.addItem("Number (decimal)", "float")
+            self.var_type_combo.addItem("Number", "number")
             self.var_type_combo.addItem("True / False", "bool")
             self.var_type_combo.setCurrentIndex(max(
                 0, self.var_type_combo.findData(self.var_type)))
@@ -744,7 +742,7 @@ class NodeItem(QGraphicsObject):
     def _variable_type_changed(self, *_args):
         if self.var_type_combo is None:
             return
-        self.var_type = str(self.var_type_combo.currentData() or "float")
+        self.var_type = str(self.var_type_combo.currentData() or "number")
         self._pins_changed()
 
     def _build_io_widget(self, scene, row):
@@ -896,7 +894,7 @@ class NodeItem(QGraphicsObject):
                     else self.var_name)
             kind = (self.var_type_combo.currentData()
                     if self.var_type_combo is not None else self.var_type)
-            return {"var_name": name, "var_type": str(kind or "float")}
+            return {"var_name": name, "var_type": str(kind or "number")}
         if self.control == "timer":
             seconds = (self.seconds_edit.text()
                        if self.seconds_edit is not None else self.timer_value)
@@ -911,7 +909,10 @@ class NodeItem(QGraphicsObject):
 
     def restore_controls(self, data):
         if self.control == "constant":
-            self.const_type = str(data.get("const_type") or "int")
+            kind = str(data.get("const_type") or "number")
+            if kind in ("int", "float"):
+                kind = "number"
+            self.const_type = kind
             self.const_value = str(data.get("const_value")
                                    if data.get("const_value") is not None
                                    else "1")
@@ -949,7 +950,7 @@ class NodeItem(QGraphicsObject):
         elif self.control == "variable":
             self.var_name = str(data.get("var_name") or "")
             self.var_type = ("bool" if str(data.get("var_type")) == "bool"
-                             else "float")
+                             else "number")
             if self.name_edit is not None:
                 self.name_edit.setText(self.var_name)
             if self.var_type_combo is not None:
@@ -985,11 +986,12 @@ class NodeItem(QGraphicsObject):
         if port.pin_kind != "dynamic":
             return port.pin_kind
         if self.kind == "constant" and self.type_combo is not None:
-            return str(self.type_combo.currentData() or "int")
+            kind = str(self.type_combo.currentData() or "number")
+            return "number" if kind in ("int", "float") else kind
         if self.kind in ("setvar", "getvar") and port.name == "value":
             kind = (self.var_type_combo.currentData()
                     if self.var_type_combo is not None else self.var_type)
-            return "bool" if str(kind) == "bool" else "float"
+            return "bool" if str(kind) == "bool" else "number"
         if self.kind == "cmp":
             return "number" if port.is_input else "bool"
         return "dynamic"
@@ -1324,8 +1326,8 @@ def disconnect(edge):
     refresh_wires(edge.target)
 
 
-def compile_graph(graph, io_ids=None):
-    return core.compile_logic_graph(graph, io_ids)
+def compile_graph(graph, ios=None):
+    return core.compile_logic_graph(graph, ios)
 
 
 def _iter_nodes(graph):
@@ -1568,8 +1570,7 @@ class NodeGraphDialog(QDialog):
         value = self._add("constant", node.pos().x() - NODE_W - 50,
                           node.pos().y() + 110)
         value.restore_controls({
-            "const_type": ("int" if data.get("amount_type") == "int"
-                           else "float"),
+            "const_type": "number",
             "const_value": str(data["amount_value"])})
         connect(value.port("value", False), pin)
 
@@ -1603,12 +1604,13 @@ class NodeGraphDialog(QDialog):
 
     def try_accept(self):
         graph = self.to_graph()
-        io_ids = None
+        ios = None
         if self.ios:
-            io_ids = [str(io.get("id")) for io in self.ios
-                      if str(io.get("id") or "").strip()]
+            ios = [{"id": str(io.get("id")), "type": str(io.get("type")
+                                                        or "cable_plug")}
+                   for io in self.ios if str(io.get("id") or "").strip()]
         try:
-            compile_graph(graph, io_ids)
+            compile_graph(graph, ios)
         except ValueError as exc:
             self.show_status(str(exc))
             return

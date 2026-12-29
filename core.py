@@ -7275,7 +7275,7 @@ PORT_TITLES = {
 }
 
 MAX_VARIABLE_NAME = 32
-VARIABLE_TYPES = ("float", "bool")
+VARIABLE_TYPES = ("number", "bool")
 
 
 def _variable_property(raw_name, title: str) -> str:
@@ -7345,6 +7345,22 @@ MAX_LOGIC_INT = 2 ** 31
 MAX_LOGIC_FLOAT = 3.4e38
 MAX_LOGIC_DEPTH = 32       # nested Ifs
 MAX_VALUE_DEPTH = 64       # chained value nodes
+
+
+NUMBER_TYPE = "number"
+NUMBER_TYPES = ("number", "int", "float")
+CABLE_PLUG = "cable_plug"
+POWER_OUTPUTS = ("generated", "consumed", "stored")
+STORAGE_ACTIONS = ("remove", "add", "modify", "replace")
+
+
+def _is_number_type(kind) -> bool:
+    return str(kind) in NUMBER_TYPES
+
+
+def _is_storage_io(io_type) -> bool:
+    """Every IO except a cable plug is an item storage slot."""
+    return str(io_type or CABLE_PLUG).lower() not in (CABLE_PLUG, "power_io", "")
 
 
 def _logic_number(raw: str, kind: str) -> int | float:
@@ -7436,7 +7452,7 @@ def logic_edges(graph: dict) -> list:
     return edges
 
 
-def compile_logic_graph(graph: dict, io_ids=None) -> dict:
+def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
     """Compile the node graph into the body JSON AOYTrade understands.
 
     Returns ``{"ops": [...], "tick_ops": [...], "prompt": ...}``: ``ops`` is
@@ -7449,8 +7465,27 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
     """
     nodes = {int(n["id"]): n for n in graph.get("nodes") or []}
     edges = logic_edges(graph)
-    validate_io = io_ids is not None
-    io_ids = {str(value) for value in io_ids or ()}
+    validate_io = io_ids is not None or io_types is not None
+    known_ios: dict[str, str] = {}
+    if isinstance(io_types, dict):
+        for key, value in io_types.items():
+            known_ios[str(key).strip()] = str(value or CABLE_PLUG)
+    entries = list(io_ids or ()) + (
+        list(io_types) if io_types is not None
+        and not isinstance(io_types, dict) else [])
+    for value in entries:
+        if isinstance(value, dict):
+            io_id = str(value.get("id") or "").strip()
+            if io_id:
+                known_ios[io_id] = str(value.get("type") or CABLE_PLUG)
+        else:
+            text = str(value).strip()
+            if text and text not in known_ios:
+                known_ios[text] = CABLE_PLUG
+    io_ids = set(known_ios)
+
+    def io_type_of(io_id) -> str:
+        return str(known_ios.get(str(io_id).strip(), CABLE_PLUG))
 
     def title_of(node):
         return NODE_TITLES.get(str(node.get("kind")), str(node.get("kind")))
@@ -7475,7 +7510,9 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         title = title_of(node)
         name = str(node.get("var_name") or "").strip()
         prop = _variable_property(name, title)
-        var_type = str(node.get("var_type") or "float").strip().lower()
+        var_type = str(node.get("var_type") or NUMBER_TYPE).strip().lower()
+        if var_type in ("float", "int"):
+            var_type = NUMBER_TYPE
         if var_type not in VARIABLE_TYPES:
             raise ValueError(
                 f"The {title} node's variable '{name}' has an unknown type. "
@@ -7506,15 +7543,15 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             f"connected to {PORT_TITLES.get(port, port)}.")
 
     def _constant(node):
-        kind = str(node.get("const_type") or "int").lower()
+        kind = str(node.get("const_type") or NUMBER_TYPE).lower()
         raw = node.get("const_value", "")
         text = str(raw).strip()
         try:
-            if kind == "int":
-                return {"const": _logic_number(text or "0", kind), "type": "int"}
-            if kind == "float":
-                return {"const": _logic_number(text or "0", kind),
-                        "type": "float"}
+            if kind in ("number", "int", "float"):
+                number = _logic_number(text or "0", "float")
+                if kind == "int" and number == int(number):
+                    number = int(number)
+                return {"const": number, "type": NUMBER_TYPE}
             if kind == "bool":
                 return {"const": text.lower() in ("true", "1", "yes", "on"),
                         "type": "bool"}
@@ -7557,18 +7594,19 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             raise ValueError(
                 "On Use's key is fixed when the item is built, so it "
                 "can't go through an If. Plug the Key straight in.")
-        if types == {"int", "float"}:
-            # Next to a decimal number, a whole one counts as decimal too.
-            sides = [side if side["type"] == "float" else
-                     {"math": "multiply", "a": side, "type": "float",
-                      "b": {"const": 1.0, "type": "float"}} for side in sides]
-            types = {"float"}
+        if types and types <= set(NUMBER_TYPES):
+            # Every number is the same kind of cable.
+            sides = [side if side is None or side["type"] == NUMBER_TYPE
+                     else {"math": "multiply", "a": side, "type": NUMBER_TYPE,
+                           "b": {"const": 1.0, "type": NUMBER_TYPE}}
+                     for side in sides]
+            types = {NUMBER_TYPE}
         if len(types) > 1:
             raise ValueError(
                 "An If needs the same kind of value on its True and False "
                 "pins, like two numbers or two texts.")
         kind = types.pop()
-        empty = {"const": {"int": 0, "float": 0.0, "bool": False}.get(kind, ""),
+        empty = {"const": {"number": 0.0, "bool": False}.get(kind, ""),
                  "type": kind}
         return {"only_if": if_condition(node_id), "a": sides[0] or empty,
                 "else": sides[1] or empty, "type": kind}
@@ -7579,7 +7617,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         kind = node["kind"]
         if kind == "event":
             if _logic_event_type(node) == "tick" and str(_port) == "dt":
-                return {"dt": True, "type": "float"}
+                return {"dt": True, "type": NUMBER_TYPE}
             raise ValueError(
                 "The On Tick node only gives a value through its 'Seconds "
                 "since last frame' (dt) pin, and On Use gives no values.")
@@ -7593,30 +7631,41 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return picked_value(node_id)
         if kind in ("io", "input_io"):
             check_io(node)
-            amount_type = str(node.get("amount_type") or "float")
-            return {"io_input": str(node.get("io_id") or ""),
-                    "type": "int" if amount_type == "int" else "float"}
+            io_id = str(node.get("io_id") or "").strip()
+            port_name = str(_port)
+            if _is_storage_io(io_type_of(io_id)):
+                if port_name == "list":
+                    return {"storage_list": io_id, "type": "list"}
+                raise ValueError(
+                    "This IO is a storage slot, so its IO node gives the "
+                    "List of items on it. Pick a cable plug IO to read "
+                    "power.")
+            if port_name != "value":
+                raise ValueError(
+                    "A cable plug IO node gives the power available on its "
+                    "'Power available' pin.")
+            return {"io_input": io_id, "type": NUMBER_TYPE}
         if kind == "toggle":
             return {"toggled": f"AOYToggle{node_id}", "type": "bool"}
         if kind == "getvar":
             prop, var_type, _name = variable_info(node)
             return {"var": prop, "type": var_type}
         if kind == "int":
-            return {"const": int(node.get("int_value", 1)), "type": "int"}
+            return {"const": int(node.get("int_value", 1)),
+                    "type": NUMBER_TYPE}
         if kind == "math":
             left = input_value(node_id, "a")
             right = input_value(node_id, "b")
             types = {left["type"], right["type"]}
-            if not types <= {"int", "float"}:
+            if not types <= set(NUMBER_TYPES):
                 raise ValueError(
                     "A Math node needs two numbers. Check what is plugged "
                     "into its A and B pins.")
-            result_type = "float" if "float" in types else "int"
             op = str(node.get("op") or "add")
             if op not in ("add", "subtract", "multiply", "divide"):
                 raise ValueError("A Math node has an unknown operation.")
             return {"math": op, "a": left, "b": right,
-                    "type": result_type}
+                    "type": NUMBER_TYPE}
         if kind == "bool":
             op = str(node.get("op") or "and")
             first = input_value(node_id, "a")
@@ -7649,9 +7698,8 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         if kind == "cmp":
             left = input_value(node_id, "a")
             right = input_value(node_id, "b")
-            if {left["type"], right["type"]} <= {"int", "float"}:
-                operand = ("float" if "float" in {left["type"], right["type"]}
-                           else "int")
+            if {left["type"], right["type"]} <= set(NUMBER_TYPES):
+                operand = NUMBER_TYPE
             elif left["type"] == right["type"] == "str":
                 operand = "str"
             elif left["type"] == right["type"] == "bool":
@@ -7690,21 +7738,44 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         if (node.get("amount_value") is not None
                 and not plugged_in(node_id, "amount")):
             # Older saves have the amount typed into the node.
-            kind = "int" if node.get("amount_type") == "int" else "float"
             try:
                 return {"const": _logic_number(
-                    str(node["amount_value"]).strip() or "0", kind),
-                    "type": kind}
+                    str(node["amount_value"]).strip() or "0", "float"),
+                    "type": NUMBER_TYPE}
             except ValueError as exc:
                 raise ValueError(
                     "An IO node has an invalid amount. Type a "
                     "plain number (for example 5 or 0.5).") from exc
         amount = input_value(node_id, "amount")
-        if amount["type"] not in ("int", "float"):
+        if not _is_number_type(amount["type"]):
             raise ValueError(
                 "An IO node needs a number on its Amount pin. Plug in a Value "
                 "set to a number, or a Math node.")
         return amount
+
+    def storage_action(node_id, node, io_id):
+        """The storage IO node's action and the pins it needs."""
+        action = str(node.get("io_action") or "remove").strip().lower()
+        if action not in STORAGE_ACTIONS:
+            raise ValueError(
+                "The IO node's storage action must be Remove Item, Add "
+                "Item, Modify Item or Replace Item.")
+        spec: dict = {"io": io_id, "action": action}
+        if action in ("add", "replace"):
+            item = input_value(node_id, "item")
+            if item["type"] != "item":
+                raise ValueError(
+                    "The IO node needs an Item on its Item pin for Add Item "
+                    "and Replace Item.")
+            spec["item"] = item
+        if action in ("remove", "modify", "replace"):
+            number = input_value(node_id, "number")
+            if not _is_number_type(number["type"]):
+                raise ValueError(
+                    "The IO node needs a number on its Number pin for "
+                    "Remove Item, Modify Item and Replace Item.")
+            spec["number"] = number
+        return {"storage_io": spec}
 
     keeps_power = (
         any(node.get("kind") == "toggle" and node.get("save_state") is not False
@@ -7755,8 +7826,8 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         if kind == "setvar":
             prop, var_type, name = variable_info(node)
             value = input_value(node_id, "value")
-            if var_type == "float":
-                if value["type"] not in ("int", "float"):
+            if var_type == NUMBER_TYPE:
+                if not _is_number_type(value["type"]):
                     raise ValueError(
                         "The Set Variable node needs a number on its Value "
                         f"pin to match the number variable '{name}'.")
@@ -7775,6 +7846,9 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
             return [{"set_attr": attribute, "text": text}], False
         if kind in ("io", "output_io"):
             check_io(node)
+            io_id = str(node.get("io_id") or "").strip()
+            if _is_storage_io(io_type_of(io_id)):
+                return [storage_action(node_id, node, io_id)], False
             power = {
                 "mode": "output" if node.get("io_mode") == "output" else "take",
                 "amount": io_amount(node_id, node)}
@@ -7795,7 +7869,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
         node_id = int(node["id"])
         if plugged_in(node_id, "every"):
             seconds = input_value(node_id, "every")
-            if seconds["type"] not in ("int", "float"):
+            if not _is_number_type(seconds["type"]):
                 raise ValueError(
                     "The Timer node needs a number of seconds on its Every "
                     "pin. Plug in a Value set to a number, or leave the pin "
@@ -7815,7 +7889,7 @@ def compile_logic_graph(graph: dict, io_ids=None) -> dict:
                 "plain number more than 0, like 5 or 0.5.") from exc
         if value <= 0:
             raise ValueError("The Timer node needs more than 0 seconds.")
-        return {"const": value, "type": "float"}
+        return {"const": value, "type": NUMBER_TYPE}
 
     for node in nodes.values():
         if node.get("kind") in ("setvar", "getvar"):
@@ -7981,18 +8055,24 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
     if not staged.is_file():
         raise FileNotFoundError(f"Item blueprint is missing: {rel}")
 
-    io_ids = None
+    ios = None
     if connectors is not None:
-        io_ids = set()
+        ios = []
         for item in connectors or []:
             try:
-                if len(item) > 6 and str(item[6]).strip():
-                    io_ids.add(str(item[6]))
+                io_id = str(item[6]).strip() if len(item) > 6 else ""
             except (TypeError, IndexError):
                 continue
+            if not io_id:
+                continue
+            io_type = (str(item[7]) if len(item) > 7
+                       and isinstance(item[7], str) else "")
+            if not io_type or io_type in ("take", "output"):
+                io_type = CABLE_PLUG
+            ios.append({"id": io_id, "type": io_type})
     graph = graph or {}
     nodes = graph.get("nodes") or []
-    body = (compile_logic_graph(graph, io_ids) if nodes
+    body = (compile_logic_graph(graph, ios) if nodes
             else {"ops": [], "tick_ops": [], "prompt": None})
     use_ops = body.get("ops") or []
     tick_ops = body.get("tick_ops") or []

@@ -100,7 +100,7 @@ class LogicEditorTests(unittest.TestCase):
         amount, = [edge["from"] for edge in saved["edges"]
                    if edge["to"] == [2, "amount"]]
         self.assertEqual((nodes[amount[0]]["const_type"],
-                          nodes[amount[0]]["const_value"]), ("int", "7"))
+                          nodes[amount[0]]["const_value"]), ("number", "7"))
         self.assertEqual((len(nodes), len(saved["edges"])), (6, 4))
         again = self.make(saved).to_graph()
         self.assertEqual(len(again["nodes"]), 6)
@@ -341,36 +341,36 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual([(p.name, p.is_input) for p in getter.ports],
                          [("value", False)])
         self.assertEqual(setter.control_data(),
-                         {"var_name": "", "var_type": "float"})
+                         {"var_name": "", "var_type": "number"})
         self.assertEqual(getter.control_data(),
-                         {"var_name": "", "var_type": "float"})
+                         {"var_name": "", "var_type": "number"})
         setter.name_edit.setText("Count")
         getter.name_edit.setText("Ready")
         getter.var_type_combo.setCurrentIndex(
             getter.var_type_combo.findData("bool"))
         self.assertEqual(setter.control_data(),
-                         {"var_name": "Count", "var_type": "float"})
+                         {"var_name": "Count", "var_type": "number"})
         self.assertEqual(getter.control_data(),
                          {"var_name": "Ready", "var_type": "bool"})
         # Number pins are green, true/false pins are red.
         self.assertEqual(setter.pin_kind(setter.port("value", True)),
-                         "float")
+                         "number")
         self.assertEqual(setter.port("value", True).color().name(),
-                         QColor(nodegraph.PIN_COLORS["float"]).name())
+                         QColor(nodegraph.PIN_COLORS["number"]).name())
         self.assertEqual(getter.pin_kind(getter.port("value", False)), "bool")
         self.assertEqual(getter.port("value", False).color().name(),
                          QColor(nodegraph.PIN_COLORS["bool"]).name())
         saved = editor.to_graph()
         by_kind = {n["kind"]: n for n in saved["nodes"]}
         self.assertEqual((by_kind["setvar"]["var_name"],
-                          by_kind["setvar"]["var_type"]), ("Count", "float"))
+                          by_kind["setvar"]["var_type"]), ("Count", "number"))
         self.assertEqual((by_kind["getvar"]["var_name"],
                           by_kind["getvar"]["var_type"]), ("Ready", "bool"))
         again = self.make(saved)
         setter = next(n for n in again._nodes.values() if n.kind == "setvar")
         getter = next(n for n in again._nodes.values() if n.kind == "getvar")
         self.assertEqual(setter.name_edit.text(), "Count")
-        self.assertEqual(setter.var_type_combo.currentData(), "float")
+        self.assertEqual(setter.var_type_combo.currentData(), "number")
         self.assertEqual(getter.name_edit.text(), "Ready")
         self.assertEqual(getter.var_type_combo.currentData(), "bool")
         self.assertEqual(getter.pin_kind(getter.port("value", False)), "bool")
@@ -435,6 +435,28 @@ class LogicEditorTests(unittest.TestCase):
         compiled = core.compile_logic_graph(saved)
         self.assertEqual(compiled["ops"][0]["set_var"], "AOYVar_count")
         self.assertEqual(compiled["tick_ops"][0]["timer"], "AOYTimer6")
+
+    def test_numbers_are_one_cable_and_list_item_cables_exist(self):
+        editor = self.make()
+        value = editor.add_node_at("constant", QPointF(0, 0))
+        self.assertEqual(
+            [value.type_combo.itemData(i)
+             for i in range(value.type_combo.count())],
+            ["number", "bool", "str", "key"])
+        self.assertEqual(value.control_data(),
+                         {"const_type": "number", "const_value": "1"})
+        self.assertEqual(value.pin_kind(value.port("value", False)), "number")
+        self.assertIn("list", nodegraph.PIN_COLORS)
+        self.assertIn("item", nodegraph.PIN_COLORS)
+        self.assertNotIn("int", nodegraph.PIN_COLORS)
+        self.assertNotIn("float", nodegraph.PIN_COLORS)
+        again = self.make({"nodes": [
+            {"id": 1, "kind": "event", "event": "use"},
+            {"id": 2, "kind": "constant", "const_type": "float",
+             "const_value": "2.5"}], "edges": []})
+        old = next(n for n in again._nodes.values() if n.kind == "constant")
+        self.assertEqual(old.type_combo.currentData(), "number")
+        self.assertEqual(old.pin_kind(old.port("value", False)), "number")
 
     def test_change_attribute_node_has_a_dropdown_and_a_text_box(self):
         editor = self.make()

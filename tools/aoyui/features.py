@@ -884,9 +884,9 @@ class FeaturesDialog(QDialog):
 
     def _accept(self):
         graph = self.node_editor.to_graph()
-        io_ids = [io["id"] for io in self.canvas.io_summaries() if io["id"]]
+        ios = [io for io in self.canvas.io_summaries() if io["id"]]
         try:
-            compile_graph(graph, io_ids)
+            compile_graph(graph, ios)
         except ValueError as exc:
             QMessageBox.warning(self, "Logic needs a fix", str(exc))
             return

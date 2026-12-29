@@ -1173,7 +1173,7 @@ class LogicGraphTests(unittest.TestCase):
              wire(4, "value", 3, "cond"), wire(3, "exec", 6, "exec")])
         self.assertEqual(body["ops"][0]["power_set"]["mode"], "output")
         self.assertEqual(body["ops"][1]["if"]["a"],
-                         {"io_input": "1", "type": "float"})
+                         {"io_input": "1", "type": "number"})
 
     def use(self, *inputs):
         """Compile On Use -> Destroy with (pin, type, value) plugged in."""
@@ -1255,7 +1255,7 @@ class LogicGraphTests(unittest.TestCase):
         power = body["ops"][0]["power_set"]
         self.assertEqual(power["mode"], "take")
         self.assertEqual((power["amount"]["math"], power["amount"]["type"]),
-                         ("multiply", "float"))
+                         ("multiply", "number"))
         with self.assertRaisesRegex(ValueError, "Amount"):
             self.compile([io], [wire(1, "exec", 2, "exec")])
         with self.assertRaisesRegex(ValueError, "number"):
@@ -1273,6 +1273,7 @@ class LogicGraphTests(unittest.TestCase):
             {"if": {"const": True, "type": "bool"},
              "then": [{"destroy": True}]}])
         for kind, value, saved in (("int", "7", 7), ("float", "1.5", 1.5),
+                                   ("number", "2.5", 2.5),
                                    ("str", "hi", "hi"), ("bool", "true", True)):
             with self.subTest(kind=kind):
                 body = self.compile(
@@ -1283,11 +1284,19 @@ class LogicGraphTests(unittest.TestCase):
                      wire(2, "any", 4, "exec"), wire(7, "value", 5, "any"),
                      wire(3, "value", 5, "cond"), wire(5, "any", 6, "a"),
                      wire(7, "value", 6, "b")])
-                self.assertEqual(body["ops"][0]["if"]["a"], {
-                    "only_if": {"const": True, "type": "bool"},
-                    "a": {"const": saved, "type": kind},
-                    "else": {"const": type(saved)(), "type": kind},
-                    "type": kind})
+                if kind in ("int", "float", "number"):
+                    expected = {
+                        "only_if": {"const": True, "type": "bool"},
+                        "a": {"const": saved, "type": "number"},
+                        "else": {"const": 0.0, "type": "number"},
+                        "type": "number"}
+                else:
+                    expected = {
+                        "only_if": {"const": True, "type": "bool"},
+                        "a": {"const": saved, "type": kind},
+                        "else": {"const": type(saved)(), "type": kind},
+                        "type": kind}
+                self.assertEqual(body["ops"][0]["if"]["a"], expected)
 
     def choose(self, kind, *sides):
         """An If (node 2) on a Toggle, comparing or feeding what it passes."""
@@ -1314,15 +1323,15 @@ class LogicGraphTests(unittest.TestCase):
             "ops"][0]["power_set"]["amount"]
         self.assertEqual(
             amount(("true", "int", "5"), ("false", "int", "9")),
-            {"only_if": self.TOGGLE, "a": {"const": 5, "type": "int"},
-             "else": {"const": 9, "type": "int"}, "type": "int"})
+            {"only_if": self.TOGGLE, "a": {"const": 5, "type": "number"},
+             "else": {"const": 9, "type": "number"}, "type": "number"})
         # An empty side is 0.
         self.assertEqual(amount(("false", "float", "9"))["a"],
-                         {"const": 0.0, "type": "float"})
-        # A whole number next to a decimal one becomes decimal too.
+                         {"const": 0.0, "type": "number"})
+        # Whole and decimal numbers are one number kind.
         mixed = amount(("true", "int", "5"), ("false", "float", "0.5"))
         self.assertEqual([mixed["type"], mixed["a"]["type"],
-                          mixed["else"]["type"]], ["float"] * 3)
+                          mixed["else"]["type"]], ["number"] * 3)
         with self.assertRaisesRegex(ValueError, "same kind"):
             amount(("true", "int", "5"), ("false", "str", "a"))
         with self.assertRaisesRegex(ValueError, "True"):
@@ -1449,14 +1458,15 @@ class LogicGraphTests(unittest.TestCase):
                  wire(2, "any", 1, "key")])
 
     def test_unusable_amounts_are_rejected(self):
-        for amount, kind in (("nan", "float"), ("inf", "float"),
-                             ("1e39", "float"), ("9999999999", "int")):
+        for amount, kind in (("nan", "number"), ("inf", "number"),
+                             ("1e39", "number"), ("1e39", "int")):
             with self.subTest(amount=amount), self.assertRaises(ValueError):
                 self.compile([self.power(2, amount, kind)],
                              [wire(1, "exec", 2, "exec")])
 
     def test_unusable_number_nodes_are_rejected(self):
-        for value, kind in (("nan", "float"), ("9999999999", "int")):
+        for value, kind in (("nan", "number"), ("1e39", "number"),
+                            ("1e39", "int")):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.compile(
                     [node(2, "if"), node(3, "cmp", op="gt"),
@@ -1477,8 +1487,8 @@ class LogicGraphTests(unittest.TestCase):
              node(3, "constant", const_type="int", const_value="7")],
             [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value")])
         self.assertEqual(body["ops"], [{
-            "set_var": "AOYVar_count", "type": "float",
-            "value": {"const": 7, "type": "int"}}])
+            "set_var": "AOYVar_count", "type": "number",
+            "value": {"const": 7, "type": "number"}}])
 
     def test_a_number_variable_can_be_read_and_changed(self):
         body = self.compile(
@@ -1489,10 +1499,11 @@ class LogicGraphTests(unittest.TestCase):
             [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "value"),
              wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
         self.assertEqual(body["ops"], [{
-            "set_var": "AOYVar_count", "type": "float",
+            "set_var": "AOYVar_count", "type": "number",
             "value": {"math": "add",
-                      "a": {"var": "AOYVar_count", "type": "float"},
-                      "b": {"const": 1, "type": "int"}, "type": "float"}}])
+                      "a": {"var": "AOYVar_count", "type": "number"},
+                      "b": {"const": 1, "type": "number"},
+                      "type": "number"}}])
 
     def test_a_true_false_variable_can_be_set_and_checked(self):
         body = self.compile(
@@ -1564,7 +1575,7 @@ class LogicGraphTests(unittest.TestCase):
         self.assertEqual(body["ops"], [])
         self.assertEqual(body["tick_ops"], [{
             "timer": "AOYTimer1",
-            "seconds": {"const": 5.0, "type": "float"},
+            "seconds": {"const": 5.0, "type": "number"},
             "then": [{"destroy": True}]}])
 
     def test_a_timer_can_run_alongside_on_tick_and_on_use(self):
@@ -1577,7 +1588,7 @@ class LogicGraphTests(unittest.TestCase):
         self.assertEqual(body["ops"], [{"destroy": True}])
         self.assertEqual(body["tick_ops"][0], {
             "timer": "AOYTimer5",
-            "seconds": {"const": 2.5, "type": "float"},
+            "seconds": {"const": 2.5, "type": "number"},
             "then": [{"toggle": "AOYToggle6"}]})
         self.assertEqual(body["tick_ops"][1], {"toggle": "AOYToggle4"})
 
@@ -1589,7 +1600,7 @@ class LogicGraphTests(unittest.TestCase):
             "edges": [wire(2, "value", 1, "every"),
                       wire(1, "exec", 3, "exec")]}, self.IOS)
         self.assertEqual(body["tick_ops"][0]["seconds"],
-                         {"const": 3, "type": "int"})
+                         {"const": 3, "type": "number"})
 
     def test_a_timer_needs_more_than_zero_seconds(self):
         for seconds in ("", "abc", "0", "-2", "nan", "inf"):
@@ -1621,6 +1632,41 @@ class LogicGraphTests(unittest.TestCase):
         props = {p["name"]: p["value"] for p in core._power_part(body)["props"]}
         self.assertEqual((props["bIsGenerator"], props["NetPowerOutput"]),
                          (True, 5.0))
+
+
+class NumberTypeTests(unittest.TestCase):
+    def test_whole_and_decimal_numbers_are_the_same_number_kind(self):
+        body = core.compile_logic_graph({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "if"},
+                {"id": 3, "kind": "cmp", "op": "gt"},
+                {"id": 4, "kind": "constant", "const_type": "number",
+                 "const_value": "2"},
+                {"id": 5, "kind": "constant", "const_type": "float",
+                 "const_value": "0.5"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [3, "value"], "to": [2, "cond"]},
+                      {"from": [4, "value"], "to": [3, "a"]},
+                      {"from": [5, "value"], "to": [3, "b"]}]})
+        condition = body["ops"][0]["if"]
+        self.assertEqual(condition["operand"], "number")
+        self.assertEqual(condition["a"], {"const": 2.0, "type": "number"})
+        self.assertEqual(condition["b"], {"const": 0.5, "type": "number"})
+
+    def test_old_number_variable_types_load_as_number(self):
+        body = core.compile_logic_graph({
+            "nodes": [
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "setvar", "var_name": "Count",
+                 "var_type": "float"},
+                {"id": 3, "kind": "constant", "const_type": "int",
+                 "const_value": "1"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [3, "value"], "to": [2, "value"]}]})
+        self.assertEqual(body["ops"], [{
+            "set_var": "AOYVar_count", "type": "number",
+            "value": {"const": 1, "type": "number"}}])
 
 
 class ChangeAttributeTests(unittest.TestCase):
