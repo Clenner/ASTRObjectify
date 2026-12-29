@@ -12,7 +12,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QContextMenuEvent  # noqa: E402
+from PySide6.QtGui import (QColor, QContextMenuEvent, QPainter,  # noqa: E402
+                           QPixmap)
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit,
@@ -56,20 +57,49 @@ class FeatureEditorTests(unittest.TestCase):
         self.assertEqual([e["event"] for e in entries if e["kind"] == "event"],
                          ["use", "tick"])
 
-    def test_there_is_only_one_kind_of_io(self):
+    def test_edit_io_lets_you_pick_the_slot_type(self):
         dialog = features.FeaturesDialog(connectors=[
             [1, 2, 3, 0, 0, 0, "1", "take", "power_io"],
             [1, 2, 3, 0, 0, 0, "2", "output", "cable_plug"]])
-        window = dialog._build_edit_io_dialog(0)[0]
-        # The ID is the only setting: a cable plug can both take and give.
-        self.assertEqual(window.findChildren(QComboBox), [])
-        self.assertEqual(len(window.findChildren(QLineEdit)), 1)
+        window, id_edit, slot_combo = dialog._build_edit_io_dialog(0)
+        self.assertEqual(
+            [slot_combo.itemData(i) for i in range(slot_combo.count())],
+            ["cable_plug", "t1", "t2", "t3", "t4"])
+        self.assertEqual(
+            [slot_combo.itemText(i) for i in range(slot_combo.count())],
+            ["Cable Plug", "T1 Slot", "T2 Slot", "T3 Slot", "T4 Slot"])
+        self.assertEqual(id_edit.text(), "1")
+
+        def run(w):
+            w.findChild(QComboBox).setCurrentIndex(
+                w.findChild(QComboBox).findData("t2"))
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", run):
+            dialog._open_edit_io(0)
         saved = dialog.canvas.connectors()
         self.assertEqual([item[6:] for item in saved],
-                         [["1", "cable_plug"], ["2", "cable_plug"]])
+                         [["1", "t2"], ["2", "cable_plug"]])
         self.assertEqual(dialog.canvas.io_summaries(),
-                         [{"id": "1", "type": "cable_plug"},
+                         [{"id": "1", "type": "t2"},
                           {"id": "2", "type": "cable_plug"}])
+
+    def test_slot_ios_are_drawn_differently_on_the_model(self):
+        canvas = features.ModelCanvas()
+        canvas.set_connectors([[0, 0, 0, 0, 0, 0, "1", "cable_plug"],
+                               [0, 0, 0, 0, 0, 0, "2", "t2"]])
+        self.assertEqual([io.type for io in canvas._ios],
+                         ["cable_plug", "t2"])
+        image = QPixmap(220, 220)
+        image.fill(QColor("#101522"))
+        painter = QPainter(image)
+        painted = []
+        canvas._project = lambda point: (100.0, 100.0)
+        canvas._paint_cable = lambda *a, **k: painted.append(a[3].type)
+        canvas._paint_slot = lambda *a, **k: painted.append(a[3].type)
+        canvas.paint_overlay(painter)
+        painter.end()
+        self.assertEqual(painted, ["cable_plug", "t2"])
 
 
 class LogicEditorTests(unittest.TestCase):
@@ -115,10 +145,15 @@ class LogicEditorTests(unittest.TestCase):
                          {"exec", "amount", "value"})
         self.assertFalse([p for p in node.proxies
                           if isinstance(p.widget(), QLineEdit)])
+        # Unknown slot types act like a cable plug; storage slots show
+        # their own pins instead.
         editor.set_ios([{"id": "1", "type": "something_new"}])
-        self.assertEqual([p for p in node.ports if p.isVisible()], [])
-        editor.set_ios([])
-        self.assertEqual([p for p in node.ports if p.isVisible()], [])
+        self.assertEqual({p.name for p in node.ports if p.isVisible()},
+                         {"exec", "amount", "value"})
+        editor.set_ios([{"id": "2", "type": "t3"}])
+        node._select_io("2")
+        self.assertEqual({p.name for p in node.ports if p.isVisible()},
+                         {"exec", "item", "number", "list"})
         editor.set_ios(self.IOS)
         self.assertTrue(node.port("value", False).isVisible())
 
@@ -435,6 +470,34 @@ class LogicEditorTests(unittest.TestCase):
         compiled = core.compile_logic_graph(saved)
         self.assertEqual(compiled["ops"][0]["set_var"], "AOYVar_count")
         self.assertEqual(compiled["tick_ops"][0]["timer"], "AOYTimer6")
+
+    def test_storage_io_node_has_actions_and_item_pins(self):
+        ios = [{"id": "1", "type": "t2"}]
+        editor = self.make(ios=ios)
+        io = editor.add_node_at("io", QPointF(0, 0))
+        self.assertEqual(io.current_io_id(), "1")
+        visible = {p.name for p in io.ports if p.isVisible()}
+        self.assertEqual(visible, {"exec", "item", "number", "list"})
+        self.assertEqual(io.pin_kind(io.port("item", True)), "item")
+        self.assertEqual(io.pin_kind(io.port("number", True)), "number")
+        self.assertEqual(io.pin_kind(io.port("list", False)), "list")
+        self.assertEqual(io.control_data(),
+                         {"io_id": "1", "io_action": "remove"})
+        io.action_combo.setCurrentIndex(io.action_combo.findData("add"))
+        self.assertFalse(io.port("number", True).isVisible())
+        self.assertTrue(io.port("item", True).isVisible())
+        self.assertEqual(io.control_data(),
+                         {"io_id": "1", "io_action": "add"})
+        io.action_combo.setCurrentIndex(io.action_combo.findData("replace"))
+        self.assertTrue(io.port("number", True).isVisible())
+        saved = editor.to_graph()
+        node = next(n for n in saved["nodes"] if n["kind"] == "io")
+        self.assertEqual((node["io_id"], node["io_action"]),
+                         ("1", "replace"))
+        again = self.make(saved, ios=ios)
+        io = next(n for n in again._nodes.values() if n.kind == "io")
+        self.assertEqual(io.action_combo.currentData(), "replace")
+        self.assertTrue(io.port("number", True).isVisible())
 
     def test_numbers_are_one_cable_and_list_item_cables_exist(self):
         editor = self.make()

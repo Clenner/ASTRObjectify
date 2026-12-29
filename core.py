@@ -4858,17 +4858,57 @@ def _io_slot_name(name: str, index: int) -> str:
     return clean
 
 
+IO_SLOT_TYPES = {
+    "cable_plug": {
+        "label": "Cable Plug",
+        "slot_class": "/Game/Slots/PowerSlot_StreamingCable",
+        "storage": False,
+    },
+    "t1": {
+        "label": "T1 Slot",
+        "slot_class": "/Game/Slots/ChassisSlots/ChassisSlot_T1",
+        "storage": True,
+    },
+    "t2": {
+        "label": "T2 Slot",
+        "slot_class": "/Game/Slots/ChassisSlots/ChassisSlot_Tier2",
+        "storage": True,
+    },
+    "t3": {
+        "label": "T3 Slot",
+        "slot_class": "/Game/Slots/ChassisSlots/LargeChassisSlot",
+        "storage": True,
+    },
+    "t4": {
+        "label": "T4 Slot",
+        "slot_class": "/Game/Slots/ChassisSlots/XLChassisSlot",
+        "storage": True,
+    },
+}
+
+
+def io_slot_class(io_type) -> str:
+    """The game slot blueprint for an IO's slot type."""
+    entry = IO_SLOT_TYPES.get(str(io_type or "").strip().lower())
+    return (entry or IO_SLOT_TYPES["cable_plug"])["slot_class"]
+
+
+def _io_type_of(io_type) -> str:
+    text = str(io_type or "").strip().lower()
+    return text if text in IO_SLOT_TYPES else "cable_plug"
+
+
 def _connector_slot_specs(
         mesh_hint: str,
         connectors) -> list[tuple[tuple[float, float, float],
-                                  tuple[float, float, float], str]]:
+                                  tuple[float, float, float], str, str]]:
     """IO points/rotations converted into the imported mesh's local space.
 
     The preview reads an .obj file verbatim, but Unreal's OBJ importer mirrors
     it into the mesh (x, -y, z). FBX previews are already the kit's re-export of
     the imported mesh, and /Game/ meshes come straight from the cooked asset, so
     both already match the mesh's local space. Older saves store only a point;
-    newer ones append pitch/yaw/roll and an IO ID.
+    newer ones append pitch/yaw/roll, an IO ID and a slot type.
     """
     is_obj = str(mesh_hint or "").strip().lower().endswith(".obj")
     result = []
@@ -4884,10 +4924,13 @@ def _connector_slot_specs(
             except (TypeError, ValueError):
                 rotation = (0.0, 0.0, 0.0)
         io_id = str(item[6]) if len(item) > 6 and isinstance(item[6], str) else ""
+        io_type = "cable_plug"
+        if len(item) > 7 and isinstance(item[7], str):
+            io_type = _io_type_of(item[7])
         if is_obj:
             y = -y
             rotation = (rotation[0], -rotation[1], -rotation[2])
-        result.append(((x, y, z), rotation, io_id))
+        result.append(((x, y, z), rotation, io_id, io_type))
     return result
 
 
@@ -7134,11 +7177,13 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
     slots = [{"name": ITEM_BASE, "slot_class": ITEM_SIZES[size][2],
               "location": [0, 0, 0], "rotation": [0, 0, 180],
               "variable": True}]
-    for index, (point, rotation, io_id) in enumerate(_connector_slot_specs(
-            spec.get("mesh_source") or mesh, spec.get("connectors"))):
+    for index, (point, rotation, io_id, io_type) in enumerate(
+            _connector_slot_specs(
+                spec.get("mesh_source") or mesh, spec.get("connectors"))):
         slots.append({
             "name": _io_slot_name(io_id, index),
-            "slot_class": "/Game/Slots/PowerSlot_StreamingCable",
+            "slot_class": io_slot_class(io_type),
+            "variable": True,
             "location": [v * scale + o for v, o in zip(point, offset)],
             "rotation": list(rotation)})
     ask("bp-add-child-slots", parent="Root", slots=slots)
@@ -8076,6 +8121,11 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
             else {"ops": [], "tick_ops": [], "prompt": None})
     use_ops = body.get("ops") or []
     tick_ops = body.get("tick_ops") or []
+    if _find_in([use_ops, tick_ops], "storage_io") \
+            or _find_in([use_ops, tick_ops], "storage_list"):
+        raise ValueError(
+            "Storage IO logic can't be built into items yet. Pick a cable "
+            "plug IO for now.")
 
     uses_power = any(str(node.get("kind")) in ("io", "input_io", "output_io")
                      for node in nodes)

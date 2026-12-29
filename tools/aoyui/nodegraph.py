@@ -66,8 +66,13 @@ CATALOG = (
 # What an IO node offers, by the type of the IO picked on it: which pins and
 # which rows of boxes. A new IO type only needs a line here.
 CABLE_PLUG = "cable_plug"
+STORAGE_IO_TYPES = ("t1", "t2", "t3", "t4")
 IO_TYPES = {
-    CABLE_PLUG: {"pins": ("exec", "amount", "value"), "rows": 1},
+    CABLE_PLUG: {"kind": "power",
+                 "pins": ("exec", "amount", "value"), "rows": 1},
+    **{name: {"kind": "storage",
+              "pins": ("exec", "item", "number", "list"), "rows": 1}
+       for name in STORAGE_IO_TYPES},
 }
 
 # kind -> (title, inputs, outputs, header colour)
@@ -82,7 +87,8 @@ KINDS = {
     "math": ("Math", ["a", "b"], ["value"], "#2f8f5b"),
     "bool": ("Logic", ["a", "b"], ["value"], "#9b59b6"),
     "cmp": ("Compare", ["a", "b"], ["value"], "#b9770e"),
-    "io": ("IO", ["exec", "amount"], ["exec", "value"], "#c76b1a"),
+    "io": ("IO", ["exec", "amount", "item", "number"],
+           ["exec", "value", "list"], "#c76b1a"),
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
@@ -116,8 +122,10 @@ PORT_LAYOUT = {
              [("value", "Result (true/false)", "bool")]),
     "cmp": ([("a", "A", "dynamic"), ("b", "B", "dynamic")],
             [("value", "Result (true/false)", "bool")]),
-    "io": ([("exec", "", "exec"), ("amount", "Amount", "number")],
-           [("exec", "", "exec"), ("value", "Power available", "number")]),
+    "io": ([("exec", "", "exec"), ("amount", "Amount", "number"),
+            ("item", "Item", "item"), ("number", "Number", "number")],
+           [("exec", "", "exec"), ("value", "Power available", "number"),
+            ("list", "Items on it", "list")]),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -188,8 +196,9 @@ HELP = {
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
         "follow the white arrows to move Amount per second, or read 'Power "
-        "available' without them. Plug a Value or a Math into Amount. All "
-        "cable plugs on an item share the same power."),
+        "available' without them. A storage slot (T1-T4) adds, removes, "
+        "modifies or replaces the items on it and gives the List of items "
+        "on it."),
     "constant": (
         "Value",
         "A fixed value. Choose Number, true/false, Text or a Key. For a Key, "
@@ -533,6 +542,11 @@ class NodeItem(QGraphicsObject):
         self.cmp_op = "gt"
         self.io_id = ""
         self.io_mode = "take"
+        self.io_action = "remove"
+        self.action_combo = None
+        self._io_combo_proxy = None
+        self._io_mode_proxy = None
+        self._io_action_proxy = None
         self.ports = []
         self.proxies = []
         self.type_combo = None
@@ -684,14 +698,30 @@ class NodeItem(QGraphicsObject):
                 "Off: it goes back to how it starts.")
             self._add_control(scene, self.save_check, 10, self._row_y(1), w)
         elif self.control == "io":
-            self._build_io_widget(scene, row=0)
+            self.io_combo = NodeCombo()
+            self._io_combo_proxy = self._add_control(
+                scene, self.io_combo, 10, self._row_y(0), w)
+            self.io_combo.currentIndexChanged.connect(self._io_picked)
+            self.set_ios(self.ios)
             self.mode_combo = NodeCombo()
             self.mode_combo.addItem("Take power from the network", "take")
             self.mode_combo.addItem("Give power to the network", "output")
             self.mode_combo.setCurrentIndex(max(
                 0, self.mode_combo.findData(self.io_mode)))
             self.mode_combo.currentIndexChanged.connect(self._pins_changed)
-            self._add_control(scene, self.mode_combo, 10, self._row_y(1), w)
+            self._io_mode_proxy = self._add_control(
+                scene, self.mode_combo, 10, self._row_y(1), w)
+            self.action_combo = NodeCombo()
+            self.action_combo.addItem("Remove Item", "remove")
+            self.action_combo.addItem("Add Item", "add")
+            self.action_combo.addItem("Modify Item", "modify")
+            self.action_combo.addItem("Replace Item", "replace")
+            self.action_combo.setCurrentIndex(max(
+                0, self.action_combo.findData(self.io_action)))
+            self.action_combo.currentIndexChanged.connect(
+                self._io_action_changed)
+            self._io_action_proxy = self._add_control(
+                scene, self.action_combo, 10, self._row_y(1), w)
             self._show_io_type()
         elif self.control == "variable":
             self.name_edit = QLineEdit(self.var_name)
@@ -745,15 +775,6 @@ class NodeItem(QGraphicsObject):
         self.var_type = str(self.var_type_combo.currentData() or "number")
         self._pins_changed()
 
-    def _build_io_widget(self, scene, row):
-        if self.io_combo is not None:
-            return
-        self.io_combo = NodeCombo()
-        self._add_control(scene, self.io_combo, 10, self._row_y(row),
-                          NODE_W - 20.0)
-        self.io_combo.currentIndexChanged.connect(self._io_picked)
-        self.set_ios(self.ios)
-
     def _io_entry(self, io_id):
         for io in self.ios:
             if str(io.get("id") or "").strip() == str(io_id):
@@ -762,19 +783,56 @@ class NodeItem(QGraphicsObject):
 
     def io_type(self):
         io = self._io_entry(self.current_io_id()) or {}
-        return IO_TYPES.get(io.get("type"), {"pins": (), "rows": 0})
+        return IO_TYPES.get(str(io.get("type") or CABLE_PLUG),
+                            IO_TYPES[CABLE_PLUG])
 
     def _show_io_type(self):
         """Only offer the pins and boxes the picked IO's type has."""
         if self.control != "io" or self.mode_combo is None:
             return
         offered = self.io_type()
+        storage = offered.get("kind") == "storage"
+        action = str(self.action_combo.currentData()
+                     if self.action_combo is not None else self.io_action)
+        self.io_action = action
+
+        def shown(port):
+            if port.name not in offered["pins"]:
+                return False
+            if storage and port.name == "number" and action == "add":
+                return False
+            return True
+
+        inputs = [port for port in self.ports if port.is_input and shown(port)]
+        outputs = [port for port in self.ports
+                   if not port.is_input and shown(port)]
         for port in self.ports:
-            port.setVisible(port.name in offered["pins"])
-        self.mode_combo.setVisible(offered["rows"] > 0)
+            port.setVisible(port in inputs or port in outputs)
+        for index, port in enumerate(inputs):
+            port.setPos(-5.0, self.port_top + index * ROW_H + ROW_H / 2.0)
+        for index, port in enumerate(outputs):
+            port.setPos(NODE_W + 5.0,
+                        self.port_top + index * ROW_H + ROW_H / 2.0)
+        rows = max(len(inputs), len(outputs), 1)
+        has_controls = offered.get("rows", 0) > 0
         self.prepareGeometryChange()
-        self.height = self._row_y(1 + offered["rows"]) + 4.0
+        self.controls_top = (self.port_top + rows * ROW_H
+                             + (6.0 if has_controls else 0.0))
+        self.height = (self.controls_top
+                       + (2 if has_controls else 0) * CONTROL_STEP + 4.0)
+        self.mode_combo.setVisible(has_controls and not storage)
+        self.action_combo.setVisible(has_controls and storage)
+        if self._io_combo_proxy is not None:
+            self._io_combo_proxy.setPos(10, self._row_y(0))
+            self._io_mode_proxy.setPos(10, self._row_y(1))
+            self._io_action_proxy.setPos(10, self._row_y(1))
         self._pins_changed()
+
+    def _io_action_changed(self, *_args):
+        if self.action_combo is None:
+            return
+        self.io_action = str(self.action_combo.currentData() or "remove")
+        self._show_io_type()
 
     def _io_picked(self, *_args):
         if self.io_combo is None:
@@ -887,6 +945,12 @@ class NodeItem(QGraphicsObject):
             return {"starts_on": bool(self.start_combo.currentData()),
                     "save_state": self.save_check.isChecked()}
         if self.control == "io":
+            if self.io_type().get("kind") == "storage":
+                return {"io_id": self.current_io_id(),
+                        "io_action": str(
+                            self.action_combo.currentData()
+                            if self.action_combo is not None
+                            else self.io_action)}
             return {"io_id": self.current_io_id(),
                     "io_mode": self.mode_combo.currentData()}
         if self.control == "variable":
@@ -944,9 +1008,17 @@ class NodeItem(QGraphicsObject):
                 self._select_io(target)
             if data.get("io_mode") is not None:
                 self.io_mode = str(data.get("io_mode") or "take")
+            if data.get("io_action") is not None:
+                self.io_action = str(data.get("io_action") or "remove")
             if self.mode_combo is not None:
                 self.mode_combo.setCurrentIndex(max(
                     0, self.mode_combo.findData(self.io_mode)))
+            if self.action_combo is not None:
+                self.action_combo.blockSignals(True)
+                self.action_combo.setCurrentIndex(max(
+                    0, self.action_combo.findData(self.io_action)))
+                self.action_combo.blockSignals(False)
+            self._show_io_type()
         elif self.control == "variable":
             self.var_name = str(data.get("var_name") or "")
             self.var_type = ("bool" if str(data.get("var_type")) == "bool"

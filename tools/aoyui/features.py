@@ -18,7 +18,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QIntValidator, QKeySequence, QPainter,
                            QPainterPath, QPen, QPolygonF)
 from PySide6.QtWidgets import (
-    QButtonGroup, QColorDialog, QDialog, QDialogButtonBox,
+    QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
@@ -94,7 +94,8 @@ class IOPoint:
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
         # Older saves have a power direction here; those were all cable plugs.
-        self.type = io_type if io_type in IO_TYPES else CABLE_PLUG
+        kind = str(io_type or "").strip().lower()
+        self.type = kind if kind in core.IO_SLOT_TYPES else CABLE_PLUG
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -302,6 +303,8 @@ class ModelCanvas(ModelView):
         marker, factor, points = layout
         out = []
         for index, io in enumerate(self._ios):
+            if io.type != CABLE_PLUG:
+                continue        # Slots are drawn as pads over the model.
             out.append({
                 "triangles": marker,
                 "point": points[index],
@@ -334,14 +337,18 @@ class ModelCanvas(ModelView):
                  and 0 <= self._selected < len(self._ios))
         label_font = QFont("Segoe UI", 8, QFont.Bold)
         for index, io in enumerate(self._ios):
-            x, y = self._project(points[index] if use_mesh else io.point)
-            if use_mesh:
-                if index == self._selected and not gizmo:
-                    painter.setBrush(Qt.NoBrush)
-                    painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
-                    painter.drawEllipse(QPointF(x, y), radius, radius)
+            if io.type == CABLE_PLUG:
+                x, y = self._project(points[index] if use_mesh else io.point)
+                if use_mesh:
+                    if index == self._selected and not gizmo:
+                        painter.setBrush(Qt.NoBrush)
+                        painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
+                        painter.drawEllipse(QPointF(x, y), radius, radius)
+                else:
+                    self._paint_cable(painter, x, y, io, index == self._selected)
             else:
-                self._paint_cable(painter, x, y, io, index == self._selected)
+                x, y = self._project(io.point)
+                self._paint_slot(painter, x, y, io, index == self._selected)
             if io.id:
                 painter.setFont(label_font)
                 painter.setPen(QPen(QColor("#eef1f7")))
@@ -349,6 +356,34 @@ class ModelCanvas(ModelView):
                                  Qt.AlignHCenter | Qt.AlignTop, io.id)
         if gizmo:
             self._draw_gizmo(painter, self._ios[self._selected])
+
+    def _paint_slot(self, painter: QPainter, x: float, y: float,
+                    io: IOPoint, selected: bool) -> None:
+        """A storage slot pad: rounded square, four slotlets and its tier."""
+        tier = str(io.type or "t1").upper()
+        size = {"T1": 11.0, "T2": 13.0, "T3": 15.0, "T4": 17.0}.get(tier, 13.0)
+        painter.save()
+        painter.translate(x, y)
+        edge = QColor("#ffd166" if selected else "#7fd6ff")
+        painter.setPen(QPen(edge, 2.4 if selected else 1.8))
+        painter.setBrush(QColor(20, 34, 58, 225))
+        painter.drawRoundedRect(QRectF(-size, -size, size * 2, size * 2),
+                                size * 0.45, size * 0.45)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#ffd166" if selected else "#ff5a5a"))
+        for dx in (-1, 1):
+            for dy in (-1, 1):
+                painter.drawEllipse(
+                    QPointF(dx * size * 0.55, dy * size * 0.55), 2.2, 2.2)
+        painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
+        painter.setPen(QPen(QColor("#eef1f7")))
+        painter.drawText(QRectF(-size, -size, size * 2, size * 2),
+                         Qt.AlignCenter, tier)
+        if selected:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor("#7fb2ff"), 2, Qt.DashLine))
+            painter.drawEllipse(QPointF(0, 0), size + 7, size + 7)
+        painter.restore()
 
     # ---- transform gizmo -------------------------------------------
     def _pixels_per_world(self) -> float:
@@ -770,8 +805,8 @@ class FeaturesDialog(QDialog):
 
     HINTS = {
         "paint": "Click a face to colour it, or hold and drag to paint many.",
-        "spawn": "Click the model to add a numbered power socket (IO).",
-        "edit": "Click a socket to change its number.",
+        "spawn": "Click the model to add a numbered IO (a cable plug or slot).",
+        "edit": "Click an IO to change its number or slot type.",
         "rotate": "Click a socket, then drag a ring to turn it. "
                   "Hold Shift to snap to 22.5 degrees.",
         "move": "Click a socket, then drag an arrow to slide it.",
@@ -808,8 +843,8 @@ class FeaturesDialog(QDialog):
         dialog.resize(420, 180)
         layout = QVBoxLayout(dialog)
         intro = QLabel(
-            "An IO is a power-cable socket on your item. Logic nodes in the "
-            "Logic tab pick this socket by its ID number.")
+            "An IO is a cable plug or an item slot on your item. Logic nodes "
+            "in the Logic tab pick it by its ID number.")
         intro.setObjectName("detailHint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -818,8 +853,15 @@ class FeaturesDialog(QDialog):
         id_edit.setValidator(QIntValidator(1, 999999, id_edit))
         id_edit.setPlaceholderText(str(index + 1))
         id_edit.setToolTip(
-            "A number (1, 2, 3...) that logic nodes use to find this socket.")
+            "A number (1, 2, 3...) that logic nodes use to find this IO.")
         form.addRow("IO ID", id_edit)
+        slot_combo = QComboBox()
+        for name, entry in core.IO_SLOT_TYPES.items():
+            slot_combo.addItem(entry["label"], name)
+        slot_combo.setCurrentIndex(max(0, slot_combo.findData(io.type)))
+        slot_combo.setToolTip(
+            "What this IO is: a power cable plug, or an item slot of a size.")
+        form.addRow("Slot Type", slot_combo)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
@@ -842,13 +884,13 @@ class FeaturesDialog(QDialog):
         buttons.accepted.connect(save_io)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        return dialog, id_edit
+        return dialog, id_edit, slot_combo
 
     def _open_edit_io(self, index):
         if not (0 <= index < len(self.canvas._ios)):
             return
         io = self.canvas._ios[index]
-        dialog, id_edit = self._build_edit_io_dialog(index)
+        dialog, id_edit, slot_combo = self._build_edit_io_dialog(index)
         result = dialog.exec()
         if result == 2:
             del self.canvas._ios[index]
@@ -860,6 +902,7 @@ class FeaturesDialog(QDialog):
         if result != QDialog.Accepted:
             return
         io.id = id_edit.text().strip() or str(index + 1)
+        io.type = str(slot_combo.currentData() or CABLE_PLUG)
         self.canvas._render()
         self.node_editor.set_ios(self.canvas.io_summaries())
 

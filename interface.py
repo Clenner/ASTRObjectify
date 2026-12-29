@@ -553,7 +553,9 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       seconds since the last frame) or <b>Timer</b> (runs the nodes after it
       every few seconds; type how many seconds in its box). Plug a <b>Text</b>
       into <b>On Use</b> to change the word USE, and a <b>Key</b> to change
-      which key or mouse button it waits for. The <b>IO</b> node uses the IO you
+      which key or mouse button it waits for. In the Model tab, <b>Edit IO</b>
+      chooses what each IO is: a <b>Cable Plug</b> or a <b>T1–T4</b> item
+      slot. The <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per
       second, and tells you how much is available. All cable plugs on one item
       share the same power. <b>Set Variable</b> saves a value under a name you

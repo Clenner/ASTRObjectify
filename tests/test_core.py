@@ -886,14 +886,43 @@ class KitBuildTests(WorkspaceCase):
             self.assertAlmostEqual(got, wanted)
         self.assertEqual(plug["rotation"], [90, 0, 0])
 
+    def test_an_io_slot_type_picks_its_game_slot_class(self):
+        asked = self.bodied({**self.LOOK, "size": 1, "connectors": [
+            [70, 0, 10, 0, 0, 0, "1", "t2"],
+            [70, 0, 10, 0, 0, 0, "2", "t4"],
+            [70, 0, 10, 0, 0, 0, "3", "cable_plug"]]})
+        slots = asked["bp-add-child-slots"]["slots"][1:]
+        self.assertEqual(
+            [slot["slot_class"] for slot in slots],
+            ["/Game/Slots/ChassisSlots/ChassisSlot_Tier2",
+             "/Game/Slots/ChassisSlots/XLChassisSlot",
+             "/Game/Slots/PowerSlot_StreamingCable"])
+        self.assertTrue(all(slot.get("variable") for slot in slots))
+
+    def test_every_io_slot_type_has_a_label_and_a_game_slot(self):
+        for name, entry in core.IO_SLOT_TYPES.items():
+            with self.subTest(name):
+                self.assertTrue(entry["label"])
+                self.assertTrue(entry["slot_class"].startswith("/Game/Slots/"))
+        self.assertEqual(
+            list(core.IO_SLOT_TYPES),
+            ["cable_plug", "t1", "t2", "t3", "t4"])
+        self.assertFalse(core.IO_SLOT_TYPES["cable_plug"]["storage"])
+        self.assertTrue(core.IO_SLOT_TYPES["t2"]["storage"])
+        self.assertEqual(core.io_slot_class("t3"),
+                         "/Game/Slots/ChassisSlots/LargeChassisSlot")
+        self.assertEqual(core.io_slot_class("take"),
+                         "/Game/Slots/PowerSlot_StreamingCable")
+
     def test_plugs_on_your_own_model_go_where_unreal_puts_the_model(self):
         # Unreal mirrors .obj files: (x, y, z) becomes (x, -y, z).
-        (point, rotation, _id), = core._connector_slot_specs(
+        (point, rotation, _id, _type), = core._connector_slot_specs(
             "C:/m.obj", [[1, 2, 3, 10, 20, 30, "1"]])
         self.assertEqual((point, rotation), ((1, -2, 3), (10, -20, -30)))
-        (point, rotation, _id), = core._connector_slot_specs(
-            "C:/m.fbx", [[1, 2, 3, 10, 20, 30, "1"]])
-        self.assertEqual((point, rotation), ((1, 2, 3), (10, 20, 30)))
+        (point, rotation, _id, _type), = core._connector_slot_specs(
+            "C:/m.fbx", [[1, 2, 3, 10, 20, 30, "1", "t2"]])
+        self.assertEqual((point, rotation, _type), ((1, 2, 3), (10, 20, 30),
+                                                    "t2"))
 
     def test_models_unreal_exports_stand_upright(self):
         # Its .obj files are written as X, Z, Y.
