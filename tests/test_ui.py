@@ -17,10 +17,11 @@ from PySide6.QtGui import (QColor, QContextMenuEvent, QPainter,  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit,
-                               QListWidget, QMenu)
+                               QListWidget, QMenu, QPushButton)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
+import itembuilder  # noqa: E402
 import modelview  # noqa: E402
 import nodegraph  # noqa: E402
 import slotdesigner  # noqa: E402
@@ -864,6 +865,50 @@ class WindowTests(unittest.TestCase):
 
     def labels(self, menu):
         return [action.text() for action in menu.actions()]
+
+    def test_the_mission_icon_chooser_is_the_same_picker_as_add_item(self):
+        self.window.open_mod_workspace(self.workspace)
+        icons = [{"name": "Rocket", "path": "/Game/UI/Icons/Rocket/Rocket"},
+                 {"name": "Beacon", "path": "/Game/UI/Icons/Beacon/Beacon"}]
+        seen = {}
+
+        def fake_pick(title, entries, current="", parent=None):
+            seen["calls"] = seen.get("calls", 0) + 1
+            seen["title"] = title
+            seen["entries"] = list(entries)
+            seen["current"] = current
+            return "/Game/UI/Icons/Beacon/Beacon"
+
+        def run(dialog):
+            if dialog.windowTitle() == "Missions":
+                button = next(b for b in dialog.findChildren(QPushButton)
+                              if b.text() == "Choose...")
+                button.click()
+                seen["icon"] = next(
+                    edit.text() for edit in dialog.findChildren(QLineEdit)
+                    if edit.placeholderText().startswith("/Game/..."))
+            return QDialog.Rejected
+
+        mission = {"id": "M1", "title": "First", "icon": "",
+                   "description": "", "category": "Crafting",
+                   "priority": 1000, "dependencies": [], "tasks": [],
+                   "rewards": []}
+        with mock.patch.object(core, "read_mission_plan",
+                               return_value={"missions": [mission]}), \
+                mock.patch.object(core, "list_mission_icons",
+                                  return_value=icons), \
+                mock.patch.object(itembuilder, "pick", fake_pick), \
+                mock.patch.object(QDialog, "exec", run):
+            self.window.edit_missions()
+        self.assertEqual(seen.get("calls"), 1)
+        self.assertEqual(seen["title"], "Pick an Icon")
+        self.assertEqual(seen["current"], "")
+        self.assertEqual(seen["entries"], [
+            {"name": "Beacon", "value": "/Game/UI/Icons/Beacon/Beacon",
+             "picture": "/Game/UI/Icons/Beacon/Beacon"},
+            {"name": "Rocket", "value": "/Game/UI/Icons/Rocket/Rocket",
+             "picture": "/Game/UI/Icons/Rocket/Rocket"}])
+        self.assertEqual(seen["icon"], "/Game/UI/Icons/Beacon/Beacon")
 
     def test_locate_actions_live_in_the_file_menu(self):
         wanted = {"Locate Game Folder...", "Locate Unreal Engine..."}

@@ -50,6 +50,12 @@ class RuleListTests(unittest.TestCase):
         for rule_id in ("MissionsEnabled", "MissionsInCreative"):
             self.assertEqual(by_id[rule_id]["kind"], "bool")
 
+    def test_rules_custom_games_already_covers_are_gone(self):
+        ids = {entry["id"] for entry in gamerules.GAMERULES}
+        self.assertFalse(ids & {"TerrainToolStrength", "TerrainToolSize",
+                                "ResearchMaxSpeed"})
+        self.assertIn("ShredderPowerTime", ids)
+
 
 class RuleWritingTests(unittest.TestCase):
     def setUp(self):
@@ -110,9 +116,15 @@ class RuleWritingTests(unittest.TestCase):
                 self.assertIsNotNone(
                     gamerules.read_gamerule(self.workspace, entry["id"]))
 
-    def test_mission_switches_start_on_and_are_remembered(self):
+    def test_mission_switches_start_like_vanilla_and_are_remembered(self):
         self.assertTrue(gamerules.read_gamerule(self.workspace,
                                                 "MissionsEnabled"))
+        self.assertFalse(gamerules.read_gamerule(self.workspace,
+                                                 "MissionsInCreative"))
+        with mock.patch.object(core, "apply_mission_gamerules",
+                               return_value=[]) as apply:
+            gamerules.set_gamerule(self.workspace, "MissionsInCreative", True)
+        apply.assert_called_once_with(self.workspace, True, True)
         self.assertTrue(gamerules.read_gamerule(self.workspace,
                                                 "MissionsInCreative"))
         with mock.patch.object(core, "apply_mission_gamerules",
@@ -121,8 +133,13 @@ class RuleWritingTests(unittest.TestCase):
         apply.assert_called_once_with(self.workspace, False, True)
         self.assertFalse(gamerules.read_gamerule(self.workspace,
                                                  "MissionsEnabled"))
-        self.assertTrue(gamerules.read_gamerule(self.workspace,
-                                                "MissionsInCreative"))
+
+    def test_missions_on_and_not_in_creative_need_no_mission_patch(self):
+        calls = []
+        with mock.patch.object(core, "_aoytrade_json",
+                               lambda *a, **k: calls.append(a)):
+            touched = core.apply_mission_gamerules(self.workspace)
+        self.assertEqual((touched, calls), ([], []))
 
     def test_mission_rules_patch_the_game_modes_and_undo_that(self):
         game = self.root / "local" / "Astro-WindowsNoEditor"
@@ -146,7 +163,7 @@ class RuleWritingTests(unittest.TestCase):
         with patches[0], mock.patch.object(core, "_aoytrade_json", helper):
             self.addCleanup(core.revert_workspace_editor, self.workspace,
                             "gamerules", self.root)
-            touched = core.apply_mission_gamerules(self.workspace, False,
+            touched = core.apply_mission_gamerules(self.workspace, True,
                                                    True, self.root)
             self.assertEqual(touched, [rel])
             self.assertEqual(calls[0][0], "bp-add-function")
@@ -157,7 +174,7 @@ class RuleWritingTests(unittest.TestCase):
                 core.read_workspace_editors(self.workspace).get("gamerules"),
                 [rel])
             calls.clear()
-            again = core.apply_mission_gamerules(self.workspace, True, True,
+            again = core.apply_mission_gamerules(self.workspace, True, False,
                                                  self.root)
         self.assertEqual(again, [])
         self.assertEqual(calls, [])

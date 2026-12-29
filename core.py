@@ -8361,15 +8361,16 @@ MISSION_GAMERULE_TARGETS = (
 
 
 def apply_mission_gamerules(workspace_path, enabled: bool = True,
-                            in_creative: bool = True,
+                            in_creative: bool = False,
                             root: str | Path | None = None) -> list[str]:
     """Turn missions on or off by teaching the game modes to set the flag.
 
     The mission manager is a native class with no asset to edit, so the game
     mode blueprints get a small tick function that sets ``bMissionsDisabled``
     on it: always when missions are off, or while creative mode is on when
-    they are not allowed there. With both switches at their defaults the
-    staged game mode files are removed again so the game's own files stay.
+    they are not allowed there. With both switches at their vanilla defaults
+    (missions on, not in creative) the staged game mode files are removed
+    again so the game's own files stay.
     """
     import tempfile
     workspace = _resolve_workspace(workspace_path, root)
@@ -8378,7 +8379,7 @@ def apply_mission_gamerules(workspace_path, enabled: bool = True,
     if not package_name:
         return []
     package = (workspace / package_name).resolve()
-    whole_default = bool(enabled) and bool(in_creative)
+    whole_default = bool(enabled) and not bool(in_creative)
     touched: list[str] = []
     removed: list[str] = []
     for rel in MISSION_GAMERULE_TARGETS:

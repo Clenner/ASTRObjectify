@@ -91,18 +91,6 @@ GAMERULES = [
         "targets": [(RESEARCH_MODULE, "Research.ResearchPowerRequired")],
     },
     {
-        "id": "ResearchMaxSpeed",
-        "group": "Printers & Research",
-        "label": "Research Max Speed",
-        "kind": "float",
-        "min": 0.01,
-        "max": 100.0,
-        "help": "The most research speed a well-powered research module can "
-                "reach. Vanilla is 2.",
-        "targets": [(RESEARCH_MODULE,
-                     "Research.MaximumResearchRateMutliplier")],
-    },
-    {
         "id": "ResearchMaxPower",
         "group": "Printers & Research",
         "label": "Research Max Power",
@@ -242,31 +230,6 @@ GAMERULES = [
 
     # ---- Tools & Shredder ----------------------------------------------
     {
-        "id": "TerrainToolStrength",
-        "group": "Tools & Shredder",
-        "label": "Terrain Tool Power",
-        "kind": "float",
-        "min": 0.1,
-        "max": 10000.0,
-        "help": "How strong the terrain tool is. Vanilla is 50.",
-        "targets": [
-            (DESIGN_ASTRO, "Default__DesignAstro_C.MaxToolStrength"),
-        ],
-    },
-    {
-        "id": "TerrainToolSize",
-        "group": "Tools & Shredder",
-        "label": "Terrain Tool Size",
-        "kind": "float",
-        "min": 1.0,
-        "max": 100000.0,
-        "help": "The biggest brush size of the terrain tool. Vanilla is "
-                "3000.",
-        "targets": [
-            (DESIGN_ASTRO, "Default__DesignAstro_C.MaxToolSize"),
-        ],
-    },
-    {
         "id": "ShredderPowerTime",
         "group": "Tools & Shredder",
         "label": "Shredder Time",
@@ -336,9 +299,10 @@ GAMERULES = [
         "label": "Missions In Creative",
         "kind": "bool",
         "store": "state",
-        "default": True,
-        "help": "When off, missions are turned off while creative mode is on. "
-                "Vanilla is on.",
+        "default": False,
+        "help": "When on, missions are still given while creative mode is "
+                "on. Vanilla is off: creative mode normally turns missions "
+                "off.",
         "targets": [],
     },
 ]
@@ -381,7 +345,7 @@ def mission_switches(workspace) -> tuple[bool, bool]:
     enabled = data.get("MissionsEnabled")
     creative = data.get("MissionsInCreative")
     return (True if enabled is None else bool(enabled),
-            True if creative is None else bool(creative))
+            False if creative is None else bool(creative))
 
 
 def _coerce(entry: dict, value):

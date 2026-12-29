@@ -105,15 +105,16 @@
   them gives the same result. Items with IO connectors automatically get a power
   component so cables join them to the power network.
 - **Previews** &mdash; model and icon pickers show the game's own pictures, and
-  the Add Item window previews the chosen model and icon live. Advanced &rarr;
-  Render All Previews gets every catalog picture and model ready ahead of time
-  (AOY also prepares them as you browse).
+  the Add Item window previews the chosen model and icon live. Every icon
+  choice (items and mission symbols) uses the same searchable picture picker.
+  Advanced &rarr; Render All Previews gets every catalog picture and model ready
+  ahead of time (AOY also prepares them as you browse).
 - **Gamerules** &mdash; Registry &rarr; Gamerule Editor changes how the game
-  plays: printer and research speed, oxygen tank capacity, tether range and
+  plays: printer and research power, oxygen tank capacity, tether range and
   leash, safe zone size, rover and rail train limits, rover trains and tow
-  boost, terrain tool power and size, shredder speed and launch force, wind
-  power threshold, and switches for missions on and off (including in creative
-  mode).
+  boost, shredder speed and launch force, wind power threshold, and switches
+  for missions on and off (missions in creative are off by default, like
+  vanilla).
 - **Slot types** &mdash; IOs can be cable plugs or T1–T4 item slots. Advanced
   &rarr; Add Slot Type... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat

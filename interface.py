@@ -4437,21 +4437,14 @@ class AOYWindow(QMainWindow):
                 QMessageBox.information(dialog, "Choose Icon",
                                         "No game icons were found.")
                 return
-            picker_dialog = QDialog(dialog)
-            picker_dialog.setWindowTitle("Choose Mission Icon")
-            picker_dialog.setMinimumWidth(520)
-            picker_layout = QVBoxLayout(picker_dialog)
-            icon_picker = QComboBox()
-            for icon in icons:
-                icon_picker.addItem(icon["name"], icon["path"])
-            picker_layout.addWidget(icon_picker)
-            picker_buttons = QDialogButtonBox(
-                QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            picker_layout.addWidget(picker_buttons)
-            picker_buttons.accepted.connect(picker_dialog.accept)
-            picker_buttons.rejected.connect(picker_dialog.reject)
-            if picker_dialog.exec() == QDialog.Accepted:
-                icon_edit.setText(str(icon_picker.currentData() or ""))
+            entries = sorted(
+                ({"name": icon["name"], "value": icon["path"],
+                  "picture": icon["path"]} for icon in icons),
+                key=lambda entry: entry["name"].casefold())
+            chosen = itembuilder.pick("Pick an Icon", entries,
+                                      icon_edit.text().strip(), dialog)
+            if chosen is not None:
+                icon_edit.setText(chosen)
 
         def choose_dependencies() -> None:
             index = current.get("index", -1)
