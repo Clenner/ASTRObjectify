@@ -99,6 +99,21 @@ class CatalogWindowTests(unittest.TestCase):
         self.assertEqual(self.window.cost.value(), 7)
         self.assertIsNone(self.window.pages[1]["places"][0]["items"][0]["cost"])
 
+    def test_an_item_is_free_or_has_a_price(self):
+        self.pick("Lamp")
+        self.assertFalse(self.window.free.isChecked())
+        self.window.free.setChecked(True)
+        self.assertEqual(self.window.item["cost"], 0)
+        self.assertFalse(self.window.cost.isEnabled())
+        self.window.free.setChecked(False)
+        self.assertEqual(self.window.item["cost"], 1000)
+        self.assertTrue(self.window.cost.isEnabled())
+        self.window.set_costs([self.window.item], 0)
+        self.assertTrue(self.window.free.isChecked())
+        self.pick("Z")
+        self.assertFalse(self.window.free.isEnabled())
+        self.assertIn("Creative", self.window.cost.text())
+
     def test_it_knows_when_something_changed(self):
         self.assertFalse(self.window.changed())
         self.pick("B")

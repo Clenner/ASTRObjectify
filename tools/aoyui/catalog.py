@@ -102,12 +102,15 @@ class CatalogWindow(QDialog):
         extra.addWidget(self.whole)
         extra.addStretch(1)
         extra.addWidget(QLabel("Unlock cost:"))
+        self.free = QCheckBox("Free")
+        self.free.toggled.connect(
+            lambda free: self.set_costs([self.item], 0 if free else 1000))
+        extra.addWidget(self.free)
         self.cost = QSpinBox()
         self.cost.setRange(0, MOST)
         self.cost.setSingleStep(100)
         self.cost.setGroupSeparatorShown(True)
         self.cost.setSuffix(" bytes")
-        self.cost.setSpecialValueText("Free")
         self.cost.valueChanged.connect(self._cost_typed)
         extra.addWidget(self.cost)
         self.many = QPushButton("Set Many...")
@@ -204,7 +207,7 @@ class CatalogWindow(QDialog):
     def _show_choices(self) -> None:
         place, rows, whole = self._place(), self._rows(), self.whole.isChecked()
         for button in (self.left, self.right, self.up, self.down, self.own_row,
-                       self.to_page, self.cost, self.whole):
+                       self.to_page, self.cost, self.free, self.whole):
             button.setEnabled(place is not None)
         self.title.setText(self.item["name"] if self.item else "")
         if place is None:
@@ -215,14 +218,18 @@ class CatalogWindow(QDialog):
         self.up.setEnabled(place is not rows[0])
         self.down.setEnabled(place is not rows[-1])
         self.own_row.setEnabled(not whole and len(seen) > 1)
+        cost = self.item["cost"]
+        self.free.blockSignals(True)
+        self.free.setEnabled(cost is not None)
+        self.free.setChecked(cost == 0)
+        self.free.blockSignals(False)
         self.cost.blockSignals(True)
-        self.cost.setEnabled(self.item["cost"] is not None)
-        self.cost.setSpecialValueText(
-            "Free" if self.cost.isEnabled() else "Not used")
+        self.cost.setEnabled(bool(cost))
+        self.cost.setSpecialValueText("" if cost == 0 else "Creative only")
         self.cost.setValue(self.item["cost"] or 0)
         self.cost.blockSignals(False)
-        self.cost.setToolTip("" if self.cost.isEnabled() else
-                             "This item has no unlock cost to change")
+        self.cost.setToolTip("Only in Creative Mode, where nothing needs "
+                             "unlocking" if cost is None else "")
 
     def select(self, item: dict, _checked: bool = False) -> None:
         self.item = item

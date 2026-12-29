@@ -249,7 +249,10 @@ class CatalogEditorTests(WorkspaceCase):
                 "asset_rel": core._game_rel_for_package(package),
                 "custom": name == "Lamp", "category": page, "icon_path": "",
                 "base_item": base and f"/Game/{base}/{base}",
-                "category_sequence": seq, "variation_sequence": var})
+                "category_sequence": seq, "variation_sequence": var,
+                "unlock_cost": 0 if name == "Lamp" else 500,
+                "creative_only": name == "B",
+                "variant_side": "right" if base else "left"})
         self.data = {"items": self.items, "categories": [
             {"path": self.BAG, "label": "Bag"}, {"path": self.LAB, "label": "Lab"},
             {"path": "/Game/Pages/ItemCategory_All/ItemCategory_All",
@@ -257,8 +260,6 @@ class CatalogEditorTests(WorkspaceCase):
 
     def load(self, listed="ABCXYZ"):
         with mock.patch.object(core, "item_editor_data", return_value=self.data), \
-                mock.patch.object(core, "list_catalog_costs", return_value=[
-                    {"item_path": "/Game/A", "cost": 500}]), \
                 mock.patch.object(core, "_listed_items", return_value={
                     "/Game/" + name for name in listed}):
             pages = core.read_catalog(self.workspace, self.root)
@@ -305,7 +306,7 @@ class CatalogEditorTests(WorkspaceCase):
         second["items"].append(first["items"].pop(1))
         written = self.save(pages)
         self.assertEqual(written["B"], {
-            "base_item": "/Game/X/X", "category": None,
+            "base_item": "/Game/X/X", "category": None, "side": "right",
             "category_sequence": 4, "variation_sequence": 2})
         self.assertEqual(set(written) - {"Lamp_IT"}, {"B"})
         self.assertEqual(self.touched, ["Astro/Content/B.uasset"])
@@ -317,7 +318,7 @@ class CatalogEditorTests(WorkspaceCase):
         written = self.save(pages)
         self.assertEqual(written["B"], {
             "base_item": None, "category": self.BAG,
-            "category_sequence": 1, "variation_sequence": 1})
+            "category_sequence": 1, "variation_sequence": 0})
         self.assertEqual(written["C"]["base_item"], "/Game/B/B")
         self.assertEqual((written["A"]["category"],
                           written["A"]["category_sequence"]), (self.LAB, 1))
@@ -339,7 +340,7 @@ class CatalogEditorTests(WorkspaceCase):
         pages[1]["places"][0]["items"].insert(0, lamp["items"][0])
         written = self.save(pages)
         self.assertEqual(written["Lamp_IT"]["base_item"], "/Game/Z/Z")
-        self.assertNotIn("base_item", written["Z"])
+        self.assertNotIn("Z", written)
         entry = core.read_item_plan(self.workspace, self.root)["items"][0]
         self.assertEqual(entry["spot"]["base_item"], "/Game/Z/Z")
         self.assertNotIn(entry["asset_rel"], self.touched)
@@ -375,6 +376,92 @@ class CatalogEditorTests(WorkspaceCase):
         self.assertEqual([(op["prop"], op["value"]) for op in self.costs],
                          [("UnlockCost", 0)])
         self.assertEqual(self.touched, ["Astro/Content/A.uasset"])
+
+    def test_your_own_item_can_have_a_price_and_keeps_it(self):
+        lamp = lambda pages: pages[2]["places"][0]["items"][0]  # noqa: E731
+        pages = self.load()
+        self.assertEqual(lamp(pages)["cost"], 0)
+        lamp(pages)["cost"] = 750
+        self.save(pages)
+        self.assertEqual([op["value"] for op in self.costs], [750])
+        self.assertEqual(self.touched, [])
+        entry = core.read_item_plan(self.workspace, self.root)["items"][0]
+        self.assertEqual(entry["unlock_cost"], 750)
+        # Building it again asks for the same price.
+        with mock.patch.object(core, "_kit_spec_from_changes",
+                               side_effect=OSError("stop")) as spec:
+            with self.assertRaisesRegex(OSError, "stop"):
+                core.update_custom_item(self.workspace, "Lamp", {}, self.root)
+        self.assertEqual(spec.call_args.args[0]["unlock_cost"], 750)
+
+    def test_reverting_the_catalog_makes_your_items_free_again(self):
+        plan = core.read_item_plan(self.workspace, self.root)
+        plan["items"][0]["unlock_cost"] = 750
+        core.write_item_plan(self.workspace, plan, self.root)
+        core.mark_workspace_editor(self.workspace, "catalog",
+                                   ["Astro/Content/A.uasset"], self.root)
+        with mock.patch.object(core, "apply_catalog_int_ops") as ops:
+            core.revert_workspace_editor(self.workspace, "catalog", self.root)
+        self.assertEqual(ops.call_args.args[0][0]["value"], 0)
+        entry = core.read_item_plan(self.workspace, self.root)["items"][0]
+        self.assertNotIn("unlock_cost", entry)
+
+    def test_a_row_reads_left_first_item_right_like_the_game(self):
+        a, b, c = self.items[:3]
+        a["variation_sequence"] = 9     # The first item's own is not used.
+        self.assertEqual(self.names(self.load())["Bag"][0], ["A", "B", "C"])
+        b["variant_side"] = c["variant_side"] = "left"
+        self.assertEqual(self.names(self.load())["Bag"][0], ["C", "B", "A"])
+        self.items.pop()
+        self.assertEqual(self.save(self.load()), {})
+
+    def test_your_item_between_the_games_lands_right_of_the_first(self):
+        pages = self.load()
+        lamp = pages[2]["places"].pop()["items"][0]
+        pages[0]["places"][0]["items"].insert(1, lamp)
+        written = self.save(pages)
+        self.assertEqual((written["Lamp_IT"]["side"],
+                          written["Lamp_IT"]["variation_sequence"]),
+                         ("right", 1))
+        self.assertEqual((written["B"], written["C"]), (
+            {"variation_sequence": 2}, {"variation_sequence": 3}))
+
+    def test_your_item_before_the_first_goes_to_its_left(self):
+        pages = self.load()
+        lamp = pages[2]["places"].pop()["items"][0]
+        pages[1]["places"][0]["items"].insert(0, lamp)
+        written = self.save(pages)
+        self.assertEqual((written["Lamp_IT"]["side"],
+                          written["Lamp_IT"]["variation_sequence"]), ("left", 1))
+        self.assertEqual(set(written), {"Lamp_IT"})
+
+    def test_a_game_item_moved_to_the_front_becomes_the_first(self):
+        pages = self.load()
+        items = pages[0]["places"][0]["items"]
+        items.insert(0, items.pop(1))
+        written = self.save(pages)
+        self.assertIsNone(written["B"]["base_item"])
+        self.assertEqual(written["A"]["base_item"], "/Game/B/B")
+        self.assertEqual([written[n]["side"] for n in "AC"], ["right"] * 2)
+        self.assertLess(written["A"]["variation_sequence"],
+                        written["C"].get("variation_sequence", 2))
+
+    def test_an_item_moved_before_this_fix_is_put_right(self):
+        lamp = self.items[-1]
+        lamp.update(base_item="/Game/A/A", variation_sequence=2,
+                    variant_side="left")
+        self.items[2]["variation_sequence"] = 3
+        plan = core.read_item_plan(self.workspace, self.root)
+        spot = {"base_item": "/Game/A/A", "category": None,
+                "category_sequence": 1, "variation_sequence": 2}
+        plan["items"][0]["spot"] = spot
+        core.write_item_plan(self.workspace, plan, self.root)
+        pages = self.load()
+        self.assertEqual(self.names(pages)["Bag"][0], ["A", "B", "Lamp", "C"])
+        self.assertEqual(self.save(pages)["Lamp_IT"]["side"], "right")
+        with mock.patch.object(core, "_write_item_settings") as write:
+            core._write_spot(self.workspace, plan["items"][0], spot, self.root)
+        self.assertEqual(write.call_args.args[1]["side"], "right")
 
     def test_editing_an_item_keeps_the_place_it_was_moved_to(self):
         spot = {"base_item": "/Game/Z/Z", "category": None,
@@ -440,7 +527,8 @@ class MovePrinterItemTests(WorkspaceCase):
                      self.item("/Game/B", 2, "/Game/X", True)))
         self.assertEqual(written, {"B": {
             "base_item": "/Game/X/X", "category": None,
-            "category_sequence": 2, "variation_sequence": 2}})
+            "category_sequence": 2, "variation_sequence": 2,
+            "side": "right"}})
         self.assertEqual(self.touched, ["Astro/Content/B.uasset"])
 
     def test_the_rest_stay_when_the_first_item_moves_away(self):

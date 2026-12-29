@@ -420,6 +420,11 @@ if (command == "item-scan")
         string meshPath = "", meshName = "";
         string baseItemPath = "", baseItemName = "";
         int categorySeq = 0, variationSeq = 0;
+        // The game's own price for an item that doesn't write one.
+        int unlockCost = 1000;
+        bool creativeOnly = false;
+        // Which side of its row's first item it is on: Pioneer is left.
+        string variantSide = "left";
         if (catalog?.Data != null)
         {
             foreach (var prop in catalog.Data)
@@ -440,6 +445,13 @@ if (command == "item-scan")
                     hasVariationSeq = true;
                     variationSeq = vs.Value;
                 }
+                else if (propName == "UnlockCost" && prop is IntPropertyData uc)
+                    unlockCost = uc.Value;
+                else if (propName == "VariantType" && prop is EnumPropertyData vt
+                         && vt.Value?.ToString().EndsWith("::Engineer") == true)
+                    variantSide = "right";
+                else if (propName == "bIsCreativeModeOnly" && prop is BoolPropertyData co)
+                    creativeOnly = co.Value;
                 else if (propName == "CatalogMesh" && prop is ObjectPropertyData cm)
                 {
                     hasMesh = true;
@@ -478,6 +490,9 @@ if (command == "item-scan")
             category_sequence = categorySeq,
             has_variation_sequence = hasVariationSeq,
             variation_sequence = variationSeq,
+            unlock_cost = unlockCost,
+            creative_only = creativeOnly,
+            variant_side = variantSide,
             has_catalog_mesh = hasMesh,
             catalog_mesh = meshPath,
             catalog_mesh_name = meshName,
@@ -4379,6 +4394,20 @@ if (command == "item-set")
                 ? new FPackageIndex(0)
                 : EnsureBlueprintClassImport(asset, baseItem);
             SetBool(catalogExport, "bIsBaseItem", baseItem == null);
+        }
+        if (settings.TryGetProperty("side", out var sideEl))
+        {
+            if (FindItemProp(catalogExport, "VariantType")
+                is not EnumPropertyData sideProp)
+            {
+                asset.AddNameReference(new FString("EnumProperty"));
+                sideProp = new EnumPropertyData(new FName(asset, "VariantType"));
+                catalogExport.Data.Add(sideProp);
+            }
+            sideProp.EnumType = new FName(asset, "EItemVariantType");
+            sideProp.Value = new FName(asset, "EItemVariantType::"
+                + (sideEl.GetString() == "left" ? "Pioneer" : "Engineer"));
+            changed = true;
         }
         if (settings.TryGetProperty("category_sequence", out var categorySeqEl)
             && categorySeqEl.TryGetInt32(out int categorySeq))

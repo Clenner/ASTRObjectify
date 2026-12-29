@@ -138,7 +138,7 @@ class HelperMemoryTests(unittest.TestCase):
 
 class WarmUpTests(unittest.TestCase):
     READERS = ("item_editor_data", "list_item_types", "resource_trade_items",
-               "recipe_usage_index", "list_catalog_costs",
+               "recipe_usage_index",
                "list_research_items", "list_generators", "list_power_devices",
                "list_canister_capacities", "list_tappable_plants")
 

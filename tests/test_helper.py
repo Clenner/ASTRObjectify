@@ -1,4 +1,5 @@
 """Runs the real AOYTrade helper on an item Unreal cooked."""
+import json
 import shutil
 import sys
 import tempfile
@@ -71,6 +72,24 @@ class BuiltItemTests(unittest.TestCase):
                       {"from": [4, "value"], "to": [3, "amount"]}]},
             [[0, 0, 1, 0, 0, 0, "1"]])
         self.assertIn(b"AOYPower", names)
+
+    def test_the_side_and_price_of_an_item_can_be_read_back(self):
+        lamp = self.folder / "Lamp_IT.uasset"
+        core._write_item_settings(lamp, {"side": "right"})
+        core.apply_catalog_int_ops([{"file": str(lamp), "export": "*",
+                                     "prop": "UnlockCost", "value": 750}])
+        listing = self.folder / "list.json"
+
+        def read():
+            listing.write_text(json.dumps([str(lamp)]), encoding="utf-8")
+            item = core._aoytrade_json("item-scan", self.folder, listing)[
+                "items"][0]
+            return item["variant_side"], item["unlock_cost"]
+        self.assertEqual(read(), ("right", 750))
+        core._write_item_settings(lamp, {"side": "left"})
+        self.assertEqual(read(), ("left", 750))
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
 
     def test_a_box_the_game_cannot_read_is_not_exported(self):
         items = self.folder / "Astro/Content/Mods/AOY/M"
