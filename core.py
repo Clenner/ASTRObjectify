@@ -5007,8 +5007,9 @@ def _io_type_of(io_type) -> str:
 
 def _connector_slot_specs(
         mesh_hint: str,
-        connectors) -> list[tuple[tuple[float, float, float],
-                                  tuple[float, float, float], str, str]]:
+        connectors, slot_types=None) -> list[tuple[tuple[float, float, float],
+                                                   tuple[float, float, float],
+                                                   str, str]]:
     """IO points/rotations converted into the imported mesh's local space.
 
     The preview reads an .obj file verbatim, but Unreal's OBJ importer mirrors
@@ -5033,7 +5034,13 @@ def _connector_slot_specs(
         io_id = str(item[6]) if len(item) > 6 and isinstance(item[6], str) else ""
         io_type = "cable_plug"
         if len(item) > 7 and isinstance(item[7], str):
-            io_type = _io_type_of(item[7])
+            raw_type = item[7].strip().lower()
+            custom = {str(entry.get("id") or "")
+                      for entry in slot_types or ()}
+            if raw_type in IO_SLOT_TYPES or raw_type in custom:
+                io_type = raw_type
+            elif raw_type not in ("", "take", "output"):
+                io_type = "cable_plug"
         if is_obj:
             y = -y
             rotation = (rotation[0], -rotation[1], -rotation[2])
@@ -5057,6 +5064,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         raise ValueError(f"A custom item named {name} already exists.")
 
     spec = _kit_spec_from_changes(changes, name)
+    spec["slot_types"] = list_slot_types(workspace, root)
     surface_base = str(spec.get("surface_source") or "").strip()
     paint = changes.get("paint") or []
     if paint:
@@ -5144,6 +5152,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     }
     class_name = str(entry.get("class_name") or item_id)
     spec = _kit_spec_from_changes(merged, class_name)
+    spec["slot_types"] = list_slot_types(workspace, root)
     old_baked = _paint_baked_path(workspace, class_name)
     requested_surface = str(merged.get("surface_source") or "").strip()
     if _is_paint_baked_path(workspace, class_name, requested_surface):
@@ -7284,12 +7293,14 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
     slots = [{"name": ITEM_BASE, "slot_class": ITEM_SIZES[size][2],
               "location": [0, 0, 0], "rotation": [0, 0, 180],
               "variable": True}]
+    slot_types = spec.get("slot_types") or []
     for index, (point, rotation, io_id, io_type) in enumerate(
             _connector_slot_specs(
-                spec.get("mesh_source") or mesh, spec.get("connectors"))):
+                spec.get("mesh_source") or mesh, spec.get("connectors"),
+                slot_types)):
         slots.append({
             "name": _io_slot_name(io_id, index),
-            "slot_class": io_slot_class(io_type),
+            "slot_class": io_slot_class(io_type, slot_types),
             "variable": True,
             "location": [v * scale + o for v, o in zip(point, offset)],
             "rotation": list(rotation)})

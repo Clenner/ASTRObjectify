@@ -899,6 +899,20 @@ class KitBuildTests(WorkspaceCase):
              "/Game/Slots/PowerSlot_StreamingCable"])
         self.assertTrue(all(slot.get("variable") for slot in slots))
 
+    def test_a_custom_slot_type_uses_the_generic_game_slot(self):
+        asked = self.bodied({**self.LOOK, "size": 1,
+                             "slot_types": [{"id": "twin_port",
+                                             "name": "Twin Port"}],
+                             "connectors": [
+                                 [70, 0, 10, 0, 0, 0, "1", "twin_port"],
+                                 [70, 0, 10, 0, 0, 0, "2", "t2"]]})
+        slots = asked["bp-add-child-slots"]["slots"][1:]
+        self.assertEqual(
+            [slot["slot_class"] for slot in slots],
+            ["/Game/Slots/Any_Slot",
+             "/Game/Slots/ChassisSlots/ChassisSlot_Tier2"])
+        self.assertEqual([slot["name"] for slot in slots], ["IO1", "IO2"])
+
     def test_every_io_slot_type_has_a_label_and_a_game_slot(self):
         for name, entry in core.IO_SLOT_TYPES.items():
             with self.subTest(name):
