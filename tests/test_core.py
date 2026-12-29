@@ -679,6 +679,65 @@ class KitBuildTests(WorkspaceCase):
                                        "result.json")
         self.assertIn("imp('C:/tile.png', 'LampBadge')", script)
 
+    def test_updating_aoy_while_it_is_open_does_not_break_a_build(self):
+        # The file on disk no longer matches the code that is running.
+        with mock.patch("inspect.getsource", return_value="    oops(:"):
+            script = core._kit_item_script(
+                "/Game/Mods/AOY/Mod", "Lamp",
+                {"mesh_object": "/Game/Models/Lamp"}, "result.json")
+        compile(script, "build_item.py", "exec")
+
+    def test_a_broken_script_stops_before_unreal_opens(self):
+        script = self.root / "build.py"
+        script.write_text("try:\nx = 1\n", encoding="utf-8")
+        with mock.patch.object(core, "_run") as run:
+            with self.assertRaisesRegex(OSError, "Reopen AOY"):
+                core._run_in_unreal("UE4Editor-Cmd.exe", "Astro.uproject",
+                                    script, 60)
+        run.assert_not_called()
+
+    def test_a_build_only_cooks_the_items_own_files(self):
+        project = self.root / "Kit" / "Astro.uproject"
+        made = project.parent / "Content/Mods/AOY/M"
+        made.mkdir(parents=True)
+        for name in ("Lamp_BP", "Lamp_IT", "LampBody", "Other_BP"):
+            (made / f"{name}.uasset").write_bytes(b"")
+        asked = []
+
+        def run(command, _timeout=None):
+            asked.append(command)
+            return mock.Mock(returncode=0, stdout="")
+
+        with mock.patch.object(core, "_run", side_effect=run), \
+                mock.patch.object(core, "_resolve_project",
+                                  return_value=project), \
+                mock.patch.object(core, "_resolve_editor", return_value="ue"):
+            folder = core._cook_kit_item(project, "/Game/Mods/AOY/M", "Lamp",
+                                         ["Lamp", "Other"],
+                                         self.root / "out", 60)
+        self.assertEqual(folder,
+                         self.root / "out/Astro/Content/Mods/AOY/M")
+        self.assertIn("-cooksinglepackagenorefs", asked[0])
+        cooked = next(a for a in asked[0] if a.startswith("-MAP="))[5:]
+        self.assertEqual(set(cooked.split("+")), {
+            f"/Game/Mods/AOY/M/{n}" for n in ("LampBody", "Lamp_BP", "Lamp_IT")})
+
+    def test_a_frozen_unreal_is_given_up_on_with_a_clear_message(self):
+        with self.assertRaisesRegex(OSError, "took too long"):
+            core._run([sys.executable, "-c", "import time; time.sleep(30)"],
+                      0.5)
+
+    def test_scripts_run_without_the_whole_editor_and_always_close_it(self):
+        script = self.root / "build.py"
+        script.write_text("import os\nos._exit(0)\n", encoding="utf-8")
+        with mock.patch.object(core, "_run") as run:
+            core._run_in_unreal("ue", "Astro.uproject", script, 60)
+        command = run.call_args.args[0]
+        self.assertIn("-run=pythonscript", command)
+        self.assertIn(f"-script={script.as_posix()}", command)
+        self.assertIn("TerminateProcess", script.read_text("utf-8"))
+        compile(script.read_text("utf-8"), "build.py", "exec")
+
     def test_the_square_behind_the_icon_reaches_the_build(self):
         spec = core._kit_spec_from_changes(
             {"square_icon_background": False}, "Lamp")

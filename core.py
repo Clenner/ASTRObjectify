@@ -4595,6 +4595,11 @@ def fit_model(origin, extent, size) -> dict:
             "offset": [-middle[0], -middle[1], z * scale - middle[2]]}
 
 
+# The same two functions for the script Unreal runs. Read once, right away:
+# AOY's own file can change while AOY is open.
+_SIZE_CODE = inspect.getsource(_item_size) + inspect.getsource(fit_model)
+
+
 def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     """Normalise UI create/edit changes into a kit build spec."""
     recipe = changes.get("recipe")
@@ -5802,8 +5807,39 @@ def _resolve_project(project_file: str | Path) -> Path:
 
 
 def _run(command: Sequence[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(command), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout, check=False)
+    try:
+        return subprocess.run(list(command), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"{Path(str(command[0])).stem} took too long and was "
+                      "stopped. Try again.") from exc
+
+
+def _run_in_unreal(editor, project, script: Path, timeout: int | None = None
+                   ) -> subprocess.CompletedProcess[str]:
+    """Run a Python script inside Unreal; the script itself closes Unreal."""
+    source = script.read_text(encoding="utf-8")
+    try:
+        compile(source, script.name, "exec")
+    except SyntaxError as exc:
+        # Unreal would skip the script and then stay open doing nothing.
+        raise OSError("AOY wrote a build script Unreal can't read "
+                      f"({exc}). Reopen AOY and try again.") from exc
+    if os.name == "nt":
+        # Unreal can freeze while it closes, long after the work is done.
+        script.write_text(
+            "import ctypes, os\n"
+            "os._exit = lambda code: ctypes.windll.kernel32.TerminateProcess("
+            "ctypes.c_void_p(-1), code)\n" + source, encoding="utf-8")
+    # This way Unreal skips its windows, which take most of a minute to load.
+    return _run([
+        str(editor), str(project), "-run=pythonscript",
+        f"-script={script.as_posix()}",
+        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
+        "-DisablePlugins=AssetGenerator,AssetDumper",
+        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
+    ], timeout)
 
 
 def cook_project(project_file: str | Path,
@@ -6025,14 +6061,7 @@ def import_png_as_texture(png_path: str | Path, name: str,
         handle.write(python)
         script = Path(handle.name)
     try:
-        command = [
-            str(editor), str(project),
-            f"-ExecCmds=py {script.as_posix()}",
-            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-            "-DisablePlugins=AssetGenerator,AssetDumper",
-            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-        ]
-        result = _run(command, timeout)
+        result = _run_in_unreal(editor, project, script, timeout)
     finally:
         script.unlink(missing_ok=True)
     if result.returncode != 0:
@@ -6164,14 +6193,7 @@ def import_mesh_as_static_mesh(mesh_path: str | Path, name: str,
         handle.write(python)
         script = Path(handle.name)
     try:
-        command = [
-            str(editor), str(project),
-            f"-ExecCmds=py {script.as_posix()}",
-            "-EnablePlugins=PythonScriptPlugin",
-            "-DisablePlugins=AssetGenerator,AssetDumper",
-            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-        ]
-        result = _run(command, timeout)
+        result = _run_in_unreal(editor, project, script, timeout)
     finally:
         script.unlink(missing_ok=True)
     if result.returncode != 0:
@@ -6487,9 +6509,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         bounds = spec.get("mesh_bounds")
         lines += [
             f"    ITEM_SIZES = {ITEM_SIZES!r}",
-            *("    " + line for line in (
-                inspect.getsource(_item_size)
-                + inspect.getsource(fit_model)).splitlines()),
+            *("    " + line for line in _SIZE_CODE.splitlines()),
             f"    bounds = {bounds!r}",
             "    if bounds is None:",
             "        around = mesh.get_bounds()",
@@ -6620,6 +6640,28 @@ def _own_cooked_files(cooked: list[Path], class_name: str,
             if own_file.match(path.stem) and path.stem not in others]
 
 
+def _cook_kit_item(project: Path, package: str, class_name: str,
+                   item_names: Sequence[str], out: Path,
+                   timeout: int | None = None) -> Path:
+    """Cook only one item's files into ``out``; returns their folder.
+
+    Unreal would otherwise cook the whole kit, over a thousand files.
+    """
+    rel = package[len("/Game/"):]
+    made = _own_cooked_files(
+        sorted((project.parent / "Content" / rel).glob("*.uasset")),
+        class_name, item_names)
+    cook = cook_project(project, cook_all=False, timeout=timeout, extra=[
+        "-cooksinglepackagenorefs",
+        "-MAP=" + "+".join(f"{package}/{file.stem}" for file in made),
+        f"-OutputDir={out.as_posix()}"])
+    if cook.returncode != 0:
+        detail = (cook.stdout or "").strip().splitlines()
+        message = detail[-1] if detail else f"exit code {cook.returncode}"
+        raise OSError(f"ModdingKit cook failed: {message}")
+    return out / project.stem / "Content" / rel
+
+
 def _apply_item_look(item_type: Path, spec: dict) -> None:
     """Point a cooked item at the game icon, model and page it should use.
 
@@ -6719,7 +6761,7 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
 
 def build_kit_item(workspace_path, class_name: str, spec: dict,
                    root: str | Path | None = None,
-                   timeout: int = 1800) -> dict:
+                   timeout: int = 300) -> dict:
     """Create a custom item as real PhysicalItem/ItemType blueprints.
 
     The assets are built in the Astroneer ModdingKit (which owns the game's
@@ -6754,14 +6796,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         script.write_text(_kit_item_script(package, class_name, spec,
                                            result_file.as_posix()),
                           encoding="utf-8")
-        command = [
-            str(editor), str(project),
-            f"-ExecCmds=py {script.as_posix()}",
-            "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-            "-DisablePlugins=AssetGenerator,AssetDumper",
-            "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-        ]
-        run = _run(command, timeout)
+        run = _run_in_unreal(editor, project, script, timeout)
         if not result_file.is_file():
             detail = (run.stdout or "").strip().splitlines()
             message = detail[-1] if detail else f"exit code {run.returncode}"
@@ -6773,47 +6808,33 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             print("kit trace:", problems)
         if not result.get("ok"):
             raise OSError(f"ModdingKit item build failed: {result.get('error')}")
+        rel = package[len("/Game/"):]
+        cooked_root = _cook_kit_item(
+            project, package, class_name,
+            [str(entry.get("class_name") or entry.get("id") or "")
+             for entry in read_item_plan(workspace, root)["items"]],
+            temp_root / "cooked", timeout)
+        cooked = sorted(p for p in cooked_root.glob("*") if p.is_file()) \
+            if cooked_root.is_dir() else []
+        if not cooked:
+            raise OSError("ModdingKit cooked no files for the custom item.")
+
+        _apply_item_look(cooked_root / f"{class_name}_IT.uasset", spec)
+        _add_item_body(cooked_root / f"{class_name}_BP.uasset", package,
+                       class_name, spec, root)
+
+        dest_rel = f"Astro/Content/{rel}"
+        dest_dir = mod_game_asset(workspace, dest_rel + "/" + cooked[0].name,
+                                  root).parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        staged = []
+        for source in cooked:
+            target = dest_dir / source.name
+            shutil.copy2(source, target)
+            staged.append(str(target))
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
-    rel = package[len("/Game/"):]
-    cooked_root = (project.parent / "Saved" / "Cooked" / "WindowsNoEditor"
-                   / project.stem / "Content" / rel)
-    # Remove stale cooked output so only the current item's files are staged.
-    shutil.rmtree(cooked_root, ignore_errors=True)
-    cook = cook_project(project, target_platform="WindowsNoEditor", cook_all=False,
-                        extra=[f"-CookPackages={package}"], timeout=timeout)
-    if cook.returncode != 0:
-        detail = (cook.stdout or "").strip().splitlines()
-        message = detail[-1] if detail else f"exit code {cook.returncode}"
-        raise OSError(f"ModdingKit cook failed: {message}")
-
-    cooked = sorted(p for p in cooked_root.glob("*") if p.is_file()) \
-        if cooked_root.is_dir() else []
-    # The cook command covers the whole mod package, so it also recooks every
-    # other item in the mod. Stage only this item's files; otherwise an earlier
-    # item's patched blueprint (connectors, power, logic) gets overwritten by
-    # its pristine freshly-cooked source.
-    cooked = _own_cooked_files(
-        cooked, class_name,
-        [str(entry.get("class_name") or entry.get("id") or "")
-         for entry in read_item_plan(workspace, root)["items"]])
-    if not cooked:
-        raise OSError("ModdingKit cooked no files for the custom item.")
-
-    _apply_item_look(cooked_root / f"{class_name}_IT.uasset", spec)
-    _add_item_body(cooked_root / f"{class_name}_BP.uasset", package,
-                   class_name, spec, root)
-
-    dest_rel = f"Astro/Content/{rel}"
-    dest_dir = mod_game_asset(workspace, dest_rel + "/" + cooked[0].name,
-                              root).parent
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    staged = []
-    for source in cooked:
-        target = dest_dir / source.name
-        shutil.copy2(source, target)
-        staged.append(str(target))
     return {
         "package": package,
         "package_folder": dest_rel,
@@ -7957,14 +7978,7 @@ def _export_fbx_for_preview(mesh_path: str | Path, root=None,
     ])
     script = out_dir / "export_preview.py"
     script.write_text(script_text, encoding="utf-8")
-    command = [
-        str(editor), str(project),
-        f"-ExecCmds=py {script.as_posix()}",
-        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-        "-DisablePlugins=AssetGenerator,AssetDumper",
-        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-    ]
-    run = _run(command, timeout)
+    run = _run_in_unreal(editor, project, script, timeout)
     if not result_file.is_file():
         detail = (run.stdout or "").strip().splitlines()
         raise OSError(f"FBX preview export failed: {detail[-1] if detail else run.returncode}")
@@ -8013,14 +8027,7 @@ def _export_object_for_preview(object_path: str, root=None,
     ])
     script = out_dir / "export_preview.py"
     script.write_text(script_text, encoding="utf-8")
-    command = [
-        str(editor), str(project),
-        f"-ExecCmds=py {script.as_posix()}",
-        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-        "-DisablePlugins=AssetGenerator,AssetDumper",
-        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-    ]
-    run = _run(command, timeout)
+    run = _run_in_unreal(editor, project, script, timeout)
     if not result_file.is_file():
         detail = (run.stdout or "").strip().splitlines()
         raise OSError(f"Preview export failed: {detail[-1] if detail else run.returncode}")
@@ -8067,14 +8074,7 @@ def _export_texture_bmp(object_path: str, root=None,
     ])
     script = out_dir / "export_texture.py"
     script.write_text(script_text, encoding="utf-8")
-    command = [
-        str(editor), str(project),
-        f"-ExecCmds=py {script.as_posix()}",
-        "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities",
-        "-DisablePlugins=AssetGenerator,AssetDumper",
-        "-unattended", "-nop4", "-NullRHI", "-NoSplash", "-NoLogTimes",
-    ]
-    run = _run(command, timeout)
+    run = _run_in_unreal(editor, project, script, timeout)
     if not result_file.is_file():
         detail = (run.stdout or "").strip().splitlines()
         raise OSError(f"Texture export failed: {detail[-1] if detail else run.returncode}")
