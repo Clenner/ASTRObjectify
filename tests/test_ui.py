@@ -15,7 +15,8 @@ from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QContextMenuEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
-                               QComboBox, QDialog, QLabel, QLineEdit, QMenu)
+                               QComboBox, QDialog, QLabel, QLineEdit,
+                               QListWidget, QMenu)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
@@ -674,6 +675,50 @@ class WindowTests(unittest.TestCase):
         told.assert_called_once()
         self.assertIn("445", told.call_args.args[2])
         warned.assert_not_called()
+
+    def test_add_note_puts_a_text_or_markdown_file_in_the_mod(self):
+        self.window.open_mod_workspace(self.workspace)
+        source = self.root / "hello.md"
+        source.write_text("# Notes", encoding="utf-8")
+        action = next(a for a in self.window.edit_menu.actions()
+                      if a.text() == "Add Note...")
+        with mock.patch.object(interface.QFileDialog, "getOpenFileName",
+                               return_value=(str(source), "")):
+            action.trigger()
+        package = (self.workspace / core.read_mod_metafile(
+            self.workspace)["package_folder"])
+        self.assertEqual((package / "notes" / "hello.md").read_text(
+            encoding="utf-8"), "# Notes")
+        self.assertIn("Notes", [tile.heading for tile in self.window.tiles])
+
+    def test_the_notes_tile_lists_and_removes_notes(self):
+        self.window.open_mod_workspace(self.workspace)
+        source = self.root / "hello.txt"
+        source.write_text("hi", encoding="utf-8")
+        core.add_mod_note(self.workspace, source, self.root)
+        self.window._refresh_workspace()
+        tile = next(t for t in self.window.tiles if t.heading == "Notes")
+        self.assertEqual(tile.subtitle, "1 note")
+        seen = []
+
+        def drive(dialog):
+            listing = dialog.findChild(QListWidget)
+            seen.append([listing.item(i).text()
+                         for i in range(listing.count())])
+            listing.setCurrentRow(0)
+            next(b for b in dialog.findChildren(QAbstractButton)
+                 if b.text() == "Remove").click()
+            return QDialog.Accepted
+
+        with mock.patch.object(QDialog, "exec", drive), \
+                mock.patch.object(interface.QMessageBox, "question",
+                                  return_value=interface.QMessageBox.Yes):
+            self.window.show_notes()
+        self.assertEqual(seen, [["hello.txt"]])
+        package = (self.workspace / core.read_mod_metafile(
+            self.workspace)["package_folder"])
+        self.assertFalse((package / "notes" / "hello.txt").exists())
+        self.assertNotIn("Notes", [t.heading for t in self.window.tiles])
 
     def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)

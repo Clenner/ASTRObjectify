@@ -108,6 +108,7 @@ TILE_ICONS = {
     "power": "Modules-Components/ui_icon_comp_solar_panel",
     "stations": "Modules-Components/ui_icon_comp_smelter",
     "files": "Modules-Components/ui_icon_comp_package",
+    "notes": "Items/ui_icon_item_data",
 }
 
 
@@ -520,6 +521,11 @@ editable.</p>
 <p><b>Advanced &rarr; Render All Previews</b> gets every game picture and
 model ready ahead of time, so the model and icon pickers show their pictures
 right away. AOY also gets them ready as you browse, so this is optional.</p>
+<p><b>Edit &rarr; Add Note...</b> puts a <b>.txt</b> or <b>.md</b> file in the
+mod for whoever opens it later &mdash; a readme, credits or a few words about
+how it works. Notes sit beside the game's files, so they never change how the
+mod works in game. The <b>Notes</b> tile lists them: double-click to open one,
+or use <b>Add Note...</b> and <b>Remove</b>.</p>
 
 <h3>Creating a new item</h3>
 <ol>
@@ -766,6 +772,8 @@ class AOYWindow(QMainWindow):
         self.edit_menu.addSeparator()
         add_action(self.edit_menu, "Edit Metadata...", self.edit_metadata,
                    QStyle.SP_FileDialogDetailedView)
+        add_action(self.edit_menu, "Add Note...", self.add_note,
+                   QStyle.SP_FileIcon)
         add_action(self.edit_menu, "Rebuild All", self.rebuild_all,
                    QStyle.SP_BrowserReload)
         add_action(self.edit_menu, "Refresh Workspace", self._refresh_workspace,
@@ -1426,6 +1434,10 @@ class AOYWindow(QMainWindow):
             editors = core.read_workspace_editors(self.active_mod)
         except (ValueError, OSError):
             editors = {}
+        try:
+            notes = core.list_mod_notes(self.active_mod)
+        except (ValueError, OSError):
+            notes = []
         printer_owned = {
             core.asset_base(Path(rel).stem)
             for rel in editors.get("printers", [])
@@ -1586,6 +1598,11 @@ class AOYWindow(QMainWindow):
         if stations_bases or editors.get("stations"):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
+        if notes:
+            modules.append((
+                "Notes",
+                "1 note" if len(notes) == 1 else f"{len(notes)} notes",
+                self.show_notes, "notes"))
         if item_bases:
             modules.append(("Item Files", f"{len(item_bases)} item file(s)",
                             lambda: self.show_part_list("Item Files", item_bases),
@@ -1773,7 +1790,7 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError):
             saved = False
         menu = QMenu(self)
-        if ":" not in kind and kind != "files":
+        if ":" not in kind and kind not in ("files", "notes"):
             revert = menu.addAction("Revert Changes")
             revert.setEnabled(saved)
             revert.triggered.connect(
@@ -5492,6 +5509,113 @@ class AOYWindow(QMainWindow):
             QMessageBox.information(
                 self, "Render All Previews",
                 f"All {rendered} game pictures are ready.")
+
+    def add_note(self) -> None:
+        """Copy a .txt or .md note into the mod so it travels in the pak."""
+        if self.active_mod is None:
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "Pick a Note", "", "Notes (*.txt *.md)")
+        if not path:
+            return
+        try:
+            core.add_mod_note(self.active_mod, path)
+        except FileExistsError:
+            if QMessageBox.question(
+                    self, "Replace Note?",
+                    f"A note named {Path(path).name} is already in this mod.\n\n"
+                    "Replace it?") != QMessageBox.Yes:
+                return
+            try:
+                core.add_mod_note(self.active_mod, path, overwrite=True)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(self, "Could Not Add Note", str(exc))
+                return
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Add Note", str(exc))
+            return
+        self._refresh_workspace()
+
+    def show_notes(self) -> None:
+        """List the notes inside the mod; open, add or remove them."""
+        if self.active_mod is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Notes")
+        dialog.setMinimumSize(420, 300)
+        layout = QVBoxLayout(dialog)
+        title = QLabel("Notes")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        hint = QLabel("Notes ride inside the mod for anyone who opens it. "
+                      "They never change how it works in game.")
+        hint.setObjectName("detailHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        listing = QListWidget()
+        layout.addWidget(listing, 1)
+        row = QHBoxLayout()
+        open_button = QPushButton("Open")
+        remove_button = QPushButton("Remove")
+        add_button = QPushButton("Add Note...")
+        row.addWidget(open_button)
+        row.addWidget(remove_button)
+        row.addStretch(1)
+        row.addWidget(add_button)
+        layout.addLayout(row)
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_button = QPushButton("Close")
+        close_row.addWidget(close_button)
+        layout.addLayout(close_row)
+        close_button.clicked.connect(dialog.reject)
+
+        def refresh() -> None:
+            notes = core.list_mod_notes(self.active_mod)
+            listing.clear()
+            for note in notes:
+                listing.addItem(note["name"])
+            if notes:
+                listing.setCurrentRow(0)
+            open_button.setEnabled(bool(notes))
+            remove_button.setEnabled(bool(notes))
+            if not notes:
+                dialog.accept()
+
+        def selected() -> str:
+            item = listing.currentItem()
+            return item.text() if item is not None else ""
+
+        def open_selected() -> None:
+            name = selected()
+            for note in core.list_mod_notes(self.active_mod):
+                if note["name"] == name:
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(note["path"]))
+                    return
+
+        def remove_selected() -> None:
+            name = selected()
+            if not name:
+                return
+            if QMessageBox.question(
+                    dialog, "Remove Note?",
+                    f"Remove the note {name} from this mod?") \
+                    != QMessageBox.Yes:
+                return
+            core.remove_mod_note(self.active_mod, name)
+            refresh()
+            self._refresh_workspace()
+
+        def add_here() -> None:
+            self.add_note()
+            refresh()
+
+        open_button.clicked.connect(open_selected)
+        remove_button.clicked.connect(remove_selected)
+        add_button.clicked.connect(add_here)
+        listing.itemDoubleClicked.connect(lambda _item: open_selected())
+        refresh()
+        dialog.exec()
 
     def _item_builder(self, item_id: str | None = None) -> None:
         """Create a custom item, or edit one that already exists."""

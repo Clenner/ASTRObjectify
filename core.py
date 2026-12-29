@@ -573,6 +573,91 @@ def read_mod_metadata(workspace_path: str | Path, root: str | Path | None = None
     }
 
 
+NOTE_EXTENSIONS = (".txt", ".md")
+NOTE_FOLDER = "notes"
+
+
+def _mod_notes_dir(workspace_path, root=None) -> Path:
+    """Where notes live: the pak folder, outside the game's content."""
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    package_name = metafile.get("package_folder")
+    if not package_name:
+        raise FileNotFoundError(f"No package folder found in workspace: {workspace}")
+    package = workspace / package_name
+    if not package.is_dir():
+        raise FileNotFoundError(f"Package folder not found: {package}")
+    return package / NOTE_FOLDER
+
+
+def _note_name(name: str) -> str:
+    text = str(name or "").strip()
+    if not text or text in (".", "..") or Path(text).name != text \
+            or "/" in text or "\\" in text:
+        raise ValueError("A note needs a plain file name.")
+    if Path(text).suffix.casefold() not in NOTE_EXTENSIONS:
+        raise ValueError("Notes must be .txt or .md files.")
+    return text
+
+
+def list_mod_notes(workspace_path, root=None) -> list[dict]:
+    """Notes kept inside the mod's pak folder, outside the game content."""
+    try:
+        folder = _mod_notes_dir(workspace_path, root)
+    except (FileNotFoundError, ValueError):
+        return []
+    if not folder.is_dir():
+        return []
+    notes = []
+    for file in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+        if file.is_symlink() or not file.is_file():
+            continue
+        if file.suffix.casefold() not in NOTE_EXTENSIONS:
+            continue
+        notes.append({"name": file.name,
+                      "rel": f"{NOTE_FOLDER}/{file.name}",
+                      "path": str(file)})
+    return notes
+
+
+def add_mod_note(workspace_path, source_path, root=None,
+                 name: str | None = None, overwrite: bool = False) -> dict:
+    """Copy a .txt or .md file into the mod so it travels inside the pak.
+
+    Notes live in ``notes/`` at the pak root, outside ``Astro/Content``, so
+    the game never reads them but anyone who opens the pak can find them.
+    """
+    folder = _mod_notes_dir(workspace_path, root)
+    source = Path(str(source_path or "")).expanduser()
+    if not source.is_file():
+        raise FileNotFoundError(f"Note file not found: {source}")
+    if source.suffix.casefold() not in NOTE_EXTENSIONS:
+        raise ValueError("Notes must be .txt or .md files.")
+    filename = _note_name(name if name is not None else source.name)
+    target = folder / filename
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"A note named {filename} is already in the mod.")
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return {"name": filename, "rel": f"{NOTE_FOLDER}/{filename}",
+            "path": str(target)}
+
+
+def remove_mod_note(workspace_path, name: str, root=None) -> bool:
+    """Remove a note from the mod; True when a file was removed."""
+    filename = _note_name(name)
+    folder = _mod_notes_dir(workspace_path, root)
+    target = folder / filename
+    if target.is_symlink() or not target.is_file():
+        return False
+    target.unlink()
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+    return True
+
+
 MASTER_ITEM_LIST = "/Game/Items/ItemTypes/MasterItemList"
 KNOWN_ITEM_LIST = "/Game/Items/ItemTypes/BaseGameInitialKnownItemList"
 BACKPACK_RAIL = "/Game/Items/BackpackRail"
@@ -1489,7 +1574,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                        str(finding.get("rel") or ""))
 
     editors = read_workspace_editors(workspace, root)
-    if not editors and not assets:
+    if not editors and not assets and not list_mod_notes(workspace, root):
         _issue(issues, "warning",
                "Nothing has been added to this mod yet.")
 

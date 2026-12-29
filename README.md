@@ -103,6 +103,10 @@
   the Add Item window previews the chosen model and icon live. Advanced &rarr;
   Render All Previews gets every catalog picture and model ready ahead of time
   (AOY also prepares them as you browse).
+- **Notes** &mdash; Edit &rarr; Add Note... puts a `.txt` or `.md` file in the
+  mod for whoever opens it later (a readme, credits or a few words about how it
+  works). Notes sit beside the game's files, so they never change how the mod
+  works in game; the **Notes** tile lists, opens and removes them.
 - **Undo** &mdash; Edit &rarr; Undo walks back through every save made while
   the mod is open. The history is temporary and is erased when the mod closes.
 - **Validate Mod** &mdash; File &rarr; Validate Mod checks metadata, package

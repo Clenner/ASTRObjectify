@@ -1719,6 +1719,84 @@ class ToolLookupTests(WorkspaceCase):
         self.assertEqual(core.game_mods_dir(), saved / "Mods")
 
 
+class ModNoteTests(WorkspaceCase):
+    """Notes ride inside the mod pak without touching the game's content."""
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Notes", self.root)
+        self.package = self.package(self.workspace)
+
+    def source(self, name: str, text: str = "hello") -> Path:
+        path = self.root / "pick" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_note_goes_in_the_pak_but_outside_the_game_content(self):
+        note = core.add_mod_note(
+            self.workspace, self.source("Read me.md", "# Hi"), self.root)
+        target = self.package / "notes" / "Read me.md"
+        self.assertEqual((note["name"], note["rel"]),
+                         ("Read me.md", "notes/Read me.md"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "# Hi")
+        self.assertFalse(str(target).startswith(str(self.package / "Astro")))
+        listed = core.list_mod_notes(self.workspace, self.root)
+        self.assertEqual([entry["name"] for entry in listed], ["Read me.md"])
+
+    def test_only_text_and_markdown_files_can_be_notes(self):
+        for name in ("picture.png", "program.exe", "notes"):
+            with self.subTest(name), \
+                    self.assertRaisesRegex(ValueError, "txt"):
+                core.add_mod_note(self.workspace, self.source(name), self.root)
+
+    def test_a_note_with_the_same_name_is_only_replaced_when_asked(self):
+        core.add_mod_note(self.workspace, self.source("note.txt", "one"),
+                          self.root)
+        with self.assertRaises(FileExistsError):
+            core.add_mod_note(self.workspace, self.source("note.txt", "two"),
+                              self.root)
+        target = self.package / "notes" / "note.txt"
+        self.assertEqual(target.read_text(encoding="utf-8"), "one")
+        core.add_mod_note(self.workspace, self.source("note.txt", "two"),
+                          self.root, overwrite=True)
+        self.assertEqual(target.read_text(encoding="utf-8"), "two")
+
+    def test_removing_the_last_note_removes_the_folder(self):
+        core.add_mod_note(self.workspace, self.source("note.txt"), self.root)
+        self.assertTrue(core.remove_mod_note(self.workspace, "note.txt",
+                                             self.root))
+        self.assertFalse((self.package / "notes").exists())
+        self.assertFalse(core.remove_mod_note(self.workspace, "note.txt",
+                                              self.root))
+        with self.assertRaises(ValueError):
+            core.remove_mod_note(self.workspace, "../metadata.json", self.root)
+
+    def test_notes_survive_cleanup_and_count_as_something_added(self):
+        core.add_mod_note(self.workspace, self.source("note.md", "hi"),
+                          self.root)
+        self.assertEqual(core.cleanup_workspace(self.workspace, self.root), [])
+        report = core.validate_mod(self.workspace, fix=False, root=self.root)
+        self.assertNotIn("Nothing has been added", str(report["issues"]))
+        self.assertFalse([issue for issue in report["issues"]
+                          if "notes" in str(issue).lower()])
+
+    @unittest.skipIf(core._find_repak() is None, "repak isn't installed")
+    def test_a_note_ends_up_in_the_exported_pak(self):
+        core.add_mod_note(self.workspace, self.source("hello.txt", "for later"),
+                          self.root)
+        out = self.root / "mod.pak"
+        packed = core.pack_pak(self.package, out)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        unpacked = self.root / "unpacked"
+        result = core.unpack_pak(out, unpacked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        found = list(unpacked.rglob("hello.txt"))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].read_text(encoding="utf-8"), "for later")
+        self.assertIn("notes", found[0].relative_to(unpacked).parts)
+
+
 class PreviewCoverageTests(WorkspaceCase):
     """The preview library covers every catalog mesh and icon it can."""
 
