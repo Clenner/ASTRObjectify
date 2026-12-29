@@ -551,16 +551,26 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(rebuild.call_args.args[0], self.window.active_mod)
         self.assertIn("Lamp: no", warned.call_args.args[2])
 
-    def test_dots_follow_the_choice_and_the_mod_total(self):
+    def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)
         self.assertEqual(self.window.mod_sync(), "none")
         core.mark_workspace_editor(self.workspace, "printers", ["a/b.uasset"])
         self.window._refresh_workspace()
         self.assertEqual([tile.sync for tile in self.window.tiles], ["common"])
-        self.window._set_tile_sync("printers", "client")
-        self.assertEqual([tile.sync for tile in self.window.tiles], ["client"])
-        self.assertEqual(self.window.mod_sync(), "client")
-        self.assertIn("Client", self.window.compat_summary.text())
+        self.assertEqual(self.window.mod_sync(), "common")
+        self.assertIn("Common", self.window.compat_summary.text())
+        # A click on the dot opens the tile, like anywhere else on it.
+        tile = self.window.tiles[0]
+        opened = []
+        tile.clicked.disconnect()
+        tile.clicked.connect(lambda: opened.append(True))
+        with mock.patch.object(interface.QMenu, "exec") as menu:
+            QTest.mouseClick(tile, Qt.LeftButton,
+                             pos=tile._dot_rect().center().toPoint())
+            self.window._show_tile_menu(tile, tile.rect().center(),
+                                        "custom:Lamp")
+        self.assertEqual(opened, [True])
+        menu.assert_not_called()
 
     def test_adding_your_own_item_to_a_printer_saves_where_it_is_made(self):
         ref = "/Game/Mods/AOY/Dots/Lamp_BP"

@@ -21,7 +21,7 @@ try:
     from PySide6.QtCore import (QEvent, QMimeData, QRectF, QSettings,
                             Qt, QTimer, QUrl)
     from PySide6.QtGui import (QColor, QDesktopServices, QDrag,
-                            QCursor, QFont, QFontMetrics, QIcon,
+                            QFont, QFontMetrics, QIcon,
                             QPainter, QPen, QPixmap, QResizeEvent)
     from PySide6.QtWidgets import (
         QApplication,
@@ -115,7 +115,7 @@ TILE_ICONS = {
 REGISTRY_ASSET_STEMS = {"MasterItemList", "BaseGameInitialKnownItemList"}
 
 class CompatTile(QPushButton):
-    """Module tile: icon, name and a clickable compatibility dot."""
+    """Module tile: icon, name and a compatibility dot."""
 
     def __init__(self, heading: str, subtitle: str, sync: str,
                  icon: QPixmap | None = None, parent=None):
@@ -129,7 +129,6 @@ class CompatTile(QPushButton):
         self.setObjectName("module")
         self.setFixedSize(TILE_SIZE, TILE_SIZE)
         self.setCursor(Qt.PointingHandCursor)
-        self.sync_clicked = None
 
     def appear(self, delay: int) -> None:
         """Fade in after ``delay`` milliseconds."""
@@ -162,13 +161,6 @@ class CompatTile(QPushButton):
         font = QFont(self.font())
         font.setPixelSize(12)
         return font
-
-    def mousePressEvent(self, event) -> None:
-        if (event.button() == Qt.LeftButton and self.sync_clicked is not None
-                and self._dot_rect().contains(event.position())):
-            self.sync_clicked()
-            return
-        super().mousePressEvent(event)
 
     def _tinted_icon(self) -> QPixmap:
         """The game's icons are white, so match them to the text colour."""
@@ -320,9 +312,9 @@ editing; right-click it for its options.</p>
 <p>The dot on each tile shows who needs that part of the mod, and the dot next
 to the mod's name shows it for the whole mod: <b>green = Client</b>,
 <b>red = Common</b> (the host and every player), <b>blue = Server</b> (host
-only) and <b>gray = None</b>. AOY picks a value for you. Click a dot to change
-it, or choose <b>Automatic</b> to go back. The mod's value is written into the
-mod when you export.</p>
+only) and <b>gray = None</b>. AOY works this out from what the mod changes, so
+there is nothing to set. The mod's value is written into the mod when you
+export.</p>
 
 <h3>The Registry menu</h3>
 <ul>
@@ -1599,7 +1591,11 @@ class AOYWindow(QMainWindow):
             tile.hide()
             tile.deleteLater()
         self.tiles = []
+        plain = {"files": file_bases, "files:items": item_bases,
+                 "files:blueprints": blueprint_bases}
         for heading, subtitle, action, key in modules:
+            refs = [ref for base in plain.get(key, ())
+                    for ref, _kind in parts.get(base, [])]
             source = icon_paths.get(key, "")
             icon = (QPixmap(source) if source and Path(source).is_file()
                     else game_icon(source))
@@ -1607,13 +1603,11 @@ class AOYWindow(QMainWindow):
                 name = TILE_ICONS.get(key.partition(":")[0], TILE_ICONS["items"])
                 icon = game_icon("/Game/UI/Textures/Icons/" + name)
             tile = CompatTile(heading, subtitle,
-                              core.module_sync(self.active_mod, key), icon)
+                              core.module_sync(self.active_mod, key, refs=refs),
+                              icon)
             label, _color, meaning = SYNC_INFO[tile.sync]
-            tile.setToolTip(f"{heading}: {subtitle}\n{label}: {meaning}\n"
-                            "Click the dot to change who needs this part.")
+            tile.setToolTip(f"{heading}: {subtitle}\n{label}: {meaning}")
             tile.clicked.connect(lambda _checked=False, a=action: a())
-            tile.sync_clicked = (
-                lambda k=key: self._sync_menu(k).exec(QCursor.pos()))
             tile.setContextMenuPolicy(Qt.CustomContextMenu)
             tile.customContextMenuRequested.connect(
                 lambda pos, t=tile, k=key: self._show_tile_menu(t, pos, k))
@@ -1653,42 +1647,6 @@ class AOYWindow(QMainWindow):
         self._fit_title()
         # The scroll area gets its new size after this event.
         QTimer.singleShot(0, self, self._place_tiles)
-
-    def _set_tile_sync(self, key: str, sync: str | None) -> None:
-        try:
-            core.set_module_sync(self.active_mod, key, sync)
-        except (ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Could Not Save Compatibility", str(exc))
-            return
-        self._refresh_workspace()
-
-    def _sync_menu(self, key: str, parent=None) -> QMenu:
-        """Pick who needs one part of the mod."""
-        menu = QMenu("Compatibility", parent or self)
-        menu.setToolTipsVisible(True)
-        current = core.module_sync(self.active_mod, key)
-        for sync, (label, color, meaning) in SYNC_INFO.items():
-            dot = QPixmap(14, 14)
-            dot.fill(Qt.transparent)
-            painter = QPainter(dot)
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(1, 1, 12, 12)
-            painter.end()
-            action = menu.addAction(QIcon(dot), label)
-            action.setToolTip(meaning)
-            if sync == current:
-                font = action.font()
-                font.setBold(True)
-                action.setFont(font)
-                action.setText(f"{label} (now)")
-            action.triggered.connect(
-                lambda _checked=False, value=sync: self._set_tile_sync(key, value))
-        menu.addSeparator()
-        menu.addAction("Automatic").triggered.connect(
-            lambda _checked=False: self._set_tile_sync(key, None))
-        return menu
 
     def _refresh_undo_action(self) -> None:
         """Enable Undo while this mod has in-session history."""
@@ -1803,7 +1761,6 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError):
             saved = False
         menu = QMenu(self)
-        menu.addMenu(self._sync_menu(kind, menu))
         if ":" not in kind and kind != "files":
             revert = menu.addAction("Revert Changes")
             revert.setEnabled(saved)
@@ -1822,7 +1779,8 @@ class AOYWindow(QMainWindow):
                 lambda checked: self._set_compat_enabled(kind, checked))
             compat.toggled.connect(
                 lambda checked: self._explain_compat(kind) if checked else None)
-        menu.exec(tile.mapToGlobal(pos))
+        if menu.actions():
+            menu.exec(tile.mapToGlobal(pos))
 
     def _revert_tile_editor(self, kind: str) -> None:
         if self.active_mod is None:

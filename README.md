@@ -105,8 +105,8 @@
   empty folders, orphaned `.uexp`/`.ubulk` files and the old Undo folder, and
   shows exactly what it removed.
 - **Compatibility dots** &mdash; every tile and the mod itself show who needs
-  them: **Client**, **Common** (everyone), **Server** or **None**. Click a dot
-  to change it; the mod's value is saved into the mod when you export.
+  them: **Client**, **Common** (everyone), **Server** or **None**. AOY
+  works it out; the mod's value is saved into the mod when you export.
 
 Custom mission icons use **Unreal Engine 4.27** (with its Python plugin) to
 import and cook PNG assets. **Custom items** additionally need the **Astroneer

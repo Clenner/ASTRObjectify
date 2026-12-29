@@ -708,9 +708,6 @@ def mark_workspace_editor(workspace_path: str | Path, editor: str, game_rels,
 
 COMPAT_FILE = ".aoy_compat.json"
 SYNC_VALUES = ("client", "common", "server", "none")
-# Everything is needed by the host and the clients unless listed here: recipe,
-# power and drop data is read by clients for their own UI and simulation.
-MODULE_SYNC = {"trade": "server"}
 # What the mod loader calls "common" in metadata.json.
 SYNC_METADATA = {"common": "serverclient"}
 
@@ -722,8 +719,6 @@ def _read_compat(workspace: Path) -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    if not isinstance(data.get("modules"), dict):
-        data["modules"] = {}
     return data
 
 
@@ -750,33 +745,41 @@ def combine_sync(values) -> str:
     return unique.pop() if len(unique) == 1 else "common"
 
 
+# What the game calls files that only change how something looks or sounds,
+# and the ones that can change how it works.
+LOOKS = (b"Texture2D", b"Material", b"SoundWave", b"AkAudioEvent")
+WORKS = (b"/Script/Astro", b"/Script/Terrain2", b"BlueprintGeneratedClass",
+         b"StaticMesh", b"SkeletalMesh", b"DataTable", b"CurveTable")
+
+
+def _only_looks(file: Path) -> bool:
+    try:
+        data = file.read_bytes()
+    except OSError:
+        return False
+    return (any(name in data for name in LOOKS)
+            and not any(name in data for name in WORKS))
+
+
 def module_sync(workspace_path: str | Path, key: str,
-                root: str | Path | None = None) -> str:
-    """Who needs one part of the mod: client, common, server or none."""
-    workspace = _resolve_workspace(workspace_path, root)
-    data = _read_compat(workspace)
-    chosen = data["modules"].get(key)
-    if chosen in SYNC_VALUES:
-        return chosen
-    if key == "files":
-        # AOY can't tell what loose files do, so trust the mod's own setting.
-        return data.get("base") or _metadata_sync(
-            _package_metadata(workspace, root)[1])
-    return MODULE_SYNC.get(key, "common")
+                root: str | Path | None = None, refs=()) -> str:
+    """Who needs one part of the mod: client, common, server or none.
 
-
-def set_module_sync(workspace_path: str | Path, key: str, sync: str | None,
-                    root: str | Path | None = None) -> None:
-    """Choose who needs one part of the mod; None goes back to automatic."""
-    if sync is not None and sync not in SYNC_VALUES:
-        raise ValueError(f"Unknown compatibility setting: {sync}")
+    Everything AOY edits is needed by the host and by every player: recipes,
+    trades, power and amounts are also read by each player's own game, for
+    what it shows and predicts. For plain files, ``refs`` says which.
+    """
+    if key.partition(":")[0] != "files":
+        return "common"
     workspace = _resolve_workspace(workspace_path, root)
-    data = _read_compat(workspace)
-    if sync is None:
-        data["modules"].pop(key, None)
-    else:
-        data["modules"][key] = sync
-    _write_json(workspace / COMPAT_FILE, data)
+    package, metadata = _package_metadata(workspace, root)
+    # An imported mod's maker knows best what its files are for.
+    made_for = _read_compat(workspace).get("base") or _metadata_sync(metadata)
+    if made_for != "common":
+        return made_for
+    files = [package.parent / "Astro/Content"
+             / f"{ref.removeprefix('/Game/')}.uasset" for ref in refs]
+    return "client" if files and all(map(_only_looks, files)) else "common"
 
 
 def apply_mod_sync(workspace_path: str | Path, sync: str,

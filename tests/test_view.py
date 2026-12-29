@@ -144,17 +144,36 @@ class CompatibilityTests(unittest.TestCase):
                                 (["common", "client"], "common")):
             self.assertEqual(core.combine_sync(parts), expected, parts)
 
-    def test_choice_is_remembered_and_can_go_back_to_automatic(self):
-        core.set_module_sync(self.workspace, "printers", "client", self.root)
-        self.assertEqual(core.module_sync(self.workspace, "printers", self.root),
-                         "client")
-        core.set_module_sync(self.workspace, "printers", None, self.root)
-        self.assertEqual(core.module_sync(self.workspace, "printers", self.root),
-                         "common")
-        self.assertEqual(core.module_sync(self.workspace, "trade", self.root),
-                         "server")
-        with self.assertRaises(ValueError):
-            core.set_module_sync(self.workspace, "printers", "purple", self.root)
+    def sync(self, key, refs=()):
+        return core.module_sync(self.workspace, key, self.root, refs)
+
+    def add_file(self, name, *classes):
+        package = core.read_mod_metafile(self.workspace,
+                                         self.root)["package_folder"]
+        file = self.workspace / package / f"Astro/Content/{name}.uasset"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"\0".join([b"", *classes, b""]))
+        return "/Game/" + name
+
+    def test_everything_aoy_edits_is_needed_by_everyone(self):
+        for key in (*core.WORKSPACE_EDITORS, "custom:Lamp"):
+            self.assertEqual(self.sync(key), "common", key)
+
+    def test_a_dot_picked_in_an_older_version_is_ignored(self):
+        (self.workspace / core.COMPAT_FILE).write_text(
+            '{"modules": {"printers": "client", "files": "none"}}',
+            encoding="utf-8")
+        self.assertEqual(self.sync("printers"), "common")
+        self.assertEqual(self.sync("files"), "common")
+
+    def test_files_that_only_change_looks_are_for_the_client(self):
+        picture = self.add_file("T_Rock", b"/Script/Engine", b"Texture2D")
+        paint = self.add_file("MI_Rock", b"MaterialInstanceConstant")
+        model = self.add_file("SM_Rock", b"StaticMesh", b"Material")
+        data = self.add_file("Rules", b"/Script/Astro", b"Texture2D")
+        self.assertEqual(self.sync("files", [picture, paint]), "client")
+        for other in (model, data, "/Game/Missing"):
+            self.assertEqual(self.sync("files", [picture, other]), "common")
 
     def test_choice_reaches_the_exported_metadata(self):
         for sync, stored in (("client", "client"), ("server", "server"),
@@ -187,8 +206,8 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(core.module_sync(self.workspace, "files", self.root),
                          "client")
         core.apply_mod_sync(self.workspace, "common", self.root)
-        self.assertEqual(core.module_sync(self.workspace, "files", self.root),
-                         "client")
+        for key in ("files", "files:items", "files:blueprints"):
+            self.assertEqual(self.sync(key), "client")
 
 
 if __name__ == "__main__":
