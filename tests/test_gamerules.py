@@ -203,6 +203,24 @@ class RuleEditorTests(unittest.TestCase):
             self.window.edit_gamerules()
         return seen["form"]
 
+    def test_the_gamerule_editor_has_no_category_headings(self):
+        labels = []
+
+        def run(dialog):
+            if dialog.windowTitle() == "Gamerule Editor":
+                from PySide6.QtWidgets import QLabel
+                labels.extend(label.text()
+                              for label in dialog.findChildren(QLabel))
+            return QDialog.Rejected
+
+        with mock.patch.object(gamerules, "read_gamerule", return_value=None), \
+                mock.patch.object(QDialog, "exec", run):
+            self.window.edit_gamerules()
+        groups = {entry.get("group") for entry in gamerules.GAMERULES
+                  if entry.get("group")}
+        self.assertFalse(groups & set(labels))
+        self.assertNotIn("Printers & Research", labels)
+
     def test_boolean_rules_get_a_checkbox(self):
         form = self.open_rule("Rover Trains")
         self.assertIsNotNone(form)

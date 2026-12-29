@@ -2903,21 +2903,7 @@ class AOYWindow(QMainWindow):
                 if item.widget() is not None:
                     item.widget().deleteLater()
             columns = 3
-            row = 0
-            column = 0
-            current_group = None
-            for entry in gamerules.GAMERULES:
-                group = entry.get("group") or ""
-                if group != current_group:
-                    if column:
-                        row += 1
-                        column = 0
-                    current_group = group
-                    if group:
-                        heading = QLabel(group)
-                        heading.setObjectName("detailTitle")
-                        grid.addWidget(heading, row, 0, 1, columns)
-                        row += 1
+            for index, entry in enumerate(gamerules.GAMERULES):
                 value = gamerules.read_gamerule(self.active_mod, entry["id"])
                 shown = "—" if value is None else str(value)
                 button = QPushButton(f'{entry["label"]}\n{shown}')
@@ -2925,10 +2911,9 @@ class AOYWindow(QMainWindow):
                 button.setMinimumSize(150, 90)
                 button.clicked.connect(
                     lambda _checked=False, e=entry: edit_rule(e))
-                grid.addWidget(button, row + column // columns,
-                                column % columns)
-                column += 1
-            grid.setRowStretch(row + (column + columns - 1) // columns, 1)
+                grid.addWidget(button, index // columns, index % columns)
+            grid.setRowStretch((len(gamerules.GAMERULES) + columns - 1)
+                               // columns, 1)
 
         def edit_rule(entry: dict) -> None:
             form = QDialog(dialog)
