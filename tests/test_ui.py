@@ -12,8 +12,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import (QColor, QContextMenuEvent, QPainter,  # noqa: E402
-                           QPixmap)
+from PySide6.QtGui import (QColor, QContextMenuEvent, QImage,  # noqa: E402
+                           QPainter, QPixmap)
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit,
@@ -152,7 +152,7 @@ class SlotDesignerTests(unittest.TestCase):
         editor.set_ios([{"id": "1", "type": "twin_port"}])
         node = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "item", "number", "list"})
+                         {"exec", "number", "list"})
 
 
 class LogicEditorTests(unittest.TestCase):
@@ -210,7 +210,7 @@ class LogicEditorTests(unittest.TestCase):
         editor.set_ios([{"id": "2", "type": "t3"}])
         node._select_io("2")
         self.assertEqual({p.name for p in node.ports if p.isVisible()},
-                         {"exec", "item", "number", "list"})
+                         {"exec", "number", "list"})
         editor.set_ios(self.IOS)
         self.assertFalse(node.port("value", False).isVisible())
 
@@ -706,12 +706,16 @@ class LogicEditorTests(unittest.TestCase):
         io = editor.add_node_at("io", QPointF(0, 0))
         self.assertEqual(io.current_io_id(), "1")
         visible = {p.name for p in io.ports if p.isVisible()}
-        self.assertEqual(visible, {"exec", "item", "number", "list"})
+        self.assertEqual(visible, {"exec", "number", "list"})
+        self.assertFalse(io.port("item", True).isVisible())
         self.assertEqual(io.pin_kind(io.port("item", True)), "item")
         self.assertEqual(io.pin_kind(io.port("number", True)), "number")
         self.assertEqual(io.pin_kind(io.port("list", False)), "list")
         self.assertEqual(io.control_data(),
                          {"io_id": "1", "io_action": "remove"})
+        io.action_combo.setCurrentIndex(io.action_combo.findData("modify"))
+        self.assertFalse(io.port("item", True).isVisible())
+        self.assertTrue(io.port("number", True).isVisible())
         io.action_combo.setCurrentIndex(io.action_combo.findData("add"))
         self.assertFalse(io.port("number", True).isVisible())
         self.assertTrue(io.port("item", True).isVisible())
@@ -719,6 +723,7 @@ class LogicEditorTests(unittest.TestCase):
                          {"io_id": "1", "io_action": "add"})
         io.action_combo.setCurrentIndex(io.action_combo.findData("replace"))
         self.assertTrue(io.port("number", True).isVisible())
+        self.assertTrue(io.port("item", True).isVisible())
         saved = editor.to_graph()
         node = next(n for n in saved["nodes"] if n["kind"] == "io")
         self.assertEqual((node["io_id"], node["io_action"]),
@@ -935,6 +940,32 @@ class ModelCanvasTests(unittest.TestCase):
             marker, = canvas.markers()
             self.assertAlmostEqual(marker["scale"], wanted, places=4)
             self.assertEqual(list(marker["point"]), [0, 0, 350])
+
+    def test_a_custom_slot_pad_shows_its_own_drawing(self):
+        canvas = features.ModelCanvas()
+        canvas.slot_types = [
+            {"id": "twin", "name": "Twin Port",
+             "strokes": [[[1, 1], [7, 1]]], "slotlets": [[4, 4]]},
+            {"id": "plain", "name": "Plain"}]
+
+        def rendered(kind):
+            image = QImage(90, 90, QImage.Format_ARGB32)
+            image.fill(0)
+            painter = QPainter(image)
+            io = features.IOPoint((0, 0, 0), (0, 0, 0), io_id="1",
+                                  io_type=kind)
+            canvas._paint_slot(painter, 45, 45, io, False)
+            painter.end()
+            return image
+
+        def count(image, color):
+            return sum(1 for y in range(image.height())
+                       for x in range(image.width())
+                       if image.pixelColor(x, y) == color)
+
+        stroke = QColor("#9fe8ff")
+        self.assertGreater(count(rendered("twin"), stroke), 10)
+        self.assertEqual(count(rendered("plain"), stroke), 0)
 
     def test_many_mouse_moves_draw_one_picture(self):
         with mock.patch.object(core.MeshView, "render", autospec=True,

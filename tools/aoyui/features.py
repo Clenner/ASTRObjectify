@@ -371,6 +371,7 @@ class ModelCanvas(ModelView):
     def _paint_slot(self, painter: QPainter, x: float, y: float,
                     io: IOPoint, selected: bool) -> None:
         """A storage slot pad: rounded square, four slotlets and its tier."""
+        custom = None
         if str(io.type) in core.IO_SLOT_TYPES:
             tier = str(io.type).upper()
         else:
@@ -386,21 +387,64 @@ class ModelCanvas(ModelView):
         painter.setBrush(QColor(20, 34, 58, 225))
         painter.drawRoundedRect(QRectF(-size, -size, size * 2, size * 2),
                                 size * 0.45, size * 0.45)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#ffd166" if selected else "#ff5a5a"))
-        for dx in (-1, 1):
-            for dy in (-1, 1):
-                painter.drawEllipse(
-                    QPointF(dx * size * 0.55, dy * size * 0.55), 2.2, 2.2)
-        painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
-        painter.setPen(QPen(QColor("#eef1f7")))
-        painter.drawText(QRectF(-size, -size, size * 2, size * 2),
-                         Qt.AlignCenter, tier)
+        if custom is not None and (custom.get("strokes")
+                                   or custom.get("slotlets")):
+            self._paint_custom_drawing(painter, custom, size, selected)
+        else:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#ffd166" if selected else "#ff5a5a"))
+            for dx in (-1, 1):
+                for dy in (-1, 1):
+                    painter.drawEllipse(
+                        QPointF(dx * size * 0.55, dy * size * 0.55), 2.2, 2.2)
+            painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
+            painter.setPen(QPen(QColor("#eef1f7")))
+            painter.drawText(QRectF(-size, -size, size * 2, size * 2),
+                             Qt.AlignCenter, tier)
         if selected:
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor("#7fb2ff"), 2, Qt.DashLine))
             painter.drawEllipse(QPointF(0, 0), size + 7, size + 7)
         painter.restore()
+
+    @staticmethod
+    def _paint_custom_drawing(painter: QPainter, entry: dict,
+                              size: float, selected: bool) -> None:
+        """Draw a custom slot type's own lines and slotlets on its pad."""
+        inner = size * 0.82
+
+        def point(xy):
+            return QPointF(-inner + float(xy[0]) / core.SLOT_GRID * 2 * inner,
+                           -inner + float(xy[1]) / core.SLOT_GRID * 2 * inner)
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor("#ffd166" if selected else "#9fe8ff"),
+                            max(1.6, size * 0.15), Qt.SolidLine,
+                            Qt.RoundCap, Qt.RoundJoin))
+        for stroke in entry.get("strokes") or []:
+            if len(stroke) < 2:
+                continue
+            path = QPainterPath(point(stroke[0]))
+            if len(stroke) == 2:
+                path.lineTo(point(stroke[1]))
+            else:
+                for index in range(1, len(stroke) - 1):
+                    here = point(stroke[index])
+                    following = point(stroke[index + 1])
+                    middle = QPointF((here.x() + following.x()) / 2.0,
+                                     (here.y() + following.y()) / 2.0)
+                    path.quadTo(here, middle)
+                path.lineTo(point(stroke[-1]))
+            painter.drawPath(path)
+        radius = max(1.8, size * 0.17)
+        for slotlet in entry.get("slotlets") or []:
+            center = point(slotlet)
+            painter.setPen(QPen(QColor("#ff5a5a"), 1.4))
+            painter.setBrush(QColor("#2a0f12"))
+            painter.drawEllipse(center, radius, radius)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#ff8a7a"))
+            painter.drawEllipse(center, radius * 0.42, radius * 0.42)
 
     # ---- transform gizmo -------------------------------------------
     def _pixels_per_world(self) -> float:

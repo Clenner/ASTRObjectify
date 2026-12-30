@@ -932,6 +932,8 @@ class KitBuildTests(WorkspaceCase):
             "result.json")
         for line in ("imp('C:/slot.obj', 'AOYSlot_twinMesh')",
                      "duplicate_asset('/Game/Slots/Any_Slot'",
+                     "slot_fac.set_editor_property('parent_class', "
+                     "unreal.ItemSlot)",
                      "slot_mesh.set_editor_property('has_navigation_data', "
                      "False)",
                      "PKG + '/AOYSlot_twin'"):

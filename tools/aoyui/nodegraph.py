@@ -873,6 +873,9 @@ class NodeItem(QGraphicsObject):
                 return False
             if storage and port.name == "number" and action == "add":
                 return False
+            if storage and port.name == "item" \
+                    and action in ("remove", "modify"):
+                return False
             return True
 
         inputs = [port for port in self.ports if port.is_input and shown(port)]

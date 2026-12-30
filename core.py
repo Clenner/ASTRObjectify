@@ -7234,6 +7234,12 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    slot_bp = unreal.EditorAssetLibrary.duplicate_asset("
             "'/Game/Slots/Any_Slot', slot_path)",
             "    if slot_bp is None:",
+            "        slot_fac = unreal.BlueprintFactory()",
+            "        slot_fac.set_editor_property('parent_class', "
+            "unreal.ItemSlot)",
+            f"        slot_bp = at.create_asset({q(slot_name)}, PKG, "
+            "unreal.Blueprint, slot_fac)",
+            "    if slot_bp is None:",
             f"        raise RuntimeError('Could not create slot {slot_name}')",
             "    unreal.EditorLoadingAndSavingUtils.save_packages("
             "[slot_mesh.get_outermost(), slot_bp.get_outermost()], False)",
