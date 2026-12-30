@@ -1654,14 +1654,19 @@ class AOYWindow(QMainWindow):
             tile.hide()
             tile.deleteLater()
         self.tiles = []
+        slot_icons = {f"slottype:{entry['id']}":
+                      slotdesigner.slot_preview_pixmap(entry)
+                      for entry in slot_types}
         plain = {"files": file_bases, "files:items": item_bases,
                  "files:blueprints": blueprint_bases}
         for heading, subtitle, action, key in modules:
             refs = [ref for base in plain.get(key, ())
                     for ref, _kind in parts.get(base, [])]
             source = icon_paths.get(key, "")
-            icon = (QPixmap(source) if source and Path(source).is_file()
-                    else game_icon(source))
+            icon = slot_icons.get(key)
+            if icon is None or icon.isNull():
+                icon = (QPixmap(source) if source and Path(source).is_file()
+                        else game_icon(source))
             if icon.isNull():
                 name = TILE_ICONS.get(key.partition(":")[0], TILE_ICONS["items"])
                 icon = game_icon("/Game/UI/Textures/Icons/" + name)

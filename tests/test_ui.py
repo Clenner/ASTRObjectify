@@ -137,6 +137,19 @@ class SlotDesignerTests(unittest.TestCase):
         self.assertEqual(canvas.shape_data(),
                          {"strokes": [], "slotlets": []})
 
+    def test_a_slot_type_tile_icon_shows_its_drawing(self):
+        pixmap = slotdesigner.slot_preview_pixmap({
+            "id": "twin", "name": "Twin Port",
+            "strokes": [[[1, 1], [7, 1]]], "slotlets": [[4, 4]]})
+        self.assertFalse(pixmap.isNull())
+        self.assertTrue(slotdesigner.slot_preview_pixmap({"id": "blank"}).isNull())
+        image = pixmap.toImage()
+        stroke = QColor("#9fe8ff")
+        painted = sum(1 for y in range(image.height())
+                      for x in range(image.width())
+                      if image.pixelColor(x, y) == stroke)
+        self.assertGreater(painted, 3)
+
     def test_custom_slot_types_can_be_picked_for_ios(self):
         slots = [{"id": "twin_port", "name": "Twin Port",
                   "strokes": [], "slotlets": []}]

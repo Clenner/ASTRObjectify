@@ -10,7 +10,8 @@ import core
 import theme
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -60,6 +61,28 @@ def _draw_slot_pattern(painter: QPainter, strokes, slotlets, origin: QPointF,
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#ff8a7a"))
         painter.drawEllipse(center, radius * 0.42, radius * 0.42)
+
+
+def slot_preview_pixmap(entry: dict, size: int = 64) -> QPixmap:
+    """A little pad showing a slot type's own drawing, for its mod tile."""
+    strokes = entry.get("strokes") or []
+    slotlets = entry.get("slotlets") or []
+    if not strokes and not slotlets:
+        return QPixmap()
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(QColor("#7fd6ff"), max(1.5, size * 0.035)))
+    painter.setBrush(QColor(20, 34, 58, 230))
+    painter.drawRoundedRect(QRectF(1, 1, size - 2, size - 2),
+                            size * 0.18, size * 0.18)
+    margin = size * 0.10
+    cell = (size - 2 * margin) / GRID
+    _draw_slot_pattern(painter, strokes, slotlets,
+                       QPointF(margin, margin), cell, 1.0, color="#9fe8ff")
+    painter.end()
+    return pixmap
 
 
 class SlotCanvas(QWidget):
