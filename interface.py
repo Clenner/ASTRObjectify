@@ -559,7 +559,12 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
       slot, or one of your own slot types made with <b>Advanced &rarr; Add
       Slot Type...</b> (drag to draw straight or curved lines, right-click a
-      dead end to add a slotlet, and the preview shows how it repeats). Saving
+      dead end to add a slotlet, and the preview shows how it repeats). In the
+      slot designer, <b>Choose where (slot name) fits</b> opens a dropdown
+      where you pick an item size and click slotlets to say where items of
+      that size fit: one slotlet for Small (T1), pairs for Medium (T2),
+      groups of four for Large (T3) and groups of eight for Extra Large (T4);
+      <b>None - can't fit</b> stops that size fitting. Saving
       an item that uses your slot type turns the drawing into its own slot pad
       in the game. The <b>IO</b> node uses the IO you
       pick: a cable plug can give or take the <b>Amount</b> plugged into it per

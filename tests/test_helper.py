@@ -326,6 +326,136 @@ SNAILS = (core.get_extracted_game_path(None) / "Astro" / "Content"
 @unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
 @unittest.skipUnless((SNAILS / "ShellSnail_Atrox_IT.uasset").is_file(),
                      "needs the extracted game files")
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+class SlotTreeTests(unittest.TestCase):
+    """Builds a custom slot type's fit spots into a cooked game slot."""
+
+    def setUp(self):
+        source = (core.get_extracted_game_path(None)
+                  / "Astro/Content/Slots/Any_Slot.uasset")
+        if not source.is_file():
+            self.skipTest("the game's slot blueprints aren't extracted here")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        for suffix in (".uasset", ".uexp"):
+            shutil.copy2(source.with_suffix(suffix),
+                         self.folder / ("Any_Slot" + suffix))
+
+    def build(self, fits, slotlets):
+        entry = core._clean_slot_shape({"slotlets": slotlets, "fits": fits})
+        with mock.patch.object(core, "fill_mesh_materials"):
+            core._add_slot_visual(self.folder,
+                                  self.folder / "Any_Slot.uasset",
+                                  "/Game/Mods/AOY/Mod", "AOYSlot_test",
+                                  self.folder, entry=entry)
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+        return self.folder / "Any_Slot.uasset"
+
+    def test_fit_spots_build_into_the_slots_own_tree(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        bp = self.build({
+            "t1": [[p] for p in points],
+            "t2": [[[1, 1], [7, 1]], [[1, 7], [7, 7]]],
+            "t3": [points]}, points)
+        ucs = core._aoytrade_json("bytecode", bp,
+                                  "UserConstructionScript")["functions"][0]
+        script = ucs["script"]
+        self.assertEqual(script[-1]["Inst"], "EndOfScript")
+        self.assertEqual(script[-2]["Inst"], "Return")
+        self.assertEqual(script[-3]["Inst"], "LetObj")
+        self.assertEqual(script[-3]["Variable"]["Variable Name"], "SubSlot")
+        calls = [step for step in script
+                 if "MakeSubslot" in json.dumps(step)]
+        self.assertEqual(len(calls), 7)
+        self.assertEqual([step["Inst"] for step in script[:3]],
+                         ["SetArray", "SetArray", "LetObj"])
+        debug = core._aoytrade_json("func-debug", bp,
+                                    "UserConstructionScript")
+        self.assertEqual(
+            debug["flags"],
+            "FUNC_Event, FUNC_Public, FUNC_HasDefaults, "
+            "FUNC_BlueprintCallable, FUNC_BlueprintEvent")
+        # The slot's own tier is one above the biggest spots it fits.
+        rows = core._aoytrade_json("dump", bp)["rows"]
+        cdo = {row["prop"]["name"]: row["prop"].get("value")
+               for row in rows
+               if str(row.get("table", "")).startswith("Default__")}
+        self.assertEqual((cdo["SlotTier"], cdo["SlotTierCount"]), ("4", "1"))
+        spots = {row["table"] for row in rows
+                 if row["prop"]["name"] == "RelativeLocation"
+                 and row["table"].startswith("AOYPos")}
+        self.assertEqual(len(spots), 7)
+
+    def test_only_the_chosen_item_sizes_can_fit(self):
+        points = [[1, 1], [7, 1]]
+        bp = self.build({"t2": [[[1, 1], [7, 1]]]}, points)
+        accepts = core._aoytrade_json("bytecode", bp,
+                                      "AcceptsItem")["functions"][0]
+        script = accepts["script"]
+        self.assertEqual([step["Inst"] for step in script],
+                         ["LetBool", "Return", "EndOfScript"])
+        text = json.dumps(script)
+        self.assertIn("ToolMoveTier", text)
+        self.assertIn("EqualEqual_IntInt", text)
+        debug = core._aoytrade_json("func-debug", bp, "AcceptsItem")
+        self.assertEqual(
+            debug["flags"],
+            "FUNC_Event, FUNC_Public, FUNC_HasOutParms, "
+            "FUNC_BlueprintCallable, FUNC_BlueprintEvent")
+        self.assertEqual([p["name"] for p in debug["props"][:2]],
+                         ["Item", "ReturnValue"])
+        self.assertEqual([p["flagValue"] for p in debug["props"][:2]],
+                         [148, 1408])
+
+    def test_none_chosen_for_every_size_fits_nothing(self):
+        bp = self.build({"t1": [], "t2": [], "t3": [], "t4": []},
+                        [[1, 1], [7, 1]])
+        accepts = core._aoytrade_json("bytecode", bp,
+                                      "AcceptsItem")["functions"][0]
+        script = accepts["script"]
+        self.assertEqual(script[0]["Expression"]["Inst"], "False")
+        ucs = core._aoytrade_json("bytecode", bp,
+                                  "UserConstructionScript")["functions"][0]
+        # An empty slot tree is built from two empty arrays, nothing else.
+        calls = [step for step in ucs["script"]
+                 if "MakeSubslot" in json.dumps(step)]
+        self.assertEqual(len(calls), 1)
+        spot_parts = [row for row in core._aoytrade_json("dump", bp)["rows"]
+                      if row["prop"]["name"] == "RelativeLocation"
+                      and row["table"].startswith("AOYPos")]
+        self.assertEqual(spot_parts, [])
+
+    def test_extra_large_spots_get_their_own_middle(self):
+        points = [[1, 1], [3, 1], [5, 1], [7, 1],
+                  [1, 7], [3, 7], [5, 7], [7, 7]]
+        bp = self.build({"t4": [points],
+                         "t3": [[p for p in points if p[0] < 4],
+                                [p for p in points if p[0] > 4]]}, points)
+        ucs = core._aoytrade_json("bytecode", bp,
+                                  "UserConstructionScript")["functions"][0]
+        calls = [step for step in ucs["script"]
+                 if "MakeSubslot" in json.dumps(step)]
+        self.assertEqual(len(calls), 15)
+        rows = core._aoytrade_json("dump", bp)["rows"]
+        cdo = {row["prop"]["name"]: row["prop"].get("value")
+               for row in rows
+               if str(row.get("table", "")).startswith("Default__")}
+        self.assertEqual(cdo["SlotTier"], "5")
+        spots = [row for row in rows
+                 if row["prop"]["name"] == "RelativeLocation"
+                 and row["table"].startswith("AOYPos")]
+        self.assertEqual(len(spots), 15)
+        # One of the spots sits in the middle of the eight Extra Large
+        # slotlets: grid middle row y=4 is game y=0.
+        locations = []
+        for row in spots:
+            value = row["prop"]["fields"][0]["value"]
+            locations.append([float(n) for n in value.split(",")])
+        self.assertIn([0.0, 0.0, 3.0], locations)
+
+
 class InheritedIconTests(unittest.TestCase):
     def test_an_item_without_its_own_icon_inherits_its_parents(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4890,37 +4890,89 @@ IO_SLOT_TYPES = {
 
 SLOT_TYPES_FILE = ".aoy_slottypes.json"
 SLOT_GRID = 8
+SLOT_PAD_TOP = 3.0
+SLOT_FIT_TIERS = (1, 2, 3, 4)
+SLOT_FIT_NAMES = {1: "Small (T1)", 2: "Medium (T2)", 3: "Large (T3)",
+                  4: "Extra Large (T4)"}
+SLOT_FIT_COLORS = {1: "#6ee7a8", 2: "#ffc857", 3: "#c79bff", 4: "#ff8fa3"}
+SLOT_FIT_SLOTLETS = {1: 1, 2: 2, 3: 4, 4: 8}
 
 
 def _slot_types_path(workspace_path, root=None) -> Path:
     return _resolve_workspace(workspace_path, root) / SLOT_TYPES_FILE
 
 
+def _slot_point(value):
+    """One clamped grid point from saved design data, or None."""
+    try:
+        x, y = (int(round(float(value[0]))), int(round(float(value[1]))))
+    except (TypeError, ValueError, IndexError):
+        return None
+    return [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
+
+
+def _clean_slot_fits(raw, slotlets) -> dict:
+    """Tidy which slotlets each item size fits on.
+
+    Every size has spots made of 1, 2, 4 or 8 drawn slotlets ("t1".."t4").
+    Spots of one size don't share slotlets, and a spot of one size is either
+    inside, around or apart from the spots of the other sizes.
+    """
+    pool = {tuple(point) for point in slotlets}
+    cleaned = {f"t{tier}": [] for tier in SLOT_FIT_TIERS}
+    if not isinstance(raw, dict):
+        return cleaned
+    accepted: list[frozenset] = []
+    for tier in reversed(SLOT_FIT_TIERS):
+        size = SLOT_FIT_SLOTLETS[tier]
+        taken: set = set()
+        for group in raw.get(f"t{tier}") or []:
+            if not isinstance(group, (list, tuple)):
+                continue
+            points = []
+            for item in group:
+                xy = _slot_point(item)
+                if xy is None or tuple(xy) not in pool:
+                    continue
+                if xy in points:
+                    continue
+                points.append(xy)
+            if len(points) != size:
+                continue
+            here = frozenset(tuple(point) for point in points)
+            if here & taken:
+                continue
+            if any(here != other and here & other
+                   and not (here <= other or other <= here)
+                   for other in accepted):
+                continue
+            taken |= here
+            accepted.append(here)
+            cleaned[f"t{tier}"].append(points)
+    return cleaned
+
+
 def _clean_slot_shape(data) -> dict:
     """Clamp a slot type's drawn strokes and slotlets to the design grid."""
+    data = data if isinstance(data, dict) else {}
     strokes = []
-    for raw in (data or {}).get("strokes") or []:
+    for raw in data.get("strokes") or []:
         points = []
         for point in raw or []:
-            try:
-                x, y = (int(round(float(point[0]))), int(round(float(point[1]))))
-            except (TypeError, ValueError, IndexError):
-                continue
-            xy = [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
-            if not points or points[-1] != xy:
+            xy = _slot_point(point)
+            if xy is not None and (not points or points[-1] != xy):
                 points.append(xy)
         if len(points) >= 2:
             strokes.append(points)
     slotlets = []
-    for point in (data or {}).get("slotlets") or []:
-        try:
-            x, y = (int(round(float(point[0]))), int(round(float(point[1]))))
-        except (TypeError, ValueError, IndexError):
-            continue
-        xy = [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
-        if xy not in slotlets:
+    for point in data.get("slotlets") or []:
+        xy = _slot_point(point)
+        if xy is not None and xy not in slotlets:
             slotlets.append(xy)
-    return {"strokes": strokes, "slotlets": slotlets}
+    shape = {"strokes": strokes, "slotlets": slotlets}
+    if "fits" in data:
+        shape["fits"] = _clean_slot_fits(data.get("fits"), slotlets)
+    return shape
 
 
 def list_slot_types(workspace_path, root=None) -> list[dict]:
@@ -5125,7 +5177,7 @@ def slot_mesh_obj(slot: dict) -> str:
                          0, SLOT_GRID)
     x0, x1 = (low_x - 4.0) * SLOT_CELL, (high_x - 4.0) * SLOT_CELL
     y0, y1 = (4.0 - high_y) * SLOT_CELL, (4.0 - low_y) * SLOT_CELL
-    pad_top = 3.0
+    pad_top = SLOT_PAD_TOP
     prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0.0, pad_top)
 
     half_width = 1.2
@@ -5170,6 +5222,280 @@ def slot_mesh_obj(slot: dict) -> str:
     lines += ["f " + " ".join(f"{index}/{index}" for index in polygon)
               for polygon in faces]
     return "\n".join(lines) + "\n"
+
+
+class _FitGroup:
+    """One place where an item of a size fits: a group of drawn slotlets."""
+
+    __slots__ = ("tier", "points", "keys")
+
+    def __init__(self, tier, points):
+        self.tier = tier
+        self.points = [tuple(point) for point in points]
+        self.keys = frozenset(self.points)
+
+
+class _FitNode:
+    """A spot in the game's binary subslot tree.
+
+    A node of tier ``cap`` splits into two children of tier ``cap - 1``;
+    a tier-2 node's two leaves are the drawn slotlets.
+    """
+
+    __slots__ = ("cap", "slots", "subs", "group", "leaves", "point",
+                 "comp")
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.slots = [None, None]
+        self.subs = []
+        self.group = None
+        self.leaves = [None, None]
+        self.point = None
+        self.comp = None
+
+
+def _slot_world(point) -> tuple[float, float]:
+    """A design grid point in the slot blueprint's own space."""
+    return ((float(point[0]) - 4.0) * SLOT_CELL,
+            (float(point[1]) - 4.0) * SLOT_CELL)
+
+
+def _empty_fit_node(cap) -> _FitNode:
+    node = _FitNode(cap)
+    if cap >= 3:
+        node.subs = [_empty_fit_node(cap - 1), _empty_fit_node(cap - 1)]
+    return node
+
+
+def _fit_overlap_components(groups) -> list[list[_FitGroup]]:
+    """Groups that share slotlets, and so have to stay in one subtree."""
+    seen: set[int] = set()
+    result = []
+    for start in range(len(groups)):
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [start]
+        component = []
+        while stack:
+            index = stack.pop()
+            component.append(groups[index])
+            for other in range(len(groups)):
+                if other not in seen and (groups[index].keys
+                                          & groups[other].keys):
+                    seen.add(other)
+                    stack.append(other)
+        result.append(component)
+    return result
+
+
+def _component_splits(sizes, capacity):
+    """Ways to deal the overlap groups into the two halves of a spot."""
+    count = len(sizes)
+    result = []
+    for mask in range(1 << count):
+        if not (mask & 1):
+            continue
+        left = [i for i in range(count) if mask & (1 << i)]
+        right = [i for i in range(count) if not (mask & (1 << i))]
+        if (sum(sizes[i] for i in left) > capacity
+                or sum(sizes[i] for i in right) > capacity):
+            continue
+        result.append((left, right))
+    result.sort(key=lambda sides: -sum(sizes[i] for i in sides[0]))
+    return result
+
+
+def _fit_split_points(node, points, below) -> bool:
+    """Split a spot's slotlets over its two halves, keeping small spots whole."""
+    ordered = sorted(points)
+    half = 1 << (node.cap - 2)
+    total = len(ordered)
+    if total != half * 2:
+        return False
+    # Half a spot is always built around its first slotlet so each split is
+    # only tried once.
+    from itertools import combinations
+    candidates = []
+    for rest in combinations(range(1, total), half - 1):
+        lobe = frozenset([ordered[0]] + [ordered[i] for i in rest])
+        # A smaller spot can't have slotlets on both sides of the split.
+        if any((other.keys & lobe) and not (other.keys <= lobe)
+               for other in below):
+            continue
+        candidates.append(lobe)
+    # Prefer halves that are exactly a smaller spot the person chose.
+    chosen = [other.keys for other in below if other.tier == node.cap - 1]
+
+    def rank(lobe):
+        whole = sum(1 for other in below if other.keys <= lobe)
+        return (0 if lobe in chosen else 1, -whole, sorted(lobe))
+
+    candidates.sort(key=rank)
+    for lobe in candidates:
+        other_side = points - lobe
+        left_groups = [other for other in below if other.keys <= lobe]
+        right_groups = [other for other in below
+                        if other.keys <= other_side]
+        left_node, right_node = _FitNode(node.cap - 1), _FitNode(node.cap - 1)
+        if (_fit_assign(left_node, left_groups, lobe)
+                and _fit_assign(right_node, right_groups, other_side)):
+            node.subs = [left_node, right_node]
+            return True
+    return False
+
+
+def _fit_assign(node, groups, points=None) -> bool:
+    cap = node.cap
+    if points is None:
+        points = frozenset().union(
+            *(group.keys for group in groups)) if groups else frozenset()
+    points = frozenset(points)
+    if cap <= 1:
+        return not points and not groups
+    top = [group for group in groups if group.tier == cap]
+    if len(top) > 1:
+        return False
+    if top:
+        group = top[0]
+        if group.keys != points:
+            return False
+        below = [other for other in groups if other is not group]
+        node.group = group
+        if cap == 2:
+            if len(points) != 2:
+                return False
+            node.leaves = list(group.points)
+            return True
+        return _fit_split_points(node, points, below)
+    if cap == 2:
+        if len(points) > 2 or any(group.tier != 1 for group in groups):
+            return False
+        singles = [tuple(group.points[0]) for group in groups]
+        if len(set(singles)) != len(singles):
+            return False
+        if any(point not in points for point in singles):
+            return False
+        rest = sorted(point for point in points
+                      if point not in set(singles))
+        leaves = [list(point) for point in singles + rest]
+        node.leaves = leaves + [None] * (2 - len(leaves))
+        return True
+    if not points and not groups:
+        node.subs = [_empty_fit_node(cap - 1), _empty_fit_node(cap - 1)]
+        return True
+    # Groups that share slotlets stay together; slotlets outside every group
+    # ride along on their own so the whole spot still gets leaf positions.
+    components = [(component,
+                   frozenset().union(*(group.keys for group in component)))
+                  for component in _fit_overlap_components(groups)]
+    covered = frozenset().union(*(comp_points
+                                  for _groups, comp_points in components)) \
+        if components else frozenset()
+    for point in sorted(points - covered):
+        components.append(([], frozenset([point])))
+    capacity = 1 << (cap - 2)
+    sizes = [len(comp_points) for _groups, comp_points in components]
+    if any(size > capacity for size in sizes):
+        return False
+    for left, right in _component_splits(sizes, capacity):
+        left_groups = [group for i in left for group in components[i][0]]
+        right_groups = [group for i in right for group in components[i][0]]
+        left_points = frozenset().union(*(components[i][1] for i in left)) \
+            if left else frozenset()
+        right_points = frozenset().union(
+            *(components[i][1] for i in right)) if right else frozenset()
+        left_node, right_node = _FitNode(cap - 1), _FitNode(cap - 1)
+        if (_fit_assign(left_node, left_groups, left_points)
+                and _fit_assign(right_node, right_groups, right_points)):
+            node.subs = [left_node, right_node]
+            return True
+    return False
+
+
+def slot_fit_plan(entry: dict | None) -> dict | None:
+    """How a custom slot type turns its fit spots into the game's slot tree.
+
+    Returns None for slot types made before fits existed (they keep the
+    plain "any item" game slot).  Otherwise returns the tree of subslots,
+    the scene components it needs and which item tiers are welcome.
+    """
+    if not isinstance(entry, dict) or "fits" not in entry:
+        return None
+    shape = _clean_slot_shape(entry)
+    fits = shape["fits"]
+    groups = [_FitGroup(tier, points)
+              for tier in SLOT_FIT_TIERS
+              for points in fits.get(f"t{tier}") or []]
+    allowed = sorted({group.tier for group in groups})
+    if not groups:
+        return {"slot_tier": 2, "allowed": [],
+                "tree": {"slots": [None, None], "subs": []},
+                "components": []}
+    # The slot's own top tier is left free for items bigger than anything it
+    # fits, so every chosen spot gets its own placed component in the middle
+    # of its slotlets instead of falling back to the slot's own origin.
+    root = None
+    tried = 0
+    for tier in range(max(allowed) + 1, 10):
+        candidate = _FitNode(tier)
+        fresh = [_FitGroup(group.tier, group.points) for group in groups]
+        if _fit_assign(candidate, fresh):
+            root = candidate
+            tried = tier
+            break
+    if root is None:
+        return {"slot_tier": 2, "allowed": [],
+                "tree": {"slots": [None, None], "subs": []},
+                "components": []}
+
+    components: list[dict] = []
+
+    def build(node: _FitNode, is_root: bool) -> dict:
+        if node.cap == 2:
+            leaf_names = []
+            for point in node.leaves:
+                if point is None:
+                    leaf_names.append(None)
+                    continue
+                name = f"AOYPos{len(components) + 1}"
+                x, y = _slot_world(point)
+                components.append({"name": name,
+                                   "location": [x, y, SLOT_PAD_TOP]})
+                leaf_names.append(name)
+            real = [_slot_world(point) for point in node.leaves
+                    if point is not None]
+            node.point = ((sum(p[0] for p in real) / len(real),
+                           sum(p[1] for p in real) / len(real))
+                          if real else None)
+            node.slots = leaf_names
+            node.subs = []
+            if not is_root and node.point is not None:
+                name = f"AOYPos{len(components) + 1}"
+                components.append({"name": name, "location": [
+                    node.point[0], node.point[1], SLOT_PAD_TOP]})
+                node.comp = name
+            return {"slots": list(node.slots), "subs": []}
+        children = [build(child, False) for child in node.subs]
+        node.slots = [child.comp if child else None for child in node.subs]
+        while len(node.slots) < 2:
+            node.slots.append(None)
+        real = [child.point for child in node.subs
+                if child.point is not None]
+        node.point = ((sum(p[0] for p in real) / len(real),
+                       sum(p[1] for p in real) / len(real))
+                      if real else None)
+        if not is_root and node.point is not None:
+            name = f"AOYPos{len(components) + 1}"
+            components.append({"name": name, "location": [
+                node.point[0], node.point[1], SLOT_PAD_TOP]})
+            node.comp = name
+        return {"slots": list(node.slots), "subs": children}
+
+    tree = build(root, True)
+    return {"slot_tier": tried, "allowed": allowed, "tree": tree,
+            "components": components}
 
 
 def io_slot_class(io_type, slot_types=None) -> str:
@@ -7455,11 +7781,13 @@ def _game_model_file(mesh: str, root: str | Path | None = None) -> Path:
 
 
 def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
-                     root: str | Path | None = None) -> None:
-    """Give a built slot blueprint the drawn mesh as its visible pad."""
+                     root: str | Path | None = None,
+                     entry: dict | None = None) -> None:
+    """Give a built slot blueprint its pad and the places items fit on it."""
     import tempfile
     mesh_path = f"{package}/{name}Mesh/{name}Mesh"
-    payload = {"components": [{
+    plan = slot_fit_plan(entry) if entry is not None else None
+    parts = [{
         "name": "Visible Mesh",
         "class": "/Script/Engine/StaticMeshComponent",
         "parent": "DefaultSceneRoot",
@@ -7470,16 +7798,33 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
             {"name": "RelativeLocation", "type": "vector",
              "value": [0.0, 0.0, 0.0]},
             {"name": "BodyInstance", "type": "no_collision", "value": True},
-        ]}]}
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as handle:
-        json.dump(payload, handle)
-        data_file = Path(handle.name)
-    try:
-        _aoytrade_json("bp-add-components", blueprint_path, data_file,
-                       timeout=300)
-    finally:
-        data_file.unlink(missing_ok=True)
+        ]}]
+    for spot in (plan or {}).get("components") or []:
+        parts.append({
+            "name": spot["name"],
+            "class": "/Script/Engine/SceneComponent",
+            "parent": "DefaultSceneRoot",
+            "native": False,
+            "variable": True,
+            "props": [{"name": "RelativeLocation", "type": "vector",
+                       "value": list(spot["location"])}]})
+
+    def ask(command, data):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(data, handle)
+            data_file = Path(handle.name)
+        try:
+            return _aoytrade_json(command, blueprint_path, data_file,
+                                  timeout=300)
+        finally:
+            data_file.unlink(missing_ok=True)
+
+    ask("bp-add-components", {"components": parts})
+    if plan is not None:
+        ask("bp-slot-tree", {"slot_tier": plan["slot_tier"],
+                             "allowed": plan["allowed"],
+                             "tree": plan["tree"]})
     try:
         fill_mesh_materials(workspace_path, mesh_path, root=root)
     except (OSError, ValueError):
@@ -7589,6 +7934,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
                   for item in spec.get("connectors") or []
                   if len(item) > 7 and isinstance(item[7], str)}
     slot_builds: list[dict] = []
+    slot_entries: dict[str, dict] = {}
     for entry in spec.get("slot_types") or []:
         slot_id = str(entry.get("id") or "").strip()
         if slot_id.lower() not in used_types:
@@ -7598,6 +7944,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         slot_mesh.write_text(slot_mesh_obj(entry), encoding="utf-8")
         slot_builds.append({"name": slot_name,
                             "mesh_source": slot_mesh.as_posix()})
+        slot_entries[slot_name] = entry
     if slot_builds:
         spec = {**spec, "slot_builds": slot_builds}
     try:
@@ -7646,7 +7993,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             slot_bp = dest_dir / f"{build['name']}.uasset"
             if slot_bp.is_file():
                 _add_slot_visual(workspace, slot_bp, package, build["name"],
-                                 root)
+                                 root, entry=slot_entries.get(build["name"]))
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 

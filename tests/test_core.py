@@ -1900,6 +1900,172 @@ class SlotTypeTests(WorkspaceCase):
         self.assertIn("\nf ", empty)
         self.assertNotEqual(plain, obj)
 
+    def test_a_slot_type_keeps_where_each_size_fits(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7], [4, 4], [4, 1]]
+        saved = core.save_slot_type(self.workspace, {
+            "name": "Fits", "slotlets": points,
+            "fits": {
+                "t1": [[[1, 1]], [[1, 1]], [[4, 4]], [[3, 3]]],
+                "t2": [[[1, 1], [7, 1]], [[1, 1], [7, 7]],
+                       [[1, 1]], [[4, 4], [99, 99]]],
+                "t3": [[[7, 7], [1, 7], [4, 4], [4, 1]]],
+                "t4": []}}, self.root)
+        fits = saved["fits"]
+        # A slotlet can only be one T1 spot, once; unknown ones are dropped.
+        self.assertEqual(fits["t1"], [[[1, 1]], [[4, 4]]])
+        # The second pair shares its slotlet with the first; the short group
+        # and the one with a slotlet nobody drew are dropped.
+        self.assertEqual(fits["t2"], [[[1, 1], [7, 1]]])
+        self.assertEqual(fits["t3"], [[[7, 7], [1, 7], [4, 4], [4, 1]]])
+        # Two sizes that overlap without one containing the other can't both
+        # be kept; the bigger size wins.
+        conflict = core._clean_slot_fits(
+            {"t2": [[[1, 1], [7, 1]]],
+             "t3": [[[1, 1], [7, 7], [1, 7], [4, 4]]]}, points)
+        self.assertEqual(conflict["t3"], [[[1, 1], [7, 7], [1, 7], [4, 4]]])
+        self.assertEqual(conflict["t2"], [])
+        listed = core.list_slot_types(self.workspace, self.root)[0]
+        self.assertEqual(listed["fits"], fits)
+        legacy = core.save_slot_type(self.workspace, {
+            "name": "Old", "slotlets": points}, self.root)
+        self.assertNotIn("fits", legacy)
+        self.assertIsNone(core.slot_fit_plan(legacy))
+
+    def test_fit_spots_become_the_games_slot_tree(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        entry = core._clean_slot_shape({
+            "slotlets": points, "fits": {
+                "t1": [[p] for p in points],
+                "t2": [[[1, 1], [7, 1]], [[1, 7], [7, 7]]],
+                "t3": [[[1, 1], [7, 1], [1, 7], [7, 7]]]}})
+        plan = core.slot_fit_plan(entry)
+        # One tier above the biggest spots, like the game's larger slots.
+        self.assertEqual(plan["slot_tier"], 4)
+        self.assertEqual(plan["allowed"], [1, 2, 3])
+        spots = {c["name"]: c["location"] for c in plan["components"]}
+        self.assertEqual(len(spots), 7)
+        # Leaves sit on the drawn slotlets; each spot's middle is between
+        # the slotlets it holds.
+        self.assertEqual(spots["AOYPos1"], [-25.5, -25.5, 3.0])
+        self.assertEqual(spots["AOYPos3"], [0.0, -25.5, 3.0])
+        self.assertEqual(spots["AOYPos7"], [0.0, 0.0, 3.0])
+        tree = plan["tree"]
+        self.assertEqual(tree["slots"], ["AOYPos7", None])
+        large, empty = tree["subs"]
+        self.assertEqual(len(empty["slots"]), 2)
+        self.assertEqual(empty["slots"], [None, None])
+        self.assertEqual(large["slots"], ["AOYPos3", "AOYPos6"])
+        below, above = large["subs"]
+        self.assertEqual(below["slots"], ["AOYPos1", "AOYPos2"])
+        self.assertEqual(above["slots"], ["AOYPos4", "AOYPos5"])
+        self.assertEqual((below["subs"], above["subs"]), ([], []))
+
+    def test_fit_spots_can_be_left_off_or_block_every_size(self):
+        points = [[1, 1], [7, 1]]
+        none = core._clean_slot_shape({
+            "slotlets": points, "fits": {"t1": [], "t2": [], "t3": [],
+                                          "t4": []}})
+        plan = core.slot_fit_plan(none)
+        self.assertEqual((plan["slot_tier"], plan["allowed"]), (2, []))
+        self.assertEqual(plan["components"], [])
+        # A single Medium pair gets its own middle between the two slotlets.
+        pair = core._clean_slot_shape({
+            "slotlets": points, "fits": {"t2": [[[1, 1], [7, 1]]]}})
+        plan = core.slot_fit_plan(pair)
+        self.assertEqual((plan["slot_tier"], plan["allowed"]), (3, [2]))
+        self.assertEqual(plan["tree"]["slots"], ["AOYPos3", None])
+        self.assertEqual(plan["tree"]["subs"][0]["slots"],
+                         ["AOYPos1", "AOYPos2"])
+        self.assertEqual(plan["components"][2]["location"],
+                         [0.0, -25.5, 3.0])
+
+    def test_a_slot_visual_also_places_its_fit_spots(self):
+        asked = []
+
+        def helper(command, _asset, *data, **_options):
+            asked.append((command, json.loads(Path(data[-1])
+                                              .read_text("utf-8"))))
+            return {}
+
+        bp = self.root / "Astro/Content/Mods/AOY/Mod/AOYSlot_quad.uasset"
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_bytes(b"x")
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        entry = core._clean_slot_shape({
+            "slotlets": points, "fits": {
+                "t2": [[[1, 1], [7, 1]], [[1, 7], [7, 7]]],
+                "t3": [points]}})
+        with mock.patch.object(core, "_aoytrade_json", helper), \
+                mock.patch.object(core, "fill_mesh_materials"):
+            core._add_slot_visual(self.root, bp, "/Game/Mods/AOY/Mod",
+                                  "AOYSlot_quad", self.root, entry=entry)
+        self.assertEqual([name for name, _ in asked],
+                         ["bp-add-components", "bp-slot-tree"])
+        parts = asked[0][1]["components"]
+        self.assertEqual(parts[0]["name"], "Visible Mesh")
+        spot_parts = {part["name"]: part for part in parts[1:]}
+        self.assertEqual(len(spot_parts), 7)
+        self.assertTrue(all(part["class"] == "/Script/Engine/SceneComponent"
+                            and part["variable"] is True
+                            for part in spot_parts.values()))
+        tree = asked[1][1]
+        self.assertEqual((tree["slot_tier"], tree["allowed"]), (4, [2, 3]))
+        self.assertEqual(tree["tree"]["slots"], ["AOYPos7", None])
+
+    def test_a_built_slot_gets_its_fit_spots(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        points = [[1, 1], [7, 1]]
+        core.save_slot_type(workspace, {
+            "name": "Pair", "slotlets": points,
+            "fits": {"t2": [[[1, 1], [7, 1]]]}}, self.root)
+        def run_unreal(_editor, _project, _script, _timeout):
+            # The kit script writes its result next to itself and cook
+            # output appears in the temp folder; fake both here.
+            script = Path(_script)
+            (script.parent / "cooked" / "Mod" / "Content" / "Mods" / "AOY"
+             / "Mod").mkdir(parents=True, exist_ok=True)
+            for name in ("Lamp_IT", "Lamp_BP", "AOYSlot_pair",
+                         "AOYSlot_pairMesh"):
+                (script.parent / "cooked" / "Mod" / "Content" / "Mods"
+                 / "AOY" / "Mod" / f"{name}.uasset").write_bytes(b"x")
+            (script.parent / "result.json").write_text(
+                json.dumps({"ok": True}), encoding="utf-8")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        seen = {}
+
+        def add_slot(ws, bp, package, name, root=None, entry=None):
+            seen[name] = entry
+
+        def cook(project, package, class_name, item_names, out, timeout=None,
+                 extra_names=()):
+            folder = out / project.stem / "Content" / "Mods" / "AOY" / "Mod"
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in (class_name + "_IT", class_name + "_BP",
+                         *extra_names):
+                (folder / f"{name}.uasset").write_bytes(b"x")
+            return folder
+
+        with mock.patch.object(core, "_resolve_project",
+                               return_value=self.root / "Kit/Astro.uproject"), \
+                mock.patch.object(core, "_resolve_editor",
+                                  return_value="ue"), \
+                mock.patch.object(core, "_run_in_unreal", run_unreal), \
+                mock.patch.object(core, "_cook_kit_item", cook), \
+                mock.patch.object(core, "_apply_item_look"), \
+                mock.patch.object(core, "_add_item_body"), \
+                mock.patch.object(core, "_add_slot_visual", add_slot), \
+                mock.patch.object(core, "mod_game_asset",
+                                  side_effect=lambda ws, rel, root=None:
+                                  workspace / rel):
+            spec = core._kit_spec_from_changes(
+                {"connectors": [[70, 0, 10, 0, 0, 0, "1", "pair"]]}, "Lamp")
+            spec["slot_types"] = core._slot_types_for_workspace(
+                workspace, self.root)
+            core.build_kit_item(workspace, "Lamp", spec, self.root)
+        self.assertEqual(seen["AOYSlot_pair"]["fits"]["t2"],
+                         [[[1, 1], [7, 1]]])
+
 
 class NumberTypeTests(unittest.TestCase):
     def test_whole_and_decimal_numbers_are_the_same_number_kind(self):

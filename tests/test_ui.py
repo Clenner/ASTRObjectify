@@ -150,6 +150,145 @@ class SlotDesignerTests(unittest.TestCase):
                       if image.pixelColor(x, y) == stroke)
         self.assertGreater(painted, 3)
 
+    def test_choosing_where_each_item_size_fits(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        dialog = slotdesigner.SlotDesignerDialog({
+            "id": "quad", "name": "Quad", "strokes": [],
+            "slotlets": points})
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.fits_button.text(),
+                         'Choose where "Quad" fits')
+        self.assertIs(dialog.fits_button.menu(), dialog.fits_menu)
+        self.assertFalse(dialog.fits_defined)
+        self.assertNotIn("fits", dialog.slot_data())
+        dialog.choose_fits_size(1)
+        self.assertTrue(dialog.fits_defined)
+        self.assertTrue(dialog.fits_bar.isVisibleTo(dialog))
+        self.assertFalse(dialog.line_btn.isEnabled())
+        canvas = dialog.canvas
+        canvas.resize(360, 360)
+
+        def click(point):
+            QTest.mouseClick(canvas, Qt.LeftButton,
+                             pos=canvas._at(point).toPoint())
+
+        for point in points:
+            click(point)
+        # Small items use one slotlet each; every clicked slotlet is a spot.
+        self.assertEqual(len(canvas.fits[1]), 4)
+        self.assertEqual(canvas.fits[1][0], [[1, 1]])
+        # Medium items use pairs of slotlets.
+        dialog.choose_fits_size(2)
+        click([1, 1])
+        self.assertEqual(canvas._pending, [[1, 1]])
+        self.assertIn("Picked 1 of 2", dialog.fits_label.text())
+        click([7, 1])
+        self.assertEqual(canvas.fits[2], [[[1, 1], [7, 1]]])
+        self.assertEqual(canvas._pending, [])
+        # Clicking a slotlet of a spot removes that whole spot.
+        click([1, 1])
+        self.assertEqual(canvas.fits[2], [])
+        click([1, 1])
+        click([7, 1])
+        # Large items use groups of four; a pair inside the four stays.
+        dialog.choose_fits_size(3)
+        for point in points:
+            click(point)
+        self.assertEqual(canvas.fits[3], [points])
+        self.assertEqual(canvas.fits[2], [[[1, 1], [7, 1]]])
+        # "None - can't fit" clears the chosen size.
+        dialog.choose_fits_size(1)
+        dialog.none_fits_btn.click()
+        self.assertEqual(canvas.fits[1], [])
+        self.assertIn("can't fit", dialog.fits_label.text())
+        data = dialog.slot_data()
+        self.assertEqual(data["fits"]["t1"], [])
+        self.assertEqual(data["fits"]["t2"], [[[1, 1], [7, 1]]])
+        self.assertEqual(data["fits"]["t3"], [points])
+        # The dropdown lists every size with how many spots it has.
+        dialog._rebuild_fits_menu()
+        labels = [action.text() for action in dialog.fits_menu.actions()]
+        medium = next(a for a in dialog.fits_menu.actions()
+                      if "Medium (T2)" in a.text())
+        self.assertIn("1 spot", medium.text())
+        self.assertIn("Small (T1) - 1 slotlet: none", labels[0])
+        medium.trigger()
+        self.assertEqual(dialog.active_tier, 2)
+        # Picking another size switches to it; picking it again stops.
+        dialog.choose_fits_size(3)
+        self.assertEqual(dialog.active_tier, 3)
+        self.assertTrue(dialog.fits_bar.isVisibleTo(dialog))
+        dialog.choose_fits_size(3)
+        self.assertIsNone(dialog.active_tier)
+        self.assertFalse(dialog.fits_bar.isVisibleTo(dialog))
+        self.assertTrue(dialog.line_btn.isEnabled())
+        self.assertTrue(dialog.canvas.fits_mode is None)
+
+    def test_the_slot_view_draws_where_each_size_fits(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        canvas = slotdesigner.SlotCanvas([], points)
+        canvas.resize(360, 360)
+        canvas.set_fits({"t2": [[[1, 1], [7, 1]]],
+                         "t3": [points]})
+        canvas.set_fits_mode(2)
+        image = canvas.grab().toImage()
+        # The Medium spot marks the middle between its two slotlets.
+        middle = canvas._at([4, 1]).toPoint()
+        self.assertEqual(image.pixelColor(middle.x(), middle.y()),
+                         QColor(core.SLOT_FIT_COLORS[2]))
+        # The first of eight Extra Large picks is remembered until the
+        # group is done or another size is chosen.
+        canvas.set_fits_mode(4)
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([1, 1]).toPoint())
+        self.assertEqual(canvas._pending, [[1, 1]])
+        self.assertTrue(canvas.grab().toImage().size().isValid())
+        canvas.set_fits_mode(2)
+        self.assertEqual(canvas._pending, [])
+
+    def test_a_new_fit_spot_drops_smaller_spots_it_would_cut(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7], [4, 4]]
+        dialog = slotdesigner.SlotDesignerDialog({
+            "id": "five", "name": "Five", "strokes": [],
+            "slotlets": points})
+        self.addCleanup(dialog.deleteLater)
+        canvas = dialog.canvas
+        canvas.resize(360, 360)
+
+        def click(point):
+            QTest.mouseClick(canvas, Qt.LeftButton,
+                             pos=canvas._at(point).toPoint())
+
+        dialog.choose_fits_size(2)
+        click([1, 1])
+        click([7, 1])
+        self.assertEqual(canvas.fits[2], [[[1, 1], [7, 1]]])
+        dialog.choose_fits_size(3)
+        for point in ([1, 1], [4, 4], [1, 7], [7, 7]):
+            click(point)
+        # The Large spot only shares one slotlet with the Medium pair, so
+        # the pair can't stay.
+        self.assertEqual(canvas.fits[2], [])
+        self.assertEqual(canvas.fits[3], [[[1, 1], [4, 4], [1, 7], [7, 7]]])
+
+    def test_a_slot_type_saved_with_fits_loads_them_back(self):
+        dialog = slotdesigner.SlotDesignerDialog({
+            "id": "pad", "name": "Pad", "strokes": [],
+            "slotlets": [[1, 1], [7, 1], [1, 7], [7, 7]],
+            "fits": {"t2": [[[1, 1], [7, 1]]],
+                     "t3": [], "t4": [], "t1": []}})
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.fits_defined)
+        self.assertEqual(dialog.canvas.fits[2], [[[1, 1], [7, 1]]])
+        self.assertEqual(dialog.slot_data()["fits"]["t2"],
+                         [[[1, 1], [7, 1]]])
+        dialog.name_edit.setText("New Pad")
+        self.assertEqual(dialog.fits_button.text(),
+                         'Choose where "New Pad" fits')
+        # Dropping a slotlet from the drawing drops spots that used it.
+        dialog.canvas._toggle_slotlet([1, 1])
+        self.assertEqual(dialog.canvas.fits[2], [])
+
     def test_custom_slot_types_can_be_picked_for_ios(self):
         slots = [{"id": "twin_port", "name": "Twin Port",
                   "strokes": [], "slotlets": []}]

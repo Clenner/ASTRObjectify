@@ -1992,6 +1992,86 @@ if (command == "function-info")
     return 0;
 }
 
+// Diagnostic: a function's local / parameter property details.
+if (command == "func-debug")
+{
+    var fe = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == args[2]);
+    if (fe == null)
+    {
+        Console.Error.WriteLine("No such function: " + args[2]);
+        return 4;
+    }
+    object PropInfo(UAssetAPI.FieldTypes.FProperty p)
+    {
+        var info = new Dictionary<string, object?>
+        {
+            ["name"] = p.Name.ToString(),
+            ["type"] = p.GetType().Name,
+            ["flags"] = p.PropertyFlags.ToString(),
+            ["flagValue"] = (uint)p.PropertyFlags,
+            ["elementSize"] = p.ElementSize,
+            ["arrayDim"] = p.ArrayDim.ToString(),
+            ["objectFlags"] = p.Flags.ToString(),
+        };
+        if (p is UAssetAPI.FieldTypes.FObjectProperty op)
+            info["class"] = op.PropertyClass.Index;
+        if (p is UAssetAPI.FieldTypes.FBoolProperty bp)
+        {
+            info["nativeBool"] = bp.NativeBool;
+            info["fieldSize"] = bp.FieldSize;
+            info["byteOffset"] = bp.ByteOffset;
+            info["byteMask"] = bp.ByteMask;
+            info["fieldMask"] = bp.FieldMask;
+        }
+        if (p is UAssetAPI.FieldTypes.FArrayProperty ap && ap.Inner != null)
+            info["inner"] = PropInfo(ap.Inner);
+        return info;
+    }
+    var props = (fe.LoadedProperties ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>())
+        .Select(PropInfo).ToArray();
+    var refs = new List<object>();
+    void WalkRefs(UAssetAPI.Kismet.Bytecode.KismetExpression? expr)
+    {
+        if (expr == null) return;
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalVariable lv)
+            refs.Add(new { inst = "Local", name = lv.Variable.New?.Path?.LastOrDefault().ToString(),
+                owner = lv.Variable.New?.ResolvedOwner.Index, names = lv.Variable.New?.Path?.Select(x => x.ToString()).ToArray() });
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable iv)
+            refs.Add(new { inst = "Instance", name = iv.Variable.New?.Path?.LastOrDefault().ToString(),
+                owner = iv.Variable.New?.ResolvedOwner.Index, names = iv.Variable.New?.Path?.Select(x => x.ToString()).ToArray() });
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_SetArray sa)
+            refs.Add(new { inst = "SetArray", innerProp = sa.ArrayInnerProp?.Index,
+                lhs = sa.AssigningProperty?.GetType().Name, count = sa.Elements?.Length ?? 0 });
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj lo)
+            refs.Add(new { inst = "LetObj", var = lo.VariableExpression?.GetType().Name });
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool lb)
+            refs.Add(new { inst = "LetBool", var = lb.VariableExpression?.GetType().Name });
+        if (expr is UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalOutVariable lv2)
+            refs.Add(new { inst = "LocalOut", name = lv2.Variable.New?.Path?.LastOrDefault().ToString(),
+                owner = lv2.Variable.New?.ResolvedOwner.Index });
+        var type = expr.GetType();
+        foreach (var f in type.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            var v = f.GetValue(expr);
+            if (v is UAssetAPI.Kismet.Bytecode.KismetExpression child)
+                WalkRefs(child);
+            else if (v is UAssetAPI.Kismet.Bytecode.KismetExpression[] arr)
+                foreach (var c in arr) WalkRefs(c);
+        }
+    }
+    foreach (var step in fe.ScriptBytecode ?? Array.Empty<UAssetAPI.Kismet.Bytecode.KismetExpression>())
+        WalkRefs(step);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        name = fe.ObjectName.ToString(),
+        flags = fe.FunctionFlags.ToString(),
+        props,
+        refs = refs.Take(24).ToArray(),
+    }));
+    return 0;
+}
+
 if (command == "class-info")
 {
     var ce = asset.Exports.OfType<ClassExport>().FirstOrDefault();
@@ -6867,6 +6947,532 @@ if (command == "bp-add-function")
     {
         file = path, function = fnName, statements = body.Count,
         size = totalSize, exports = asset.Exports.Count,
+    }));
+    return 0;
+}
+
+// Turns a custom slot type's chosen fit spots into the game's own slot
+// pieces: a scene component in the middle of each spot, the slot tree that
+// UserConstructionScript hands to the game, and AcceptsItem so only the item
+// sizes the person picked can go in.
+if (command == "bp-slot-tree")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade bp-slot-tree <file.uasset> <tree.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument specDoc;
+    try
+    {
+        specDoc = System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(args[2]));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read slot tree: {ex.Message}");
+        return 2;
+    }
+    var spec = specDoc.RootElement;
+    if (spec.ValueKind != System.Text.Json.JsonValueKind.Object
+        || !spec.TryGetProperty("tree", out var treeEl))
+    {
+        Console.Error.WriteLine(
+            "Slot tree JSON must be an object with a 'tree'.");
+        return 2;
+    }
+    int slotTier = spec.TryGetProperty("slot_tier", out var tierEl)
+        && tierEl.TryGetInt32(out int tierValue) ? tierValue : 1;
+    System.Text.Json.JsonElement? allowedEl =
+        spec.TryGetProperty("allowed", out var allowed) ? allowed : null;
+    var classExport = asset.Exports.OfType<ClassExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
+    if (classExport == null)
+    {
+        Console.Error.WriteLine("No Blueprint class export found.");
+        return 4;
+    }
+    int classIndex = asset.Exports.IndexOf(classExport) + 1;
+    foreach (var knownName in new[]
+             {
+                 "ArrayProperty", "ObjectProperty", "IntProperty",
+                 "BoolProperty", "FloatProperty", "StructProperty",
+                 "NameProperty", "SceneComponent", "Subslot", "MakeSubslot",
+                 "SubSlot", "SlotTier", "SlotTierCount",
+                 "UserConstructionScript", "AcceptsItem", "Item",
+                 "ReturnValue", "ToolMoveTier", "PhysicalItem", "ItemSlot",
+                 "None",
+             })
+        asset.AddNameReference(new FString(knownName));
+    var releaseGuid = CustomVersion.GetCustomVersionGuidFromFriendlyName(
+        "FReleaseObjectVersion");
+    int requiredRelease = (int)UAssetAPI.CustomVersions
+        .FReleaseObjectVersion.FFieldPathOwnerSerialization;
+    var releaseEntry = asset.CustomVersionContainer
+        .FirstOrDefault(v => v.Key == releaseGuid);
+    if (releaseEntry == null)
+        asset.CustomVersionContainer.Add(
+            new CustomVersion(releaseGuid, requiredRelease));
+    else if (releaseEntry.Version < requiredRelease)
+        releaseEntry.Version = requiredRelease;
+
+    var functionClass = EnsureAssetImport(asset,
+        "/Script/CoreUObject/Function", "Class", "/Script/CoreUObject");
+    var defaultFunction = EnsureDefaultObjectImport(asset,
+        "Default__Function", "Function", "/Script/CoreUObject",
+        "/Script/CoreUObject");
+    int EnsureFunctionImport(string classPath, string className,
+                             string funcName)
+    {
+        var classRef = EnsureAssetImport(asset, classPath + "/" + className,
+            "Class", "/Script/CoreUObject");
+        for (int i = 0; i < asset.Imports.Count; i++)
+        {
+            var imp = asset.Imports[i];
+            if (imp.ObjectName.ToString() == funcName
+                && imp.ClassName?.ToString() == "Function"
+                && imp.OuterIndex.Index == classRef.Index)
+                return -i - 1;
+        }
+        return asset.AddImport(new Import("/Script/CoreUObject", "Function",
+            classRef, funcName, false, asset)).Index;
+    }
+    static int SizeOf(UAsset a,
+                      UAssetAPI.Kismet.Bytecode.KismetExpression e)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new AssetBinaryWriter(ms, a);
+        return e.Write(writer) + 1;
+    }
+    KismetPropertyPointer Ptr(int owner, string name)
+    {
+        asset.AddNameReference(new FString(name));
+        return new KismetPropertyPointer(new FFieldPath(
+            new[] { new FName(asset, name) }, new FPackageIndex(owner),
+            asset.Exports.Count + 2));
+    }
+    KismetPropertyPointer OwnerPtr(string ownerPath, string className,
+                                   string name)
+    {
+        int owner = EnsureAssetImport(asset, ownerPath, className,
+            "/Script/CoreUObject").Index;
+        asset.AddNameReference(new FString(name));
+        return new KismetPropertyPointer(new FFieldPath(
+            new[] { new FName(asset, name) }, new FPackageIndex(owner),
+            asset.Exports.Count + 2));
+    }
+    UAssetAPI.Kismet.Bytecode.KismetExpression IntConst(int value)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_IntConst
+            { Value = value };
+    UAssetAPI.Kismet.Bytecode.KismetExpression MathCall(string func,
+        params UAssetAPI.Kismet.Bytecode.KismetExpression[] parameters)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+        {
+            StackNode = new FPackageIndex(EnsureFunctionImport(
+                "/Script/Engine", "KismetMathLibrary", func)),
+            Parameters = parameters,
+        };
+    var sceneClass = EnsureAssetImport(asset,
+        "/Script/Engine/SceneComponent", "Class", "/Script/CoreUObject");
+    var subslotClass = EnsureAssetImport(asset, "/Script/Astro/Subslot",
+        "Class", "/Script/CoreUObject");
+    var physicalClass = EnsureAssetImport(asset,
+        "/Script/Astro/PhysicalItem", "Class", "/Script/CoreUObject");
+
+    UAssetAPI.FieldTypes.FArrayProperty ArrayLocal(string name,
+        FPackageIndex innerClass, bool instanced)
+    {
+        return new UAssetAPI.FieldTypes.FArrayProperty
+        {
+            SerializedType = new FName(asset, "ArrayProperty"),
+            Name = new FName(asset, name),
+            Flags = EObjectFlags.RF_Public,
+            ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+            ElementSize = 16,
+            PropertyFlags = EPropertyFlags.CPF_ConstParm
+                | EPropertyFlags.CPF_ReferenceParm,
+            RepNotifyFunc = new FName(asset, "None"),
+            BlueprintReplicationCondition =
+                UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+            Inner = new UAssetAPI.FieldTypes.FObjectProperty
+            {
+                SerializedType = new FName(asset, "ObjectProperty"),
+                Name = new FName(asset, name),
+                Flags = EObjectFlags.RF_Public,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 8,
+                PropertyFlags = instanced
+                    ? EPropertyFlags.CPF_InstancedReference
+                    : EPropertyFlags.CPF_None,
+                RepNotifyFunc = new FName(asset, "None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                PropertyClass = innerClass,
+            },
+        };
+    }
+    UAssetAPI.FieldTypes.FObjectProperty ObjectLocal(string name,
+        FPackageIndex klass)
+    {
+        return new UAssetAPI.FieldTypes.FObjectProperty
+        {
+            SerializedType = new FName(asset, "ObjectProperty"),
+            Name = new FName(asset, name),
+            Flags = EObjectFlags.RF_Public,
+            ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+            ElementSize = 8,
+            PropertyFlags = EPropertyFlags.CPF_None,
+            RepNotifyFunc = new FName(asset, "None"),
+            BlueprintReplicationCondition =
+                UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+            PropertyClass = klass,
+        };
+    }
+    FunctionExport WriteFunction(string fnName, EFunctionFlags flags,
+        int superRef, UAssetAPI.FieldTypes.FProperty[] props,
+        UAssetAPI.Kismet.Bytecode.KismetExpression[] steps, int totalSize)
+    {
+        var existing = asset.Exports.OfType<FunctionExport>()
+            .FirstOrDefault(e => e.ObjectName.ToString() == fnName);
+        var fe = existing ?? new FunctionExport(classExport);
+        fe.ObjectName = new FName(asset, fnName);
+        fe.OuterIndex = new FPackageIndex(classIndex);
+        fe.ClassIndex = functionClass;
+        fe.TemplateIndex = defaultFunction;
+        fe.SuperStruct = new FPackageIndex(superRef);
+        fe.SuperIndex = new FPackageIndex(superRef);
+        fe.FunctionFlags = flags;
+        fe.Data ??= new List<PropertyData>();
+        fe.Field ??= new UAssetAPI.FieldTypes.UField
+        {
+            Next = new FPackageIndex(0),
+        };
+        fe.Children ??= Array.Empty<FPackageIndex>();
+        fe.LoadedProperties = props;
+        fe.ScriptBytecode = steps;
+        fe.ScriptBytecodeSize = totalSize;
+        fe.ObjectFlags = EObjectFlags.RF_Public;
+        fe.Extras = new byte[FunctionTailSize];
+        fe.CreateBeforeSerializationDependencies.Clear();
+        fe.SerializationBeforeSerializationDependencies.Clear();
+        foreach (var value in props.OfType<UAssetAPI.FieldTypes.FObjectProperty>())
+            AddPreloadDep(fe.CreateBeforeSerializationDependencies,
+                value.PropertyClass);
+        foreach (var value in props.OfType<UAssetAPI.FieldTypes.FArrayProperty>())
+            if (value.Inner is UAssetAPI.FieldTypes.FObjectProperty inner)
+                AddPreloadDep(fe.CreateBeforeSerializationDependencies,
+                    inner.PropertyClass);
+        AddPreloadDep(fe.SerializationBeforeSerializationDependencies,
+            new FPackageIndex(superRef));
+        var mentioned = new SortedSet<int>();
+        foreach (var expression in steps)
+            CollectImports(expression, mentioned);
+        foreach (int index in mentioned.Reverse())
+            AddPreloadDep(
+                asset.Imports[-index - 1].ClassName.ToString() == "ScriptStruct"
+                    ? fe.SerializationBeforeSerializationDependencies
+                    : fe.CreateBeforeSerializationDependencies,
+                new FPackageIndex(index));
+        AddPreloadDep(fe.CreateBeforeCreateDependencies,
+            new FPackageIndex(classIndex));
+        AddPreloadDep(fe.CreateBeforeCreateDependencies,
+            new FPackageIndex(superRef));
+        int fnIndex = existing != null
+            ? asset.Exports.IndexOf(existing) + 1
+            : asset.Exports.Count + 1;
+        if (existing == null)
+            asset.Exports.Add(fe);
+        var fnKey = new FName(asset, fnName);
+        classExport.FuncMap ??= new TMap<FName, FPackageIndex>();
+        classExport.FuncMap[fnKey] = new FPackageIndex(fnIndex);
+        classExport.Children ??= Array.Empty<FPackageIndex>();
+        if (classExport.Children.All(c => c.Index != fnIndex))
+            classExport.Children = classExport.Children
+                .Append(new FPackageIndex(fnIndex)).ToArray();
+        AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+            new FPackageIndex(fnIndex));
+        return fe;
+    }
+
+    // ---- UserConstructionScript: build the subslot tree ---------------
+    var ucsExisting = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString()
+            == "UserConstructionScript");
+    int ucsIndex = ucsExisting != null
+        ? asset.Exports.IndexOf(ucsExisting) + 1 : asset.Exports.Count + 1;
+    int makeSubslotFn = EnsureFunctionImport("/Script/Astro", "Subslot",
+        "MakeSubslot");
+    var ucsProps = new List<UAssetAPI.FieldTypes.FProperty>();
+    var ucsBody = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+    int arraySeq = 0;
+    int objectSeq = 0;
+    UAssetAPI.Kismet.Bytecode.KismetExpression LocalRead(string name)
+        => new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalVariable
+        {
+            Variable = Ptr(ucsIndex, name),
+        };
+    string BuildSubslot(System.Text.Json.JsonElement nodeEl)
+    {
+        var subLocals = new List<string>();
+        if (nodeEl.TryGetProperty("subs", out var subsEl)
+            && subsEl.ValueKind == System.Text.Json.JsonValueKind.Array
+            && subsEl.GetArrayLength() > 0)
+        {
+            foreach (var childEl in subsEl.EnumerateArray())
+                subLocals.Add(BuildSubslot(childEl));
+        }
+        string compArray = "AOYArray" + arraySeq++;
+        string subArray = "AOYArray" + arraySeq++;
+        string resultLocal = "AOYSub" + objectSeq++;
+        ucsProps.Add(ArrayLocal(compArray, sceneClass, true));
+        ucsProps.Add(ArrayLocal(subArray, subslotClass, false));
+        ucsProps.Add(ObjectLocal(resultLocal, subslotClass));
+        var slotValues =
+            new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+        if (nodeEl.TryGetProperty("slots", out var slotsEl)
+            && slotsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var slotEl in slotsEl.EnumerateArray())
+            {
+                string? comp = slotEl.ValueKind
+                    == System.Text.Json.JsonValueKind.String
+                    ? slotEl.GetString() : null;
+                if (!string.IsNullOrEmpty(comp))
+                    slotValues.Add(
+                        new UAssetAPI.Kismet.Bytecode.Expressions
+                            .EX_InstanceVariable
+                        {
+                            Variable = Ptr(classIndex, comp),
+                        });
+                else
+                    slotValues.Add(
+                        new UAssetAPI.Kismet.Bytecode.Expressions
+                            .EX_NoObject());
+            }
+        }
+        var subValues =
+            new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+        foreach (var child in subLocals)
+            subValues.Add(LocalRead(child));
+        ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_SetArray
+        {
+            AssigningProperty = LocalRead(compArray),
+            Elements = slotValues.ToArray(),
+        });
+        ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_SetArray
+        {
+            AssigningProperty = LocalRead(subArray),
+            Elements = subValues.ToArray(),
+        });
+        ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj
+        {
+            VariableExpression = LocalRead(resultLocal),
+            AssignmentExpression =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMath
+                {
+                    StackNode = new FPackageIndex(makeSubslotFn),
+                    Parameters = new UAssetAPI.Kismet.Bytecode
+                        .KismetExpression[]
+                    {
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self(),
+                        LocalRead(compArray),
+                        LocalRead(subArray),
+                    },
+                },
+        });
+        return resultLocal;
+    }
+    string rootLocal = BuildSubslot(treeEl);
+    ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj
+    {
+        VariableExpression =
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+            {
+                Variable = Ptr(classIndex, "SubSlot"),
+            },
+        AssignmentExpression = LocalRead(rootLocal),
+    });
+    ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
+    {
+        ReturnExpression =
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
+    });
+    ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript());
+    int ucsSize = ucsBody.Sum(step => SizeOf(asset, step));
+    int ucsSuper = EnsureFunctionImport("/Script/Engine", "Actor",
+        "UserConstructionScript");
+    WriteFunction("UserConstructionScript",
+        EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+        | EFunctionFlags.FUNC_HasDefaults
+        | EFunctionFlags.FUNC_BlueprintCallable
+        | EFunctionFlags.FUNC_BlueprintEvent,
+        ucsSuper, ucsProps.ToArray(), ucsBody.ToArray(), ucsSize);
+
+    // The slot's own tier (one above the biggest spot) and how many tiers
+    // it covers, exactly like the game's chassis slots.
+    var cdo = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+        e.ObjectName.ToString().StartsWith("Default__",
+            StringComparison.Ordinal)
+        && e.ObjectName.ToString().EndsWith("_C", StringComparison.Ordinal));
+    if (cdo != null)
+    {
+        cdo.Data ??= new List<PropertyData>();
+        void SetInt(string propName, int value)
+        {
+            var known = cdo.Data.OfType<IntPropertyData>()
+                .FirstOrDefault(p => p.Name.ToString() == propName);
+            if (known != null) known.Value = value;
+            else cdo.Data.Add(new IntPropertyData(
+                new FName(asset, propName)) { Value = value });
+        }
+        SetInt("SlotTier", slotTier);
+        SetInt("SlotTierCount", 1);
+    }
+
+    // ---- AcceptsItem: only the item sizes with at least one spot -------
+    bool madeAccepts = false;
+    if (allowedEl.HasValue)
+    {
+        var acceptExisting = asset.Exports.OfType<FunctionExport>()
+            .FirstOrDefault(e => e.ObjectName.ToString() == "AcceptsItem");
+        int acceptIndex = acceptExisting != null
+            ? asset.Exports.IndexOf(acceptExisting) + 1
+            : asset.Exports.Count + 1;
+        var tiers = new List<int>();
+        if (allowedEl.Value.ValueKind
+            == System.Text.Json.JsonValueKind.Array)
+            foreach (var item in allowedEl.Value.EnumerateArray())
+                if (item.TryGetInt32(out int allowedTier))
+                    tiers.Add(allowedTier);
+        UAssetAPI.Kismet.Bytecode.KismetExpression acceptExpr;
+        if (tiers.Count == 0)
+        {
+            acceptExpr =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
+        }
+        else
+        {
+            var itemLocal =
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalVariable
+                {
+                    Variable = Ptr(acceptIndex, "Item"),
+                };
+            var notNull = MathCall("NotEqual_ObjectObject", itemLocal,
+                new UAssetAPI.Kismet.Bytecode.Expressions.EX_NoObject());
+            var tierPointer = OwnerPtr("/Script/Astro/PhysicalItem", "Class",
+                "ToolMoveTier");
+            UAssetAPI.Kismet.Bytecode.KismetExpression TierRead()
+            {
+                var read = new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_InstanceVariable { Variable = tierPointer };
+                return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                {
+                    ObjectExpression = new UAssetAPI.Kismet.Bytecode
+                        .Expressions.EX_LocalVariable
+                    {
+                        Variable = Ptr(acceptIndex, "Item"),
+                    },
+                    Offset = (uint)SizeOf(asset, read),
+                    RValuePointer = tierPointer,
+                    ContextExpression = read,
+                };
+            }
+            UAssetAPI.Kismet.Bytecode.KismetExpression? wanted = null;
+            foreach (int allowedTier in tiers)
+            {
+                var same = MathCall("EqualEqual_IntInt", TierRead(),
+                    IntConst(allowedTier));
+                wanted = wanted == null ? same
+                    : MathCall("BooleanOR", wanted, same);
+            }
+            acceptExpr = MathCall("BooleanAND", notNull, wanted!);
+        }
+        var returnOut =
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalOutVariable
+            {
+                Variable = Ptr(acceptIndex, "ReturnValue"),
+            };
+        var acceptBody = new UAssetAPI.Kismet.Bytecode.KismetExpression[]
+        {
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+            {
+                VariableExpression = returnOut,
+                AssignmentExpression = acceptExpr,
+            },
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_Return
+            {
+                ReturnExpression =
+                    new UAssetAPI.Kismet.Bytecode.Expressions
+                        .EX_LocalOutVariable
+                    {
+                        Variable = Ptr(acceptIndex, "ReturnValue"),
+                    },
+            },
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript(),
+        };
+        int acceptSize = acceptBody.Sum(step => SizeOf(asset, step));
+        var acceptProps = new UAssetAPI.FieldTypes.FProperty[]
+        {
+            new UAssetAPI.FieldTypes.FObjectProperty
+            {
+                SerializedType = new FName(asset, "ObjectProperty"),
+                Name = new FName(asset, "Item"),
+                Flags = EObjectFlags.RF_Public,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 8,
+                PropertyFlags = EPropertyFlags.CPF_Parm
+                    | EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_BlueprintReadOnly,
+                RepNotifyFunc = new FName(asset, "None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                PropertyClass = physicalClass,
+            },
+            new UAssetAPI.FieldTypes.FBoolProperty
+            {
+                SerializedType = new FName(asset, "BoolProperty"),
+                Name = new FName(asset, "ReturnValue"),
+                Flags = EObjectFlags.RF_Public,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 1,
+                PropertyFlags = EPropertyFlags.CPF_Parm
+                    | EPropertyFlags.CPF_OutParm
+                    | EPropertyFlags.CPF_ReturnParm,
+                RepNotifyFunc = new FName(asset, "None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+                FieldSize = 1,
+                ByteOffset = 0,
+                ByteMask = 1,
+                FieldMask = 255,
+                NativeBool = true,
+                Value = false,
+            },
+        };
+        int acceptSuper = EnsureFunctionImport("/Script/Astro", "ItemSlot",
+            "AcceptsItem");
+        WriteFunction("AcceptsItem",
+            EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_HasOutParms
+            | EFunctionFlags.FUNC_BlueprintCallable
+            | EFunctionFlags.FUNC_BlueprintEvent,
+            acceptSuper, acceptProps, acceptBody, acceptSize);
+        madeAccepts = true;
+    }
+    try
+    {
+        SaveAsset(asset, path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, slot_tier = slotTier, ucs_bytes = ucsSize,
+        accepts_item = madeAccepts, exports = asset.Exports.Count,
     }));
     return 0;
 }
