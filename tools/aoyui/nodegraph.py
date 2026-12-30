@@ -239,7 +239,7 @@ HELP = {
         "2 takes power, anything else turns it off. Three number pins tell "
         "you about the network this item is plugged into: Power generated, "
         "Power consumed and Power stored (the charge in its batteries). "
-        "A storage slot (T1-T4) "
+        "A storage slot (T1-T4 or one of your own slot types) "
         "adds, removes, modifies or replaces the items on it and gives the "
         "List of items on it."),
     "constant": (

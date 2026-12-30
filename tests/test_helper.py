@@ -257,10 +257,40 @@ class BuiltItemTests(unittest.TestCase):
                 {"from": [7, "any"], "to": [11, "exec"]}]}
         names = self.finish(graph, [[0, 0, 0, 0, 0, 0, "1", "t1"]])
         for name in (b"KismetArrayLibrary", b"Default__KismetArrayLibrary",
-                     b"Array_Length", b"Conv_IntToFloat",
+                     b"Array_Length", b"Array_Get", b"Conv_IntToFloat",
                      b"FFloor", b"GetFunctionalItemTypeClass",
                      b"EqualEqual_ClassClass"):
             self.assertIn(name, names)
+
+    def test_power_totals_are_worked_out_before_an_if_branch(self):
+        plug = [[0, 0, 1, 0, 0, 0, "1"]]
+        self.finish({
+            "nodes": [{"id": 1, "kind": "event", "event": "use"},
+                      {"id": 2, "kind": "if"},
+                      {"id": 3, "kind": "cmp", "op": "gt"},
+                      {"id": 4, "kind": "io", "io_id": "1",
+                       "io_mode": "output"},
+                      {"id": 5, "kind": "constant", "const_type": "number",
+                       "const_value": "5"},
+                      {"id": 6, "kind": "setvar", "var_name": "Total",
+                       "var_type": "number"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]},
+                      {"from": [2, "any"], "to": [6, "exec"]},
+                      {"from": [4, "generated"], "to": [3, "a"]},
+                      {"from": [5, "value"], "to": [3, "b"]},
+                      {"from": [3, "value"], "to": [2, "cond"]},
+                      {"from": [4, "generated"], "to": [6, "value"]}]}, plug)
+        code = core._aoytrade_json("bytecode", self.folder / "Lamp_BP.uasset",
+                                   "AOY_OnUse")
+        script = code["functions"][0]["script"]
+        # The totals are added at the top of the function, not after the If's
+        # jump, so every read sees totals from this run.
+        self.assertNotEqual(script[0]["Inst"], "JumpIfNot")
+        first_jump = next(i for i, step in enumerate(script)
+                          if step["Inst"] == "JumpIfNot")
+        first_read = next(i for i, step in enumerate(script)
+                          if "AOYNetGenerated" in json.dumps(step))
+        self.assertLess(first_read, first_jump)
 
     def test_the_side_and_price_of_an_item_can_be_read_back(self):
         lamp = self.folder / "Lamp_IT.uasset"

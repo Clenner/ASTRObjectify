@@ -5896,12 +5896,11 @@ if (command == "bp-add-function")
                 ArrayCall("Array_Length", BuildExpr(listCount)));
         if (expr.TryGetProperty("list_item", out var listItem))
         {
-            var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_ArrayGetByRef
-            {
-                ArrayVariable = BuildExpr(listItem),
-                ArrayIndex = MathCall("FFloor",
-                    BuildExpr(expr.GetProperty("at"))),
-            };
+            // The game's own item blueprints read slot lists with the array
+            // library's Array_Get (it works on a call result, unlike the
+            // ArrayGetByRef opcode which expects a plain array variable).
+            var read = ArrayCall("Array_Get", BuildExpr(listItem),
+                MathCall("FFloor", BuildExpr(expr.GetProperty("at"))));
             return CallOn(read, "/Script/Astro", "PhysicalItem",
                 "GetFunctionalItemTypeClass");
         }
@@ -6636,7 +6635,13 @@ if (command == "bp-add-function")
             foreach (var name in unsaved.EnumerateArray())
                 switchesUnsaved.Add(name.GetString() ?? "");
         if (doc.RootElement.TryGetProperty("ops", out var opsEl))
+        {
+            // Totals are worked out once when the logic runs, even when the
+            // first read of them sits inside an If branch.
+            if (opsEl.GetRawText().Contains("\"power_total\""))
+                EnsureNetPower();
             EmitOps(opsEl);
+        }
     }
     else if (bodySpec == "gt-destroy")
     {
