@@ -5537,7 +5537,7 @@ def _remove_staged_slot_visual(workspace_path, slot_id, root=None) -> None:
                 pass
 
 
-def _slot_smooth_points(points) -> list[tuple[float, float]]:
+def _slot_smooth_points(points, middle) -> list[tuple[float, float]]:
     """Grid points to a world-space polyline, rounded like the designer.
 
     Uses the same grid-to-world mapping as _slot_world so the pad mesh and
@@ -5546,8 +5546,7 @@ def _slot_smooth_points(points) -> list[tuple[float, float]]:
     grid = [(float(point[0]), float(point[1])) for point in points]
 
     def world(point):
-        return ((point[0] - 4.0) * SLOT_CELL,
-                (point[1] - 4.0) * SLOT_CELL)
+        return _slot_world(point, middle)
 
     if len(grid) <= 2:
         return [world(point) for point in grid]
@@ -5590,8 +5589,9 @@ def slot_mesh_obj(slot: dict) -> str:
 
     low_x, high_x = span([int(point[0]) for point in points], 0, SLOT_GRID)
     low_y, high_y = span([int(point[1]) for point in points], 0, SLOT_GRID)
-    x0, x1 = (low_x - 4.0) * SLOT_CELL, (high_x - 4.0) * SLOT_CELL
-    y0, y1 = (low_y - 4.0) * SLOT_CELL, (high_y - 4.0) * SLOT_CELL
+    middle = _slot_middle(shape)
+    x0, y0 = _slot_world((low_x, low_y), middle)
+    x1, y1 = _slot_world((high_x, high_y), middle)
 
     verts: list[tuple[float, float, float]] = []
     uvs: list[tuple[float, float]] = []
@@ -5624,7 +5624,7 @@ def slot_mesh_obj(slot: dict) -> str:
 
     half_width = 1.2
     for stroke in shape["strokes"]:
-        line = _slot_smooth_points(stroke)
+        line = _slot_smooth_points(stroke, middle)
         for first, second in zip(line, line[1:]):
             dx, dy = second[0] - first[0], second[1] - first[1]
             length = math.hypot(dx, dy)
@@ -5641,7 +5641,7 @@ def slot_mesh_obj(slot: dict) -> str:
 
     outer, inner, segments = 4.0, 2.2, 16
     for point in shape["slotlets"]:
-        cx, cy = _slot_world(point)
+        cx, cy = _slot_world(point, middle)
         z0, z1 = pad_top - 0.4, pad_top + 1.4
         for step in range(segments):
             a0 = 2.0 * math.pi * step / segments
@@ -5698,10 +5698,16 @@ class _FitNode:
         self.comp = None
 
 
-def _slot_world(point) -> tuple[float, float]:
+def _slot_middle(shape) -> tuple[float, float]:
+    """The middle of a drawing, which is where its slot is placed."""
+    x0, y0, x1, y1 = slot_shape_bounds(shape) or (0, 0, SLOT_GRID, SLOT_GRID)
+    return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+
+def _slot_world(point, middle) -> tuple[float, float]:
     """A design grid point in the slot blueprint's own space."""
-    return ((float(point[0]) - 4.0) * SLOT_CELL,
-            (float(point[1]) - 4.0) * SLOT_CELL)
+    return ((float(point[0]) - middle[0]) * SLOT_CELL,
+            (float(point[1]) - middle[1]) * SLOT_CELL)
 
 
 def _empty_fit_node(cap) -> _FitNode:
@@ -5867,6 +5873,7 @@ def slot_fit_plan(entry: dict | None) -> dict | None:
     if not isinstance(entry, dict) or "fits" not in entry:
         return None
     shape = _clean_slot_shape(entry)
+    middle = _slot_middle(shape)
     fits = shape["fits"]
     groups = [_FitGroup(tier, points)
               for tier in SLOT_FIT_TIERS
@@ -5903,11 +5910,11 @@ def slot_fit_plan(entry: dict | None) -> dict | None:
                     leaf_names.append(None)
                     continue
                 name = f"AOYPos{len(components) + 1}"
-                x, y = _slot_world(point)
+                x, y = _slot_world(point, middle)
                 components.append({"name": name,
                                    "location": [x, y, SLOT_PAD_TOP]})
                 leaf_names.append(name)
-            real = [_slot_world(point) for point in node.leaves
+            real = [_slot_world(point, middle) for point in node.leaves
                     if point is not None]
             node.point = ((sum(p[0] for p in real) / len(real),
                            sum(p[1] for p in real) / len(real))

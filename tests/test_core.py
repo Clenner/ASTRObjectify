@@ -2124,34 +2124,49 @@ class SlotTypeTests(WorkspaceCase):
         self.assertEqual(entry["slotlets"], points)
         plan = core.slot_fit_plan(entry)
         spots = {c["name"]: c["location"] for c in plan["components"]}
-        # World position = (grid - 4) * 8.5, even far from the origin.
-        self.assertEqual(spots["AOYPos1"], [136.0, 221.0, 3.0])
-        self.assertEqual(spots["AOYPos2"], [-85.0, 85.0, 3.0])
+        # Measured from the middle of the drawing, 8.5 for each square.
+        self.assertEqual(spots["AOYPos1"], [93.5, 68.0, 3.0])
+        self.assertEqual(spots["AOYPos2"], [-127.5, -68.0, 3.0])
         obj = core.slot_mesh_obj(entry)
         xs = [float(line.split()[1]) for line in obj.splitlines()
               if line.startswith("v ")]
-        self.assertLess(min(xs), -85.0)
-        self.assertGreater(max(xs), 136.0)
+        self.assertLess(min(xs), -127.5)
+        self.assertGreater(max(xs), 93.5)
+
+    def test_a_drawn_slot_sits_in_the_middle_wherever_it_was_drawn(self):
+        def made(move):
+            corners = [[x + move, y + move] for x, y in
+                       ((0, 0), (6, 0), (0, 4), (6, 4))]
+            return {"id": "1", "strokes": [[corners[0], corners[3]]],
+                    "slotlets": corners, "fits": {"t1": [[c] for c in corners]}}
+        near, far = made(0), made(30)
+        self.assertEqual(core.slot_mesh_obj(near), core.slot_mesh_obj(far))
+        self.assertEqual(core.slot_fit_plan(near), core.slot_fit_plan(far))
+        pad = core.slot_triangles("1", [far]).reshape(-1, 3)
+        self.assertLess(abs(pad.min(0) + pad.max(0))[:2].max(), 0.01)
+        spots = [c["location"] for c in core.slot_fit_plan(far)["components"]
+                 if abs(c["location"][0]) > 1 and abs(c["location"][1]) > 1]
+        self.assertEqual(sorted(map(tuple, spots)), sorted(
+            (x, y, 3.0) for x in (-25.5, 25.5) for y in (-17.0, 17.0)))
 
     def test_a_drawn_slotlet_sits_where_its_item_will_go(self):
         # The pad mesh and the fit spot tree have to agree on the spot.
         point = [1, 7]
         entry = core._clean_slot_shape({
-            "slotlets": [point], "fits": {"t1": [[point]]}})
+            "slotlets": [point, [5, 1]], "fits": {"t1": [[point]]}})
         plan = core.slot_fit_plan(entry)
         spot = plan["components"][0]["location"]
-        self.assertEqual(spot[:2], list(core._slot_world(point)))
-        self.assertEqual(spot[:2], [-25.5, 25.5])
+        self.assertEqual(spot[:2], [-17.0, 25.5])
         ring = []
         for line in core.slot_mesh_obj(entry).splitlines():
             if not line.startswith("v "):
                 continue
             x, y, z = (float(n) for n in line.split()[1:4])
             y = -y                      # Unreal mirrors .obj files.
-            if abs(z - (core.SLOT_PAD_TOP + 1.4)) < 0.001:
+            if abs(z - (core.SLOT_PAD_TOP + 1.4)) < 0.001 and y > 0:
                 ring.append((x, y))
         self.assertTrue(ring)
-        center = core._slot_world(point)
+        center = spot[:2]
         near = [math.hypot(x - center[0], y - center[1]) for x, y in ring]
         self.assertTrue(any(abs(distance - 4.0) < 0.001 for distance in near))
         self.assertTrue(all(distance <= 4.001 for distance in near))
@@ -2259,7 +2274,7 @@ class SlotTypeTests(WorkspaceCase):
         # The two Extra Large middles, side by side, and the first one's two
         # Large middles.
         for x in (32.5, 112.5, 9, 56):
-            self.assertIn([(x - 4) * core.SLOT_CELL, 13 * core.SLOT_CELL, 3.0],
+            self.assertIn([(x - 72.5) * core.SLOT_CELL, 0, 3.0],
                           spots)
         # And the whole XXL slot is saved and loaded back as drawn.
         saved = core.save_slot_type(self.workspace, {
@@ -2344,7 +2359,7 @@ class SlotTypeTests(WorkspaceCase):
         self.assertEqual(plan["tree"]["subs"][0]["slots"],
                          ["AOYPos1", "AOYPos2"])
         self.assertEqual(plan["components"][2]["location"],
-                         [0.0, -25.5, 3.0])
+                         [0.0, 0.0, 3.0])
 
     def test_a_slot_visual_also_places_its_fit_spots(self):
         asked = []
