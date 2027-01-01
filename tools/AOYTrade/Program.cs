@@ -7813,6 +7813,9 @@ if (command == "bp-add-function")
 // pieces: a scene component in the middle of each spot, the slot tree that
 // UserConstructionScript hands to the game, and AcceptsItem so only the item
 // sizes the person picked can go in.
+// For one of the game's own slots the spec has "refused" instead: the slot
+// keeps its size, its places and its own rules (and its tree, when "tree" is
+// null), and only turns away items of the refused sizes.
 if (command == "bp-slot-tree")
 {
     if (args.Length < 3)
@@ -7844,6 +7847,13 @@ if (command == "bp-slot-tree")
         && tierEl.TryGetInt32(out int tierValue) ? tierValue : 1;
     System.Text.Json.JsonElement? allowedEl =
         spec.TryGetProperty("allowed", out var allowed) ? allowed : null;
+    bool gameSlot = spec.TryGetProperty("refused", out var refusedEl)
+        && refusedEl.ValueKind == System.Text.Json.JsonValueKind.Array;
+    var refusedTiers = new List<int>();
+    if (gameSlot)
+        foreach (var item in refusedEl.EnumerateArray())
+            if (item.TryGetInt32(out int refusedTier))
+                refusedTiers.Add(refusedTier);
     var classExport = asset.Exports.OfType<ClassExport>()
         .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
     if (classExport == null)
@@ -8070,6 +8080,18 @@ if (command == "bp-slot-tree")
         {
             Variable = Ptr(ucsIndex, name),
         };
+    // "Subslot 1_2" is stored as "Subslot 1" plus a number, so the name has
+    // to be the class's own one. A new name that only reads the same is a
+    // different one to the game.
+    KismetPropertyPointer ComponentPtr(string name)
+    {
+        var known = classExport.LoadedProperties
+            .FirstOrDefault(p => p.Name.ToString() == name);
+        return known == null ? Ptr(classIndex, name)
+            : new KismetPropertyPointer(new FFieldPath(
+                new[] { known.Name }, new FPackageIndex(classIndex),
+                asset.Exports.Count + 2));
+    }
     string BuildSubslot(System.Text.Json.JsonElement nodeEl)
     {
         var subLocals = new List<string>();
@@ -8101,7 +8123,7 @@ if (command == "bp-slot-tree")
                         new UAssetAPI.Kismet.Bytecode.Expressions
                             .EX_InstanceVariable
                         {
-                            Variable = Ptr(classIndex, comp),
+                            Variable = ComponentPtr(comp),
                         });
                 else
                     slotValues.Add(
@@ -8141,6 +8163,9 @@ if (command == "bp-slot-tree")
         });
         return resultLocal;
     }
+    int ucsSize = 0;
+    if (treeEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+    {
     string rootLocal = BuildSubslot(treeEl);
     ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj
     {
@@ -8157,7 +8182,7 @@ if (command == "bp-slot-tree")
             new UAssetAPI.Kismet.Bytecode.Expressions.EX_Nothing(),
     });
     ucsBody.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_EndOfScript());
-    int ucsSize = ucsBody.Sum(step => SizeOf(asset, step));
+    ucsSize = ucsBody.Sum(step => SizeOf(asset, step));
     int ucsSuper = EnsureFunctionImport("/Script/Engine", "Actor",
         "UserConstructionScript");
     WriteFunction("UserConstructionScript",
@@ -8166,6 +8191,7 @@ if (command == "bp-slot-tree")
         | EFunctionFlags.FUNC_BlueprintCallable
         | EFunctionFlags.FUNC_BlueprintEvent,
         ucsSuper, ucsProps.ToArray(), ucsBody.ToArray(), ucsSize);
+    }
 
     // The slot's own tier (one above the biggest spot) and how many tiers
     // it covers, exactly like the game's chassis slots.
@@ -8173,7 +8199,7 @@ if (command == "bp-slot-tree")
         e.ObjectName.ToString().StartsWith("Default__",
             StringComparison.Ordinal)
         && e.ObjectName.ToString().EndsWith("_C", StringComparison.Ordinal));
-    if (cdo != null)
+    if (cdo != null && !gameSlot)
     {
         cdo.Data ??= new List<PropertyData>();
         void SetInt(string propName, int value)
@@ -8190,7 +8216,7 @@ if (command == "bp-slot-tree")
 
     // ---- AcceptsItem: only the item sizes with at least one spot -------
     bool madeAccepts = false;
-    if (allowedEl.HasValue)
+    if (allowedEl.HasValue || refusedTiers.Count > 0)
     {
         var acceptExisting = asset.Exports.OfType<FunctionExport>()
             .FirstOrDefault(e => e.ObjectName.ToString() == "AcceptsItem");
@@ -8198,13 +8224,43 @@ if (command == "bp-slot-tree")
             ? asset.Exports.IndexOf(acceptExisting) + 1
             : asset.Exports.Count + 1;
         var tiers = new List<int>();
-        if (allowedEl.Value.ValueKind
+        if (allowedEl?.ValueKind
             == System.Text.Json.JsonValueKind.Array)
             foreach (var item in allowedEl.Value.EnumerateArray())
                 if (item.TryGetInt32(out int allowedTier))
                     tiers.Add(allowedTier);
         UAssetAPI.Kismet.Bytecode.KismetExpression acceptExpr;
-        if (tiers.Count == 0)
+        if (gameSlot)
+        {
+            UAssetAPI.Kismet.Bytecode.KismetExpression TheItem()
+                => new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalVariable
+                    { Variable = Ptr(acceptIndex, "Item") };
+            // What the game itself says, and then not one of these sizes.
+            acceptExpr = new UAssetAPI.Kismet.Bytecode.Expressions
+                .EX_FinalFunction
+            {
+                StackNode = new FPackageIndex(EnsureFunctionImport(
+                    "/Script/Astro", "ItemSlot", "AcceptsItem")),
+                Parameters = new[] { TheItem() },
+            };
+            var sizePointer = OwnerPtr("/Script/Astro/PhysicalItem", "Class",
+                "ToolMoveTier");
+            foreach (int refusedTier in refusedTiers)
+            {
+                var size = new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_InstanceVariable { Variable = sizePointer };
+                acceptExpr = MathCall("BooleanAND", acceptExpr,
+                    MathCall("NotEqual_IntInt",
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                        {
+                            ObjectExpression = TheItem(),
+                            Offset = (uint)SizeOf(asset, size),
+                            RValuePointer = sizePointer,
+                            ContextExpression = size,
+                        }, IntConst(refusedTier)));
+            }
+        }
+        else if (tiers.Count == 0)
         {
             acceptExpr =
                 new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();

@@ -306,13 +306,12 @@ class ItemBuilder(QDialog):
 
     def __init__(self, data: dict, build, taken=(), entry: dict | None = None,
                  item: dict | None = None, remove=None, show_help=None,
-                 parent=None, slot_types=(), edit_slot=None,
-                 delete_slot=None):
-        """``edit_slot`` and ``delete_slot`` get a slot's id and this window,
+                 parent=None, slot_types=(), edit_slot=None):
+        """``edit_slot`` gets a slot's id and this window,
         and give back the slots there are afterwards."""
         super().__init__(parent)
         self._slot_types = list(slot_types or ())
-        self._edit_slot, self._delete_slot = edit_slot, delete_slot
+        self._edit_slot = edit_slot
         self._blocked: set[str] = set()
         self._items = [
             {"name": _item_name(item), "value": str(item.get("item_path") or "")}
@@ -554,13 +553,13 @@ class ItemBuilder(QDialog):
         return page
 
     def _make_slots(self) -> None:
-        """A checkbox and two buttons for each slot this mod made."""
+        """A checkbox and a button for each slot this mod made."""
         while self.slots_form.count():
             row = self.slots_form.takeAt(0).widget()
             row.hide()
             row.deleteLater()
         self.slot_checks: dict[str, QCheckBox] = {}
-        self.slot_buttons: dict[str, tuple] = {}
+        self.slot_buttons: dict[str, QPushButton] = {}
         for slot in self._slot_types:
             row = QWidget()
             line = QHBoxLayout(row)
@@ -573,24 +572,18 @@ class ItemBuilder(QDialog):
                     self._blocked.discard(i) if on else self._blocked.add(i))
             line.addWidget(check, 1)
             self.slot_checks[slot["id"]] = check
-            buttons = []
-            for text, change in (("Edit Slot", self._edit_slot),
-                                 ("Delete Slot", self._delete_slot)):
-                if change is None:
-                    continue
-                button = QPushButton(text)
+            if self._edit_slot is not None:
+                button = QPushButton("Edit Slot")
                 button.clicked.connect(
-                    lambda _checked=False, c=change, i=slot["id"]:
-                        self._change_slot(c, i))
+                    lambda _checked=False, i=slot["id"]: self._change_slot(i))
                 line.addWidget(button)
-                buttons.append(button)
-            self.slot_buttons[slot["id"]] = tuple(buttons)
+                self.slot_buttons[slot["id"]] = button
             self.slots_form.addWidget(row)
         self.slots_heading.setVisible(bool(self._slot_types))
         self._show_slots()
 
-    def _change_slot(self, change, slot_id: str) -> None:
-        self._slot_types = list(change(slot_id, self))
+    def _change_slot(self, slot_id: str) -> None:
+        self._slot_types = list(self._edit_slot(slot_id, self))
         self._make_slots()
 
     def _show_slots(self) -> None:

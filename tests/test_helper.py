@@ -442,6 +442,46 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual([p["flagValue"] for p in debug["props"][:2]],
                          [148, 1408])
 
+    def test_the_games_own_slots_keep_their_places_and_their_own_rules(self):
+        game = core.get_extracted_game_path(None) / "Astro/Content/Slots"
+        workspace = core.create_mod_workspace("Mod", self.folder)
+        for slot in core.list_game_slots(workspace, self.folder):
+            tiers = core.GAME_SLOTS[slot["id"]]
+            fits = {**slot["fits"], "t1": slot["fits"]["t1"][1:],
+                    f"t{tiers['tier']}": []}
+            with mock.patch.object(core, "get_extracted_game_path",
+                                   return_value=game.parents[2]):
+                core.save_game_slot(workspace, slot["id"], fits, self.folder)
+            for rel in tiers["files"]:
+                bp = core.mod_game_asset(workspace, rel, self.folder)
+                original = game.parents[2] / rel
+                self.assertTrue(core._aoytrade_json("verify", bp)
+                                ["binary_equal"])
+
+                def places(file):
+                    return sorted((row["table"], json.dumps(row["prop"]))
+                                  for row in core._aoytrade_json(
+                                      "dump", file)["rows"]
+                                  if row["table"].startswith("Subslot"))
+                self.assertEqual(places(bp), places(original))
+
+                def script(file, name):
+                    return json.dumps(core._aoytrade_json(
+                        "bytecode", file, name)["functions"][0]["script"])
+                old = script(original, "UserConstructionScript")
+                new = script(bp, "UserConstructionScript")
+                self.assertEqual(new.count("MakeSubslot"),
+                                 old.count('"Function": "MakeSubslot"')
+                                 or old.count("MakeSubslot"))
+                self.assertEqual(old.count('"Variable Name": "Subslot '),
+                                 new.count('"Variable Name": "Subslot ') + 1)
+                accepts = script(bp, "AcceptsItem")
+                # The game's own answer still counts.
+                self.assertIn("FinalFunction", accepts)
+                self.assertIn("NotEqual_IntInt", accepts)
+                self.assertNotIn("EqualEqual_IntInt", accepts.replace(
+                    "NotEqual_IntInt", ""))
+
     def test_none_chosen_for_every_size_fits_nothing(self):
         bp = self.build({"t1": [], "t2": [], "t3": [], "t4": []},
                         [[1, 1], [7, 1]])

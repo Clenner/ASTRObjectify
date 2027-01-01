@@ -768,7 +768,8 @@ def list_mod_parts(package_dir: str | Path) -> dict[str, list[tuple[str, str]]]:
 WORKSPACE_EDITORS_FILE = ".aoy_editors.json"
 WORKSPACE_EDITORS = (
     "printers", "trade", "plants", "generators", "missions", "research",
-    "power", "stations", "canisters", "catalog", "items", "gamerules")
+    "power", "stations", "canisters", "catalog", "items", "gamerules",
+    "slots")
 
 
 def _workspace_editors_path(workspace_path: str | Path,
@@ -1126,6 +1127,9 @@ def backup_workspace(workspace_path: str | Path, label: str,
         items = workspace / ITEM_PLAN_FILE
         if items.is_file():
             shutil.copy2(items, snapshot / "items.json")
+        slots = workspace / GAME_SLOTS_FILE
+        if slots.is_file():
+            shutil.copy2(slots, snapshot / "gameslots.json")
     except Exception:
         shutil.rmtree(snapshot, ignore_errors=True)
         raise
@@ -1235,6 +1239,12 @@ def restore_workspace_undo(workspace_path: str | Path,
             shutil.copy2(items_backup, items)
         else:
             items.unlink(missing_ok=True)
+        slots_backup = snapshot / "gameslots.json"
+        slots = workspace / GAME_SLOTS_FILE
+        if slots_backup.is_file():
+            shutil.copy2(slots_backup, slots)
+        else:
+            slots.unlink(missing_ok=True)
     except Exception:
         if rollback.is_dir():
             shutil.rmtree(package, ignore_errors=True)
@@ -5190,6 +5200,197 @@ def merge_slot_shape(base, shape, at=None) -> dict:
     return result
 
 
+# The choices made for the game's own slots, as the spots that are left on.
+GAME_SLOTS_FILE = ".aoy_gameslots.json"
+
+
+def _game_slot(tier: int, files: tuple, tree: list) -> dict:
+    shape = next(s for s in _builtin_slot_shapes() if s["id"] == f"t{tier}")
+    return {"tier": tier, "shape": shape, "tree": tree, "files": tuple(
+        f"Astro/Content/Slots/ChassisSlots/{name}.uasset" for name in files)}
+
+
+def _game_slots() -> dict[str, dict]:
+    """The game's slots that can be changed, with each spot's own component.
+
+    The components were matched with the drawings by where they sit in the
+    game. Platforms, rovers and some machines use different copies of the same
+    slot, so every copy gets the same change. Small slots are a single spot,
+    so there is nothing in them to choose.
+    """
+    def pair(name, one, two, split, first=1, second=2):
+        return {"at": f"Subslot {name}", "spot": [one, two], "parts": [
+            {"at": f"Subslot {name}{split}{first}", "spot": [one]},
+            {"at": f"Subslot {name}{split}{second}", "spot": [two]}]}
+
+    def block(name, *pairs):
+        return {"at": f"Subslot {name}", "parts": list(pairs),
+                "spot": [p for part in pairs for p in part["spot"]]}
+
+    medium = [{"at": "Subslot 1", "spot": [[0, 0]]},
+              {"at": "Subslot 2", "spot": [[18, 0]]}]
+    large = [pair("1", [0, 0], [0, 18], "_"),
+             pair("2", [34, 0], [34, 18], "_")]
+    extra = [block("1", pair("1 1", [47, 0], [65, 0], " ", 2, 1),
+                   pair("1 2", [47, 34], [65, 34], " ", 2, 1)),
+             block("2", pair("2 1", [0, 0], [18, 0], " ", 2, 1),
+                   pair("2 2", [0, 34], [18, 34], " "))]
+    return {
+        "t2": _game_slot(2, ("ChassisSlot", "ChassisSlot_Tier2"), medium),
+        "t3": _game_slot(3, ("LargeChassisSlot",), large),
+        "t4": _game_slot(4, ("XLChassisSlot", "XLChassisSlot_Extended"),
+                         extra),
+    }
+
+
+GAME_SLOTS = _game_slots()
+
+
+def _spot_key(points) -> frozenset:
+    return frozenset(tuple(point) for point in points)
+
+
+def _read_game_slots(workspace_path, root=None) -> dict[str, dict]:
+    """The spots left on in each game slot this mod changes."""
+    path = _resolve_workspace(workspace_path, root) / GAME_SLOTS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {slot_id: _game_slot_fits(slot_id, data[slot_id])
+            for slot_id in GAME_SLOTS if isinstance(data.get(slot_id), dict)}
+
+
+def _write_game_slots(workspace_path, choices: dict, root=None) -> None:
+    path = _resolve_workspace(workspace_path, root) / GAME_SLOTS_FILE
+    if choices:
+        _write_json(path, choices)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _game_slot_fits(slot_id: str, fits) -> dict:
+    """The game's own spots that are in ``fits``, in the game's order."""
+    wanted = fits if isinstance(fits, dict) else {}
+    result = {}
+    for key, spots in GAME_SLOTS[slot_id]["shape"]["fits"].items():
+        on = {_spot_key(spot) for spot in wanted.get(key) or []}
+        result[key] = [spot for spot in spots if _spot_key(spot) in on]
+    return result
+
+
+def list_game_slots(workspace_path, root=None) -> list[dict]:
+    """The game's own slots, with the spots this mod leaves on."""
+    choices = _read_game_slots(workspace_path, root)
+    return [{"id": slot_id, "name": slot["shape"]["name"],
+             "strokes": slot["shape"]["strokes"],
+             "slotlets": slot["shape"]["slotlets"],
+             "spots": slot["shape"]["fits"],
+             "fits": choices.get(slot_id, slot["shape"]["fits"]),
+             "changed": slot_id in choices}
+            for slot_id, slot in GAME_SLOTS.items()]
+
+
+def _game_slot_plan(slot_id: str, fits: dict) -> dict:
+    """What the helper has to change in a game slot for these spots."""
+    slot = GAME_SLOTS[slot_id]
+    refused, off = [], set()
+    for tier in SLOT_FIT_TIERS:
+        spots = slot["shape"]["fits"][f"t{tier}"]
+        left = {_spot_key(spot) for spot in fits[f"t{tier}"]}
+        if spots and not left:
+            # The slot turns the whole size away, so its places can stay.
+            refused.append(tier)
+        else:
+            off |= {_spot_key(spot) for spot in spots} - left
+
+    def build(parts) -> dict:
+        return {"slots": [None if _spot_key(part["spot"]) in off
+                          else part["at"] for part in parts],
+                "subs": [build(part["parts"]) for part in parts
+                         if part.get("parts")]}
+
+    return {"slot_tier": slot["tier"], "refused": refused,
+            "tree": build(slot["tree"]) if off else None}
+
+
+def _unstage_game_slot(workspace_path, slot_id: str, root=None) -> None:
+    """Take a game slot's files out of the mod."""
+    workspace = _resolve_workspace(workspace_path, root)
+    files = GAME_SLOTS[slot_id]["files"]
+    for rel in files:
+        target = mod_game_asset(workspace, rel, root)
+        for sibling in target.parent.glob(target.stem + ".*"):
+            if sibling.is_file() and not sibling.is_symlink():
+                sibling.unlink()
+        for folder in list(target.parents)[:4]:     # Up to Astro, if empty.
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+    editors = read_workspace_editors(workspace, root)
+    left = [rel for rel in editors.pop("slots", []) if rel not in files]
+    if left:
+        editors["slots"] = left
+    marker = _workspace_editors_path(workspace, root)
+    if editors:
+        _write_json(marker, editors)
+    else:
+        marker.unlink(missing_ok=True)
+
+
+def _build_game_slot(workspace_path, slot_id: str, fits: dict,
+                     root=None) -> None:
+    """Make a changed game slot from the game's own files."""
+    import tempfile
+    files = GAME_SLOTS[slot_id]["files"]
+    with tempfile.TemporaryDirectory() as folder:
+        plan = Path(folder) / "slot.json"
+        plan.write_text(json.dumps(_game_slot_plan(slot_id, fits)),
+                        encoding="utf-8")
+        for rel in files:
+            override_asset_from_game(workspace_path, rel, root, mirror=True)
+            _aoytrade_json("bp-slot-tree",
+                           mod_game_asset(workspace_path, rel, root), plan,
+                           timeout=300)
+    mark_workspace_editor(workspace_path, "slots", files, root)
+
+
+def save_game_slot(workspace_path, slot_id: str, fits: dict,
+                   root=None) -> None:
+    """Choose which spots of a game slot stay on, everywhere in the game."""
+    if slot_id not in GAME_SLOTS:
+        raise ValueError(f"Unknown game slot: {slot_id}")
+    fits = _game_slot_fits(slot_id, fits)
+    if fits == GAME_SLOTS[slot_id]["shape"]["fits"]:
+        reset_game_slot(workspace_path, slot_id, root)
+        return
+    try:
+        _build_game_slot(workspace_path, slot_id, fits, root)
+    except Exception:
+        # Never leave one half changed: the game's own slot is used instead.
+        reset_game_slot(workspace_path, slot_id, root)
+        raise
+    _write_game_slots(workspace_path, {
+        **_read_game_slots(workspace_path, root), slot_id: fits}, root)
+
+
+def reset_game_slot(workspace_path, slot_id: str, root=None) -> None:
+    """Use the game's own slot again."""
+    choices = _read_game_slots(workspace_path, root)
+    choices.pop(slot_id, None)
+    _write_game_slots(workspace_path, choices, root)
+    _unstage_game_slot(workspace_path, slot_id, root)
+
+
+def rebuild_game_slots(workspace_path, root=None) -> None:
+    """Make every changed game slot again."""
+    for slot_id, fits in _read_game_slots(workspace_path, root).items():
+        _build_game_slot(workspace_path, slot_id, fits, root)
+
+
 def _read_slot_types(workspace_path, root=None) -> tuple[list[dict], int]:
     """The saved slots and the highest number a slot ever had."""
     try:
@@ -6089,13 +6290,17 @@ def rebuild_all_assets(workspace_path, say=lambda _text: None,
                        root: str | Path | None = None) -> list[str]:
     """Make every asset in a mod again; returns what failed.
 
-    Whatever something uses comes before it: items (each is built together
-    with the slots on it), recipes, missions, then every file once more, and
+    Whatever something uses comes before it: the game's slots that were
+    changed, items (each is built together with the slots on it), recipes, missions, then every file once more, and
     last the lists that tell the game about all of it.
     """
     workspace = _resolve_workspace(workspace_path, root)
     items = _items_in_build_order(read_item_plan(workspace, root)["items"])
     failed, recipes = [], {}
+    try:
+        rebuild_game_slots(workspace, root)
+    except (ValueError, OSError) as error:
+        failed.append(f"Game slots: {error}")
     for number, entry in enumerate(items, 1):
         name = str(entry.get("display_name") or entry.get("id"))
         say(f"Rebuilding {name} ({number} of {len(items)}).\n"

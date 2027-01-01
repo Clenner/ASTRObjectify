@@ -708,8 +708,11 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       <b>None</b> to leave the model as big as it is made and keep the item out
       of the game's own slots. If you
       made your own slots, each one has a checkbox: untick it to keep the item
-      out of that slot. <b>Edit Slot</b> and <b>Delete Slot</b> are next to it, and in the
-      <b>Advanced</b> menu.
+      out of that slot. <b>Edit Slot</b> is next to it, and in the
+      <b>Advanced</b> menu. There it can also change the game's own Medium,
+      Large and Extra Large slots: pick an item size and click a spot to turn
+      it off or on. That changes the slot everywhere in the game, and <b>Back to
+      Normal</b> undoes it.
       After changing a slot, use <b>Edit &rarr; Rebuild All</b>. Turn off <b>Can be picked up</b> if nobody should be able
       to grab it with the cursor. The small text under the name in the game is
       yours to write as well.</li>
@@ -1023,10 +1026,8 @@ class AOYWindow(QMainWindow):
         add_action(self.advanced_menu, "Add Slot...",
                    self.add_slot_type, QStyle.SP_FileDialogNewFolder)
         self.edit_slot_menu = self.advanced_menu.addMenu("Edit Slot")
-        self.delete_slot_menu = self.advanced_menu.addMenu("Delete Slot")
         self.edit_slot_menu.setIcon(
             style.standardIcon(QStyle.SP_FileDialogContentsView))
-        self.delete_slot_menu.setIcon(style.standardIcon(QStyle.SP_TrashIcon))
         self.advanced_menu.aboutToShow.connect(self._list_slots_in_menu)
         add_action(self.advanced_menu, "Render All Previews",
                    self.render_all_previews, QStyle.SP_BrowserReload)
@@ -1653,6 +1654,11 @@ class AOYWindow(QMainWindow):
             slot_types = core.list_slot_types(self.active_mod)
         except (ValueError, OSError):
             slot_types = []
+        game_slots = [slot for slot in core.list_game_slots(self.active_mod)
+                      if slot["changed"]]
+        # A changed game slot has its own tile, so it isn't a loose file too.
+        slot_bases = {core.asset_base(Path(rel).stem)
+                      for rel in editors.get("slots", [])}
         printer_owned = {
             core.asset_base(Path(rel).stem)
             for rel in editors.get("printers", [])
@@ -1753,6 +1759,7 @@ class AOYWindow(QMainWindow):
                        and base not in catalog_bases
                        and base not in items_bases
                        and base not in gamerule_bases
+                       and base not in slot_bases
                        and Path(base).stem not in REGISTRY_ASSET_STEMS]
 
         item_bases = [base for base in other_bases
@@ -1813,6 +1820,12 @@ class AOYWindow(QMainWindow):
         if stations_bases or editors.get("stations"):
             modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
                             self.edit_station_recipes, "stations"))
+        for slot in game_slots:
+            modules.append((
+                slot["name"], "Changed game slot",
+                lambda _checked=False, ident=slot["id"]:
+                    self.edit_game_slot(ident),
+                f"gameslot:{slot['id']}"))
         for slot_type in slot_types:
             slot_id = slot_type["id"]
             modules.append((
@@ -1845,6 +1858,9 @@ class AOYWindow(QMainWindow):
         slot_icons = {f"slottype:{entry['id']}":
                       slotdesigner.slot_preview_pixmap(entry)
                       for entry in slot_types}
+        slot_icons |= {f"gameslot:{slot['id']}":
+                       slotdesigner.slot_preview_pixmap(slot)
+                       for slot in game_slots}
         plain = {"files": file_bases, "files:items": item_bases,
                  "files:blueprints": blueprint_bases}
         for heading, subtitle, action, key in modules:
@@ -5731,37 +5747,29 @@ class AOYWindow(QMainWindow):
                 f"All {rendered} game pictures are ready.")
 
     def _list_slots_in_menu(self) -> None:
-        """Put this mod's slots under Edit Slot and Delete Slot."""
-        slots = core.list_slot_types(self.active_mod) if self.active_mod else []
-        for menu, name in ((self.edit_slot_menu, "edit_slot_type"),
-                           (self.delete_slot_menu, "delete_slot_type")):
-            menu.clear()
-            menu.menuAction().setEnabled(bool(slots))
-            for slot in slots:
-                action = menu.addAction(slot["name"])
-                action.triggered.connect(
-                    lambda _checked=False, n=name, i=slot["id"]:
-                        getattr(self, n)(i))
+        """Put the game's slots and this mod's own ones under Edit Slot."""
+        self.edit_slot_menu.clear()
+        mod = self.active_mod
+        self.edit_slot_menu.menuAction().setEnabled(mod is not None)
+        if mod is None:
+            return
+
+        def add(slot, edit):
+            self.edit_slot_menu.addAction(slot["name"]).triggered.connect(
+                lambda _checked=False, i=slot["id"]: getattr(self, edit)(i))
+        for slot in core.list_game_slots(mod):
+            add(slot, "edit_game_slot")
+        own = core.list_slot_types(mod)
+        if own:
+            self.edit_slot_menu.addSeparator()
+        for slot in own:
+            add(slot, "edit_slot_type")
 
     def add_slot_type(self) -> None:
         """Design a new custom slot type for this mod's item IOs."""
         if self.active_mod is None:
             return
         self.edit_slot_type(None)
-
-    def delete_slot_type(self, slot_id: str, parent=None) -> list[dict]:
-        """Ask, then delete a slot type. Gives back the ones left."""
-        slots = core.list_slot_types(self.active_mod)
-        slot = next((s for s in slots if s["id"] == slot_id), None)
-        if slot is None or QMessageBox.question(
-                parent or self, "Delete Slot?",
-                f"Delete {slot['name']}? This can't be undone.\n\n"
-                "Items that have this slot on them get a cable plug there "
-                "instead the next time you save them.") != QMessageBox.Yes:
-            return slots
-        core.delete_slot_type(self.active_mod, slot_id)
-        self._refresh_workspace()
-        return core.list_slot_types(self.active_mod)
 
     def edit_slot_type(self, slot_id: str | None, parent=None) -> list[dict]:
         """Open the slot designer. Gives back the slots there are after it."""
@@ -5793,6 +5801,30 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Save Slot Type", str(exc))
             return
+        self._refresh_workspace()
+
+    def edit_game_slot(self, slot_id: str) -> None:
+        """Choose what fits in one of the game's own slots."""
+        if self.active_mod is None:
+            return
+        slot = next(s for s in core.list_game_slots(self.active_mod)
+                    if s["id"] == slot_id)
+        dialog = slotdesigner.SlotDesignerDialog(slot, self)
+        result = dialog.exec()
+        normal = result == 2 and dialog.back_to_normal
+        if not normal and result != QDialog.Accepted:
+            return
+        fits = dialog.slot_data()["fits"]
+        if not normal and fits == slot["fits"]:
+            return
+        try:
+            core.backup_workspace(self.active_mod, f"Edit {slot['name']} slot")
+            if normal:
+                core.reset_game_slot(self.active_mod, slot_id)
+            else:
+                core.save_game_slot(self.active_mod, slot_id, fits)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Change the Slot", str(exc))
         self._refresh_workspace()
 
     def add_note(self) -> None:
@@ -6018,7 +6050,7 @@ class AOYWindow(QMainWindow):
             data, build, [str(e.get("id")) for e in made], entry, item,
             remove, self.show_help, self,
             slot_types=core.list_slot_types(self.active_mod),
-            edit_slot=self.edit_slot_type, delete_slot=self.delete_slot_type)
+            edit_slot=self.edit_slot_type)
         if builder.exec() != QDialog.Accepted:
             return
         self._refresh_workspace()

@@ -754,6 +754,12 @@ class RebuildAllTests(WorkspaceCase):
                          ["mission_trailheads"],
                          ["/Game/Missions/AOYCustomMissions"])
 
+    def test_changed_game_slots_are_made_before_the_items(self):
+        with mock.patch.object(core, "rebuild_game_slots", side_effect=(
+                lambda *_: self.steps.append("game slots"))):
+            self.rebuild("Lamp")
+        self.assertEqual(self.steps[:2], ["game slots", "build Lamp"])
+
     def test_a_mod_without_items_is_rebuilt_too(self):
         self.assertEqual(self.rebuild(), [])
         self.assertEqual(self.steps, ["recipe Shelter_T2_IT",
@@ -1895,6 +1901,96 @@ class LogicGraphTests(unittest.TestCase):
         props = {p["name"]: p["value"] for p in core._power_part(body)["props"]}
         self.assertEqual((props["bIsGenerator"], props["NetPowerOutput"]),
                          (True, 5.0))
+
+
+class GameSlotTests(WorkspaceCase):
+    def setUp(self):
+        super().setUp()
+        self.workspace = core.create_mod_workspace("Mod", self.root)
+        self.asked = []
+
+        def stage(_workspace, rel, _root=None, **_kwargs):
+            target = core.mod_game_asset(self.workspace, rel, self.root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"from the game")
+
+        def helper(command, path, data, **_kwargs):
+            self.asked.append((command, Path(path).stem, json.loads(
+                Path(data).read_text(encoding="utf-8"))))
+        for name, fake in (("override_asset_from_game", stage),
+                           ("_aoytrade_json", helper)):
+            patch = mock.patch.object(core, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def slot(self, slot_id):
+        return next(s for s in core.list_game_slots(self.workspace, self.root)
+                    if s["id"] == slot_id)
+
+    def files(self):
+        return sorted(f.stem for f in
+                      core.mod_asset_files(self.workspace, self.root))
+
+    def test_the_games_slots_start_with_every_spot(self):
+        slots = core.list_game_slots(self.workspace, self.root)
+        self.assertEqual([(s["id"], s["name"], s["changed"]) for s in slots],
+                         [("t2", "Medium (T2)", False),
+                          ("t3", "Large (T3)", False),
+                          ("t4", "Extra Large (T4)", False)])
+        self.assertEqual(
+            [[len(s["fits"][f"t{n}"]) for n in (1, 2, 3, 4)] for s in slots],
+            [[2, 1, 0, 0], [4, 2, 1, 0], [8, 4, 2, 1]])
+        for slot in slots:
+            self.assertEqual(slot["spots"], slot["fits"])
+            self.assertEqual(core._clean_slot_shape(slot)["fits"],
+                             slot["fits"])
+
+    def test_a_size_with_no_spots_is_refused_and_the_tree_stays(self):
+        slot = self.slot("t2")
+        core.save_game_slot(self.workspace, "t2",
+                            {**slot["fits"], "t1": []}, self.root)
+        self.assertEqual([(c, n) for c, n, _ in self.asked],
+                         [("bp-slot-tree", "ChassisSlot"),
+                          ("bp-slot-tree", "ChassisSlot_Tier2")])
+        self.assertEqual(self.asked[0][2], {"slot_tier": 2, "tree": None,
+                                            "refused": [1]})
+        self.assertEqual(self.files(), ["ChassisSlot", "ChassisSlot_Tier2"])
+        again = self.slot("t2")
+        self.assertTrue(again["changed"])
+        self.assertEqual(again["fits"]["t1"], [])
+
+    def test_one_spot_turned_off_leaves_the_others_where_they_are(self):
+        slot = self.slot("t3")
+        core.save_game_slot(self.workspace, "t3", {
+            **slot["fits"], "t1": slot["fits"]["t1"][1:],
+            "t2": slot["fits"]["t2"][:1]}, self.root)
+        self.assertEqual(self.asked[0][2], {
+            "slot_tier": 3, "refused": [], "tree": {
+                "slots": ["Subslot 1", None], "subs": [
+                    {"slots": [None, "Subslot 1_2"], "subs": []},
+                    {"slots": ["Subslot 2_1", "Subslot 2_2"], "subs": []}]}})
+
+    def test_back_to_normal_takes_the_slot_out_of_the_mod(self):
+        slot = self.slot("t4")
+        core.save_game_slot(self.workspace, "t4",
+                            {**slot["fits"], "t4": []}, self.root)
+        self.assertEqual(self.files(),
+                         ["XLChassisSlot", "XLChassisSlot_Extended"])
+        # Turning every spot on again is the same as Back to Normal.
+        core.save_game_slot(self.workspace, "t4", slot["spots"], self.root)
+        self.assertEqual(self.files(), [])
+        self.assertFalse(self.slot("t4")["changed"])
+        self.assertEqual(core.read_workspace_editors(
+            self.workspace, self.root), {})
+
+    def test_undo_brings_the_old_choice_back(self):
+        slot = self.slot("t2")
+        core.backup_workspace(self.workspace, "Edit Slot", self.root)
+        core.save_game_slot(self.workspace, "t2",
+                            {**slot["fits"], "t1": []}, self.root)
+        core.restore_workspace_undo(self.workspace, self.root)
+        self.assertFalse(self.slot("t2")["changed"])
+        self.assertEqual(self.files(), [])
 
 
 class SlotTypeTests(WorkspaceCase):

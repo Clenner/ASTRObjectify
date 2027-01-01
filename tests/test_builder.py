@@ -366,31 +366,26 @@ class BuilderTests(unittest.TestCase):
         self.assertFalse(again.slot_checks["socket"].isChecked())
         self.assertTrue(self.make().slots_heading.isHidden())
 
-    def test_slots_can_be_edited_and_deleted_from_the_item(self):
+    def test_slots_can_be_edited_from_the_item(self):
         done = []
         left = list(self.SLOTS)
 
         def edit(slot_id, _parent):
-            done.append(("edit", slot_id))
-            left[0] = {**left[0], "name": "Renamed"}
-            return left
+            done.append(slot_id)
+            left[0] = {**left[0], "name": "Changed"}
+            return left[:2]
 
-        def delete(slot_id, _parent):
-            done.append(("delete", slot_id))
-            return [slot for slot in left if slot["id"] != slot_id]
-
-        window = self.make(slot_types=self.SLOTS, edit_slot=edit,
-                           delete_slot=delete)
+        window = self.make(slot_types=self.SLOTS, edit_slot=edit)
         window.slot_checks["socket"].setChecked(False)
-        edits = [b for b in window.findChildren(itembuilder.QPushButton)
-                 if b.text() == "Edit Slot"]
-        self.assertEqual(len(edits), 3)
-        edits[0].click()
-        self.assertEqual(window.slot_checks["socket"].text(), "Renamed")
+        words = [b.text() for b in
+                 window.findChildren(itembuilder.QPushButton)]
+        self.assertEqual(words.count("Edit Slot"), 3)
+        self.assertNotIn("Delete Slot", words)
+        window.slot_buttons["socket"].click()
+        self.assertEqual(window.slot_checks["socket"].text(), "Changed")
         self.assertFalse(window.slot_checks["socket"].isChecked())
-        window.slot_buttons["twin"][1].click()
-        self.assertEqual(list(window.slot_checks), ["socket", "old"])
-        self.assertEqual(done, [("edit", "socket"), ("delete", "twin")])
+        self.assertEqual(list(window.slot_checks), ["socket", "twin"])
+        self.assertEqual(done, ["socket"])
 
     def test_the_form_is_never_wider_than_its_side_of_the_window(self):
         window = self.make()

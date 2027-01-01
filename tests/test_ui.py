@@ -683,6 +683,58 @@ class SlotDesignerTests(unittest.TestCase):
         dialog.canvas._toggle_slotlet([1, 1])
         self.assertEqual(dialog.canvas.fits[2], [])
 
+    def test_a_game_slot_can_only_have_its_spots_turned_on_and_off(self):
+        shape = core.GAME_SLOTS["t3"]["shape"]
+        dialog = slotdesigner.SlotDesignerDialog({
+            **shape, "id": "t3", "name": "Large (T3)", "changed": True,
+            "spots": shape["fits"]})
+        self.addCleanup(dialog.deleteLater)
+        words = [button.text() for button in
+                 dialog.findChildren(interface.QPushButton)
+                 if not button.isHidden()]
+        for gone in ("Straight Line", "Curved Line", "Delete Line", "Clear",
+                     "Paste Shape", "Delete Slot"):
+            self.assertNotIn(gone, words)
+        self.assertIn("Back to Normal", words)
+        sizes = [a.text() for a in dialog.fits_menu.actions()]
+        self.assertFalse(any("T4" in size for size in sizes))
+        canvas = dialog.canvas
+        canvas.resize(360, 360)
+        canvas.fit_view()
+        point = canvas.slotlets[0]
+        pos = canvas._at(point).toPoint()
+        for button in (Qt.RightButton, Qt.LeftButton):
+            QTest.mouseClick(canvas, button, pos=pos)
+        QTest.mouseMove(canvas, pos + QPointF(60, 60).toPoint())
+        self.assertEqual(canvas.shape_data(), {
+            "strokes": shape["strokes"], "slotlets": shape["slotlets"]})
+        # One click picks the whole place a Medium item takes.
+        dialog.choose_fits_size(2)
+        QTest.mouseClick(canvas, Qt.LeftButton, pos=pos)
+        left = dialog.slot_data()["fits"]["t2"]
+        self.assertEqual(len(left), 1)
+        self.assertNotIn(point, left[0])
+        QTest.mouseClick(canvas, Qt.LeftButton, pos=pos)
+        self.assertCountEqual(dialog.slot_data()["fits"]["t2"],
+                              shape["fits"]["t2"])
+        # The middle of a place works as well as its ends.
+        spot = shape["fits"]["t2"][0]
+        middle = (canvas._at(spot[0]) + canvas._at(spot[1])) / 2
+        QTest.mouseClick(canvas, Qt.LeftButton, pos=middle.toPoint())
+        self.assertNotIn(spot, dialog.slot_data()["fits"]["t2"])
+
+    def test_a_game_slot_is_shown_whole_when_it_opens(self):
+        shape = core.GAME_SLOTS["t4"]["shape"]
+        dialog = slotdesigner.SlotDesignerDialog({
+            **shape, "id": "t4", "name": "Extra Large (T4)",
+            "changed": False, "spots": shape["fits"]})
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        interface.QApplication.processEvents()
+        room = dialog.canvas.rect()
+        for point in dialog.canvas.slotlets:
+            self.assertTrue(room.contains(dialog.canvas._at(point).toPoint()))
+
     def test_custom_slot_types_can_be_picked_for_ios(self):
         slots = [{"id": "twin_port", "name": "Twin Port",
                   "strokes": [], "slotlets": []}]
@@ -1800,38 +1852,63 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((changed["name"], changed["slotlets"]),
                          ("Slot 1", [[1, 1]]))
 
-    def test_slots_can_be_edited_and_deleted_from_the_advanced_menu(self):
+    def test_edit_slot_lists_the_games_slots_and_your_own(self):
         self.window.open_mod_workspace(self.workspace)
         menu = self.window.advanced_menu
         menu.aboutToShow.emit()
-        found = {action.text(): action for action in menu.actions()}
-        for name in ("Edit Slot", "Delete Slot"):
-            self.assertFalse(found[name].isEnabled())
-        for _ in range(2):
-            core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
-        menu.aboutToShow.emit()
-        menu.aboutToShow.emit()
-        for name, method in (("Edit Slot", "edit_slot_type"),
-                             ("Delete Slot", "delete_slot_type")):
-            self.assertTrue(found[name].isEnabled())
-            slots = found[name].menu().actions()
-            self.assertEqual([slot.text() for slot in slots],
-                             ["Slot 1", "Slot 2"])
-            with mock.patch.object(self.window, method) as called:
-                slots[1].trigger()
-            called.assert_called_once_with("2")
+        self.assertNotIn("Delete Slot", self.labels(menu))
+        edit = next(a for a in menu.actions() if a.text() == "Edit Slot")
 
-    def test_deleting_a_slot_from_an_item_asks_first(self):
-        self.window.open_mod_workspace(self.workspace)
+        def listed():
+            return [a.text() for a in edit.menu().actions() if a.text()]
+        game = ["Medium (T2)", "Large (T3)", "Extra Large (T4)"]
+        self.assertEqual(listed(), game)
         core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
-        with mock.patch.object(interface.QMessageBox, "question",
-                               return_value=interface.QMessageBox.No):
-            left = self.window.delete_slot_type("1")
-        self.assertEqual([slot["id"] for slot in left], ["1"])
-        with mock.patch.object(interface.QMessageBox, "question",
-                               return_value=interface.QMessageBox.Yes):
-            self.assertEqual(self.window.delete_slot_type("1"), [])
-        self.assertEqual(core.list_slot_types(self.workspace), [])
+        menu.aboutToShow.emit()
+        menu.aboutToShow.emit()
+        self.assertEqual(listed(), game + ["Slot 1"])
+        actions = {a.text(): a for a in edit.menu().actions()}
+        with mock.patch.object(self.window, "edit_slot_type") as own, \
+                mock.patch.object(self.window, "edit_game_slot") as games:
+            actions["Slot 1"].trigger()
+            actions["Large (T3)"].trigger()
+        own.assert_called_once_with("1")
+        games.assert_called_once_with("t3")
+
+    def test_a_changed_game_slot_is_saved_and_gets_a_tile(self):
+        self.window.open_mod_workspace(self.workspace)
+        changed = {"now": False}
+
+        def slots(*_args):
+            shape = core.GAME_SLOTS["t2"]["shape"]
+            return [{**shape, "id": "t2", "name": "Medium (T2)",
+                     "spots": shape["fits"], "changed": changed["now"]}]
+
+        def pick(dialog):
+            dialog.choose_fits_size(1)
+            dialog._none_for_size()
+            dialog._save()
+            return QDialog.Accepted
+
+        def normal(dialog):
+            next(b for b in dialog.findChildren(interface.QPushButton)
+                 if b.text() == "Back to Normal").click()
+            return dialog.result()
+
+        def save(_workspace, slot_id, fits):
+            self.assertEqual((slot_id, fits["t1"]), ("t2", []))
+            changed["now"] = True
+
+        with mock.patch.object(core, "list_game_slots", slots), \
+                mock.patch.object(core, "save_game_slot", save), \
+                mock.patch.object(core, "reset_game_slot") as reset:
+            with mock.patch.object(QDialog, "exec", pick):
+                self.window.edit_game_slot("t2")
+            self.assertIn("Medium (T2)",
+                          [tile.heading for tile in self.window.tiles])
+            with mock.patch.object(QDialog, "exec", normal):
+                self.window.edit_game_slot("t2")
+        reset.assert_called_once_with(self.window.active_mod, "t2")
 
     def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)

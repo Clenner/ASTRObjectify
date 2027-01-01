@@ -124,9 +124,13 @@
   &rarr; Add Slot... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat
   preview, then pick that slot type in Edit IO. Each slot type gets its own
-  workspace tile to reopen, rename or delete it. Saving an item that uses the
+  workspace tile to reopen or delete it. Saving an item that uses the
   slot type builds the drawing into a real slot pad in the mod: the lines
   become raised bars on a flat pad and the slotlets become round sockets.
+- **The game's own slots** &mdash; Advanced &rarr; Edit Slot also lists the
+  game's Medium, Large and Extra Large slots. Pick an item size and click a
+  spot to turn it off or on. It changes that slot everywhere in the game: on
+  platforms, rovers and machines. Back to Normal uses the game's slot again.
 - **Notes** &mdash; Edit &rarr; Add Note... puts a `.txt` or `.md` file in the
   mod for whoever opens it later (a readme, credits or a few words about how it
   works). Notes sit beside the game's files, so they never change how the mod

@@ -122,6 +122,9 @@ class SlotCanvas(QWidget):
         self.fits = {tier: [] for tier in core.SLOT_FIT_TIERS}
         self.fits_defined = False
         self.fits_mode = None
+        # A game slot's own spots. They can only be turned on and off, and
+        # the drawing stays as it is.
+        self.spots = None
         self._pending = []
         self.tool = "line"
         self._start = None
@@ -424,6 +427,36 @@ class SlotCanvas(QWidget):
                 best, best_distance = list(point), distance
         return best
 
+    def _spot_at(self, pos):
+        """The game slot's spot under the mouse, by its middle or slotlets."""
+        best, nearest = None, max(self._step() * 2, 16.0)
+        for spot in self.spots[f"t{self.fits_mode}"]:
+            places = [self._at(point) for point in spot]
+            middle = sum(places, QPointF()) / len(places)
+            for place in (middle, *places):
+                away = math.hypot(place.x() - pos.x(), place.y() - pos.y())
+                if away <= nearest:
+                    best, nearest = spot, away
+        return best
+
+    def _click_spot(self, pos) -> None:
+        """Turn one of a game slot's own spots off or on."""
+        spot = self._spot_at(pos)
+        if spot is None:
+            return
+        on = self.fits[self.fits_mode]
+        if spot in on:
+            on.remove(spot)
+        else:
+            on.append([list(point) for point in spot])
+        self.changed.emit()
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.spots is not None:
+            self.fit_view()
+
     def _toggle_slotlet(self, point) -> None:
         for existing in self.slotlets:
             if existing == point:
@@ -509,7 +542,7 @@ class SlotCanvas(QWidget):
             if self.paste_shape is not None:
                 self.stop_paste()
                 return
-            if self.fits_mode is not None:
+            if self.fits_mode is not None or self.spots is not None:
                 return
             point = self._dead_end_at(pos)
             line = self._line_at(pos)
@@ -520,10 +553,15 @@ class SlotCanvas(QWidget):
             return
         if event.button() != Qt.LeftButton:
             return
+        if self.fits_mode is not None and self.spots is not None:
+            self._click_spot(pos)
+            return
         if self.fits_mode is not None:
             point = self._slotlet_at(pos)
             if point is not None:
                 self._click_fit(point)
+            return
+        if self.spots is not None:
             return
         if self.tool == "delete":
             self._delete_at(pos)
@@ -604,9 +642,9 @@ class SlotCanvas(QWidget):
 
     # ---- painting ----------------------------------------------------
     def _paint_fit_group(self, painter: QPainter, group, tier: int,
-                         active: bool) -> None:
+                         active: bool, off: bool = False) -> None:
         cell = self._step()
-        color = QColor(core.SLOT_FIT_COLORS[tier])
+        color = QColor("#ff5a5a" if off else core.SLOT_FIT_COLORS[tier])
         pen = QPen(color, 2.4 if active else 1.6,
                    Qt.SolidLine if active else Qt.DashLine)
         if not active:
@@ -648,12 +686,18 @@ class SlotCanvas(QWidget):
         painter.setPen(QPen(color))
         painter.setFont(QFont("Segoe UI", 8, QFont.Bold))
         painter.drawText(QPointF(middle.x() + 7, middle.y() - 6),
-                         f"T{tier}")
+                         "Off" if off else
+                         f"T{tier}" if self.spots is None else "On")
 
     def _paint_fits(self, painter: QPainter) -> None:
         active = self.fits_mode
         if active is None:
             return                      # Only the drawing itself is shown.
+        if self.spots is not None:
+            for spot in self.spots[f"t{active}"]:
+                self._paint_fit_group(painter, spot, active, True,
+                                      off=spot not in self.fits[active])
+            return
         # The size being chosen is drawn on top of the other sizes.
         order = [tier for tier in core.SLOT_FIT_TIERS
                  if tier != active]
@@ -722,7 +766,11 @@ class SlotCanvas(QWidget):
 
     def help_words(self) -> str:
         """What to do next, shown at the bottom of the grid."""
-        if self.fits_mode is not None:
+        if self.spots is not None:
+            words = ("Click a spot to turn it off or on."
+                     if self.fits_mode is not None else
+                     "Press Choose What Fits to begin.")
+        elif self.fits_mode is not None:
             tier = self.fits_mode
             size = core.SLOT_FIT_SLOTLETS[tier]
             picked = len(self._pending)
@@ -810,11 +858,19 @@ class SlotDesignerDialog(QDialog):
         self.active_paste = None
         self.result_slot = None
         self.deleted = False
+        self.back_to_normal = False
+        # Only the game's own slots come with the spots they can have.
+        self.game_slot = "spots" in self.slot
         layout = QVBoxLayout(self)
         title = QLabel(self.windowTitle())
         title.setObjectName("title")
         layout.addWidget(title)
         self.steps_label = QLabel(
+            "This changes the slot everywhere in the game: on platforms, "
+            "rovers and machines.   "
+            "1. Press Choose What Fits and pick an item size.   "
+            "2. Click a spot to turn it off or on."
+            if self.game_slot else
             "1. Drag on the grid to draw lines, or use Paste Shape.   "
             "2. Right-click the end of a line to put a slotlet there. Items "
             "snap onto slotlets.   "
@@ -886,6 +942,8 @@ class SlotDesignerDialog(QDialog):
                                  self.slot.get("slotlets"))
         if self.fits_defined:
             self.canvas.set_fits(self.slot.get("fits"))
+        if self.game_slot:
+            self.canvas.spots = self.slot["spots"]
         body.addWidget(self.canvas, 3)
         side = QVBoxLayout()
         preview_title = QLabel("Repeats like this:")
@@ -909,7 +967,17 @@ class SlotDesignerDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
-        if self.slot.get("id"):
+        if self.game_slot:
+            for widget in (*self._draw_buttons(), self.paste_button,
+                           preview_title, self.preview, self.zoom_out_btn,
+                           self.zoom_in_btn, self.fit_btn):
+                widget.hide()
+            body.setStretch(1, 0)       # The drawing gets all the room.
+            if self.slot.get("changed"):
+                normal = buttons.addButton("Back to Normal",
+                                           QDialogButtonBox.ResetRole)
+                normal.clicked.connect(self._back_to_normal)
+        elif self.slot.get("id"):
             delete_button = buttons.addButton("Delete Slot",
                                               QDialogButtonBox.DestructiveRole)
             delete_button.clicked.connect(self._delete)
@@ -956,11 +1024,14 @@ class SlotDesignerDialog(QDialog):
 
     def _update_fits_button(self) -> None:
         self.fits_button.setText(
+            "Choose What Fits" if self.game_slot else
             f"Choose where {self._slot_name()} fits")
 
     def _rebuild_fits_menu(self) -> None:
         self.fits_menu.clear()
         for tier in core.SLOT_FIT_TIERS:
+            if self.game_slot and not self.slot["spots"][f"t{tier}"]:
+                continue                # Too big for this slot.
             count = len(self.canvas.fits[tier])
             spots = (f"{count} spot{'s' if count != 1 else ''}" if count
                      else "none")
@@ -1079,6 +1150,13 @@ class SlotDesignerDialog(QDialog):
             chosen = f"{spots} spot{'s' if spots != 1 else ''} chosen."
         else:
             chosen = "no spots yet, so it can't fit."
+        if self.game_slot:
+            every = len(self.slot["spots"][f"t{tier}"])
+            self.fits_label.setText(
+                f"{core.SLOT_FIT_NAMES[tier]} items: {spots} of {every} "
+                f"spot{'s' if every != 1 else ''} on. Click a spot to turn "
+                "it off or on.")
+            return
         picked = len(self.canvas._pending)
         words = (f"Choosing where {self._slot_name()} fits: "
                  f"{core.SLOT_FIT_NAMES[tier]} uses {size} {word} per spot. "
@@ -1096,10 +1174,16 @@ class SlotDesignerDialog(QDialog):
         self._update_fits_button()
         self._rebuild_fits_menu()
 
+    def _back_to_normal(self) -> None:
+        self.back_to_normal = True
+        self.done(2)
+
     def _delete(self) -> None:
         if QMessageBox.question(
                 self, "Delete Slot?",
-                f"Delete {self._slot_name()}? This can't be undone.") \
+                f"Delete {self._slot_name()}? This can't be undone.\n\n"
+                "Items that have this slot on them get a cable plug there "
+                "instead the next time you save them.") \
                 != QMessageBox.Yes:
             return
         self.deleted = True
