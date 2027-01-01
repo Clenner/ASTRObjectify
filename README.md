@@ -121,7 +121,7 @@
   wind power and missions. Amounts are shown next to the game's normal, like
   "2x normal", and every rule has a Back to Normal button.
 - **Slot types** &mdash; IOs can be cable plugs or T1–T4 item slots. Advanced
-  &rarr; Add Slot Type... opens a small designer: draw straight or curved
+  &rarr; Add Slot... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat
   preview, then pick that slot type in Edit IO. Each slot type gets its own
   workspace tile to reopen, rename or delete it. Saving an item that uses the

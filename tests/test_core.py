@@ -638,7 +638,8 @@ class UpdateRenamedItemTests(WorkspaceCase):
 class RebuildAllTests(WorkspaceCase):
     GAME_ITEM = "Astro/Content/Items/ItemTypes/Components/Shelter_T2_IT.uasset"
 
-    def rebuild(self, *names, fail="", spot=None, broken_recipe=""):
+    def rebuild(self, *names, fail="", spot=None, broken_recipe="", uses=None,
+                missions=()):
         workspace = core.create_mod_workspace("Mod", self.root)
         self.add_items(workspace, "Mod", *names)
         changed = core.mod_game_asset(workspace, self.GAME_ITEM, self.root)
@@ -651,7 +652,18 @@ class RebuildAllTests(WorkspaceCase):
             plan = core.read_item_plan(workspace, self.root)
             plan["items"][0]["spot"] = spot
             core.write_item_plan(workspace, plan, self.root)
+        if uses:
+            plan = core.read_item_plan(workspace, self.root)
+            by_id = {item["id"]: item for item in plan["items"]}
+            for name, used in uses.items():
+                by_id[name]["logic"] = {"nodes": [
+                    {"item": by_id[used]["it_ref"]}]}
+            core.write_item_plan(workspace, plan, self.root)
+        if missions:
+            core.write_mission_plan(workspace, {"missions": list(missions)},
+                                    self.root)
         self.specs, self.said = {}, []
+        self.workspace = workspace
 
         def build(ws, name, spec, _root=None):
             if name == fail:
@@ -660,7 +672,17 @@ class RebuildAllTests(WorkspaceCase):
             self.steps.append(f"build {name}")
             return self.stage_item(ws, name, "Mod")
 
-        def scan(command, _content, listing, **_kwargs):
+        def mission(_template, plan, out):
+            self.steps.append(f"mission {plan[0]['id']}")
+            self.assertEqual(out.name, "AOYCustomMissions.uasset")
+
+        def scan(command, content, listing=None, **_kwargs):
+            if command == "resave-assets":
+                self.steps.append("save everything")
+                self.assertTrue((Path(content) / "Items").is_dir())
+                return {"saved": [], "failed": [
+                    {"file": "Items/Odd.uasset", "error": "unreadable"}]
+                    if fail == "Odd" else []}
             self.assertEqual(command, "item-scan")
             files = json.loads(Path(listing).read_text(encoding="utf-8"))
             return {"items": [{"file": f, "category_sequence": 7,
@@ -682,8 +704,10 @@ class RebuildAllTests(WorkspaceCase):
                 mock.patch.object(core, "_write_spot"), \
                 mock.patch.object(core, "read_asset_recipe", read), \
                 mock.patch.object(core, "set_recipe_ingredients", save), \
+                mock.patch.object(core, "apply_item_logic"), \
+                mock.patch.object(core, "build_mission_asset", mission), \
                 mock.patch.object(core, "_aoytrade_json", side_effect=scan):
-            failed = core.rebuild_custom_items(
+            failed = core.rebuild_all_assets(
                 workspace, self.said.append, self.root)
         self.entries = core.read_item_plan(workspace, self.root)["items"]
         return failed
@@ -700,14 +724,43 @@ class RebuildAllTests(WorkspaceCase):
         self.assertEqual(self.rebuild("Lamp", "Rock"), [])
         self.assertEqual(self.steps, [
             "build Lamp", "build Rock", "recipe Lamp_IT", "recipe Rock_IT",
-            "recipe Shelter_T2_IT"])
-        self.assertIn("recipes", self.said[-1])
+            "recipe Shelter_T2_IT", "save everything"])
+        self.assertTrue(any("recipes" in words for words in self.said))
         # The recipe in the item's file wins: the printer editor changes it
         # there. Numbers inside a rebuilt file differ, so only the path counts.
         wanted = [{"item_path": "/Game/Made/Lamp_IT", "count": 4}]
         self.assertEqual(self.specs["Lamp"]["recipe"], wanted)
         self.assertEqual(self.saved["Lamp_IT"], wanted)
         self.assertEqual(self.entries[0]["recipe"], wanted)
+
+    def test_an_item_another_one_uses_is_built_first(self):
+        self.assertEqual(self.rebuild(
+            "Lamp", "LampBig", "Rock",
+            uses={"Lamp": "Rock", "Rock": "LampBig"}), [])
+        self.assertEqual(self.steps[:3],
+                         ["build LampBig", "build Rock", "build Lamp"])
+        # Two that use each other still get built, once each.
+        self.root = self.root / "again"
+        self.root.mkdir()
+        self.rebuild("Lamp", "Rock", uses={"Lamp": "Rock", "Rock": "Lamp"})
+        self.assertCountEqual(self.steps[:2], ["build Lamp", "build Rock"])
+
+    def test_missions_are_built_after_the_items_and_before_the_last_save(self):
+        self.assertEqual(self.rebuild("Lamp", missions=[{"id": "M1"}]), [])
+        self.assertEqual(self.steps, [
+            "build Lamp", "recipe Lamp_IT", "recipe Shelter_T2_IT",
+            "mission M1", "save everything"])
+        self.assertEqual(self.metadata(self.workspace)["integrator"]
+                         ["mission_trailheads"],
+                         ["/Game/Missions/AOYCustomMissions"])
+
+    def test_a_mod_without_items_is_rebuilt_too(self):
+        self.assertEqual(self.rebuild(), [])
+        self.assertEqual(self.steps, ["recipe Shelter_T2_IT",
+                                      "save everything"])
+
+    def test_a_file_that_cant_be_saved_is_named_without_its_folder(self):
+        self.assertEqual(self.rebuild(fail="Odd"), ["Odd: unreadable"])
 
     def test_a_broken_recipe_is_named_and_the_others_still_save(self):
         self.assertEqual(self.rebuild("Lamp", "Rock", broken_recipe="Lamp_IT"),
@@ -1849,40 +1902,55 @@ class SlotTypeTests(WorkspaceCase):
         super().setUp()
         self.workspace = core.create_mod_workspace("Slots", self.root)
 
-    def test_a_slot_type_is_saved_listed_renamed_and_deleted(self):
+    def test_slots_are_numbered_instead_of_named(self):
         entry = core.save_slot_type(self.workspace, {
-            "name": "Twin Port",
             "strokes": [[[1, 1], [7, 1]], [[4, 1], [4, 6]]],
             "slotlets": [[1, 1], [7, 1], [4, 6]]}, self.root)
-        self.assertEqual(entry["id"], "twin_port")
+        self.assertEqual((entry["id"], entry["number"], entry["name"]),
+                         ("1", 1, "Slot 1"))
         self.assertEqual(len(entry["strokes"]), 2)
-        listed = core.list_slot_types(self.workspace, self.root)
-        self.assertEqual([(s["id"], s["name"]) for s in listed],
-                         [("twin_port", "Twin Port")])
-        renamed = core.save_slot_type(self.workspace, {
-            "id": "twin_port", "name": "Socket",
+        changed = core.save_slot_type(self.workspace, {
+            "id": "1", "name": "Socket",
             "strokes": [[[0, 0], [99, 2]]], "slotlets": [[-4, 9]]},
             self.root)
-        self.assertEqual(renamed["name"], "Socket")
+        self.assertEqual(changed["name"], "Slot 1")
         # The design grid has no edge: far-away points are kept as drawn.
-        self.assertEqual(renamed["strokes"], [[[0, 0], [99, 2]]])
-        self.assertEqual(renamed["slotlets"], [[-4, 9]])
-        self.assertEqual(len(core.list_slot_types(self.workspace, self.root)),
-                         1)
-        second = core.save_slot_type(self.workspace, {"name": "Socket"},
-                                     self.root)
-        self.assertEqual(second["id"], "socket")
-        self.assertTrue(core.delete_slot_type(self.workspace, "twin_port",
-                                              self.root))
-        self.assertEqual(
-            [s["id"] for s in core.list_slot_types(self.workspace, self.root)],
-            ["socket"])
+        self.assertEqual(changed["strokes"], [[[0, 0], [99, 2]]])
+        self.assertEqual(changed["slotlets"], [[-4, 9]])
+        self.assertEqual(core.list_slot_types(self.workspace, self.root),
+                         [changed])
+        self.assertEqual(core.save_slot_type(self.workspace, {}, self.root)
+                         ["id"], "2")
         self.assertFalse(core.delete_slot_type(self.workspace, "missing",
                                                self.root))
 
-    def test_a_slot_type_needs_a_name_and_custom_types_use_a_game_slot(self):
-        with self.assertRaisesRegex(ValueError, "name"):
-            core.save_slot_type(self.workspace, {"name": "  "}, self.root)
+    def test_a_deleted_slots_number_is_never_used_again(self):
+        # An item could still have the old slot on it.
+        for _ in range(2):
+            core.save_slot_type(self.workspace, {}, self.root)
+        for slot_id in ("2", "1"):
+            self.assertTrue(core.delete_slot_type(self.workspace, slot_id,
+                                                  self.root))
+        self.assertEqual(core.list_slot_types(self.workspace, self.root), [])
+        self.assertEqual(core.save_slot_type(self.workspace, {}, self.root)
+                         ["id"], "3")
+
+    def test_slots_from_when_they_had_names_get_a_number_that_stays(self):
+        # Items point at the old ids, so those are kept.
+        core._slot_types_path(self.workspace, self.root).write_text(
+            json.dumps({"slots": [{"id": "my_slot", "name": "My Slot"},
+                                  {"id": "twin", "name": "Twin"}]}),
+            encoding="utf-8")
+
+        def listed():
+            return [(s["id"], s["name"]) for s in
+                    core.list_slot_types(self.workspace, self.root)]
+        self.assertEqual(listed(), [("my_slot", "Slot 1"), ("twin", "Slot 2")])
+        core.delete_slot_type(self.workspace, "my_slot", self.root)
+        core.save_slot_type(self.workspace, {}, self.root)
+        self.assertEqual(listed(), [("twin", "Slot 2"), ("3", "Slot 3")])
+
+    def test_custom_types_use_a_game_slot(self):
         slots = [{"id": "socket", "name": "Socket"}]
         self.assertEqual(core.io_slot_class("socket", slots),
                          "/Game/Slots/Any_Slot")
@@ -1893,17 +1961,17 @@ class SlotTypeTests(WorkspaceCase):
 
     def test_custom_slot_types_get_their_own_slot_class_in_the_mod(self):
         core.save_slot_type(self.workspace, {
-            "name": "Twin Port", "strokes": [[[1, 1], [7, 1]]]}, self.root)
+            "strokes": [[[1, 1], [7, 1]]]}, self.root)
         self.assertEqual(
-            core.custom_slot_class(self.workspace, "twin_port", self.root),
-            "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+            core.custom_slot_class(self.workspace, "1", self.root),
+            "/Game/Mods/AOY/Slots/AOYSlot_1")
         announced = core._slot_types_for_workspace(self.workspace, self.root)
-        self.assertEqual(announced[0]["id"], "twin_port")
+        self.assertEqual(announced[0]["id"], "1")
         self.assertEqual(announced[0]["slot_class"],
-                         "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+                         "/Game/Mods/AOY/Slots/AOYSlot_1")
         self.assertEqual(
-            core.io_slot_class("twin_port", announced),
-            "/Game/Mods/AOY/Slots/AOYSlot_twin_port")
+            core.io_slot_class("1", announced),
+            "/Game/Mods/AOY/Slots/AOYSlot_1")
 
     def test_a_slot_drawing_becomes_a_mesh_for_the_game(self):
         obj = core.slot_mesh_obj({"strokes": [[[1, 1], [7, 1]]],
@@ -2209,8 +2277,8 @@ class SlotTypeTests(WorkspaceCase):
             script = Path(_script)
             (script.parent / "cooked" / "Mod" / "Content" / "Mods" / "AOY"
              / "Mod").mkdir(parents=True, exist_ok=True)
-            for name in ("Lamp_IT", "Lamp_BP", "AOYSlot_pair",
-                         "AOYSlot_pairMesh"):
+            for name in ("Lamp_IT", "Lamp_BP", "AOYSlot_1",
+                         "AOYSlot_1Mesh"):
                 (script.parent / "cooked" / "Mod" / "Content" / "Mods"
                  / "AOY" / "Mod" / f"{name}.uasset").write_bytes(b"x")
             (script.parent / "result.json").write_text(
@@ -2244,11 +2312,11 @@ class SlotTypeTests(WorkspaceCase):
                                   side_effect=lambda ws, rel, root=None:
                                   workspace / rel):
             spec = core._kit_spec_from_changes(
-                {"connectors": [[70, 0, 10, 0, 0, 0, "1", "pair"]]}, "Lamp")
+                {"connectors": [[70, 0, 10, 0, 0, 0, "1", "1"]]}, "Lamp")
             spec["slot_types"] = core._slot_types_for_workspace(
                 workspace, self.root)
             core.build_kit_item(workspace, "Lamp", spec, self.root)
-        self.assertEqual(seen["AOYSlot_pair"]["fits"]["t2"],
+        self.assertEqual(seen["AOYSlot_1"]["fits"]["t2"],
                          [[[1, 1], [7, 1]]])
 
 

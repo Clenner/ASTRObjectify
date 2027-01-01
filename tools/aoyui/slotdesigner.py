@@ -9,7 +9,7 @@ button (or hold Space and drag) to move around, so a slot can be as big as
 needed.  Paste Shape stamps a ready-made slot (Medium to Extra Large, or one
 of this mod's own slot types) onto the grid; click again to stamp more.
 
-The "Choose where (slot name) fits" button opens a small dropdown where the
+The "Choose where (slot number) fits" button opens a small dropdown where the
 person picks an item size and then clicks slotlets to say where items of that
 size fit: one slotlet for Small (T1), pairs for Medium (T2), groups of four
 for Large (T3) and groups of eight for Extra Large (T4).  A size with no spots
@@ -24,7 +24,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath,
                            QPainterPathStroker, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+    QButtonGroup, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
     QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -791,12 +791,11 @@ class SlotPreview(QWidget):
 
 
 class SlotDesignerDialog(QDialog):
-    """Designs one custom slot type: name, outline, slotlets and fit spots."""
+    """Designs one custom slot type: its outline, slotlets and fit spots."""
 
     def __init__(self, slot: dict | None = None, parent=None,
                  slot_types=None):
         super().__init__(parent)
-        self.setWindowTitle("Slot Type")
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowMinMaxButtonsHint
@@ -804,6 +803,7 @@ class SlotDesignerDialog(QDialog):
             | Qt.WindowCloseButtonHint)
         self.resize(840, 540)
         self.slot = dict(slot or {})
+        self.setWindowTitle(self.slot.get("name") or "New Slot")
         self.slot_types = list(slot_types or [])
         self.fits_defined = "fits" in self.slot
         self.active_tier = None
@@ -811,15 +811,9 @@ class SlotDesignerDialog(QDialog):
         self.result_slot = None
         self.deleted = False
         layout = QVBoxLayout(self)
-        title = QLabel("Slot Type")
+        title = QLabel(self.windowTitle())
         title.setObjectName("title")
         layout.addWidget(title)
-        name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("Name:"))
-        self.name_edit = QLineEdit(str(self.slot.get("name") or "My Slot"))
-        self.name_edit.setPlaceholderText("Name, like Socket or Twin Port")
-        name_row.addWidget(self.name_edit, 1)
-        layout.addLayout(name_row)
         self.steps_label = QLabel(
             "1. Drag on the grid to draw lines, or use Paste Shape.   "
             "2. Right-click the end of a line to put a slotlet there. Items "
@@ -916,7 +910,7 @@ class SlotDesignerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
         if self.slot.get("id"):
-            delete_button = buttons.addButton("Delete Slot Type",
+            delete_button = buttons.addButton("Delete Slot",
                                               QDialogButtonBox.DestructiveRole)
             delete_button.clicked.connect(self._delete)
         buttons.accepted.connect(self._save)
@@ -929,7 +923,6 @@ class SlotDesignerDialog(QDialog):
         self.clear_btn.clicked.connect(self.canvas.clear)
         self.canvas.changed.connect(self._sync_preview)
         self.canvas.paste_stopped.connect(self._paste_stopped)
-        self.name_edit.textChanged.connect(self._name_changed)
         self.fits_menu.aboutToShow.connect(self._rebuild_fits_menu)
         self.paste_menu.aboutToShow.connect(self._rebuild_paste_menu)
         self.none_fits_btn.clicked.connect(self._none_for_size)
@@ -959,15 +952,11 @@ class SlotDesignerDialog(QDialog):
             "delete" if self.delete_line_btn.isChecked() else "line")
 
     def _slot_name(self) -> str:
-        return self.name_edit.text().strip() or "this slot"
-
-    def _name_changed(self, _text="") -> None:
-        self._update_fits_button()
-        self._update_fits_ui()
+        return self.slot.get("name") or "this slot"
 
     def _update_fits_button(self) -> None:
         self.fits_button.setText(
-            f'Choose where "{self._slot_name()}" fits')
+            f"Choose where {self._slot_name()} fits")
 
     def _rebuild_fits_menu(self) -> None:
         self.fits_menu.clear()
@@ -1091,7 +1080,7 @@ class SlotDesignerDialog(QDialog):
         else:
             chosen = "no spots yet, so it can't fit."
         picked = len(self.canvas._pending)
-        words = (f'Choosing where "{self._slot_name()}" fits: '
+        words = (f"Choosing where {self._slot_name()} fits: "
                  f"{core.SLOT_FIT_NAMES[tier]} uses {size} {word} per spot. "
                  f"{chosen}")
         if picked:
@@ -1109,8 +1098,8 @@ class SlotDesignerDialog(QDialog):
 
     def _delete(self) -> None:
         if QMessageBox.question(
-                self, "Delete Slot Type?",
-                f'Delete "{self._slot_name()}"? This can\'t be undone.') \
+                self, "Delete Slot?",
+                f"Delete {self._slot_name()}? This can't be undone.") \
                 != QMessageBox.Yes:
             return
         self.deleted = True
@@ -1118,19 +1107,12 @@ class SlotDesignerDialog(QDialog):
 
     def _data(self) -> dict:
         shape = self.canvas.shape_data()
-        data = {"id": str(self.slot.get("id") or ""),
-                "name": self.name_edit.text().strip(), **shape}
+        data = {"id": str(self.slot.get("id") or ""), **shape}
         if self.fits_defined:
             data["fits"] = self.canvas.fits_data()
         return data
 
     def _save(self) -> None:
-        name = self.name_edit.text().strip()
-        if not name:
-            QMessageBox.warning(self, "Slot Type Needs a Name",
-                                "Give the slot type a name, like Socket or "
-                                "Twin Port.")
-            return
         self.result_slot = self._data()
         self.accept()
 

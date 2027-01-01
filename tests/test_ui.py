@@ -309,11 +309,11 @@ class SlotDesignerTests(unittest.TestCase):
     def test_choosing_where_each_item_size_fits(self):
         points = [[1, 1], [7, 1], [1, 7], [7, 7]]
         dialog = slotdesigner.SlotDesignerDialog({
-            "id": "quad", "name": "Quad", "strokes": [],
+            "id": "quad", "name": "Slot 4", "strokes": [],
             "slotlets": points})
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.fits_button.text(),
-                         'Choose where "Quad" fits')
+                         'Choose where Slot 4 fits')
         self.assertIs(dialog.fits_button.menu(), dialog.fits_menu)
         self.assertFalse(dialog.fits_defined)
         self.assertNotIn("fits", dialog.slot_data())
@@ -675,9 +675,10 @@ class SlotDesignerTests(unittest.TestCase):
         self.assertEqual(dialog.canvas.fits[2], [[[1, 1], [7, 1]]])
         self.assertEqual(dialog.slot_data()["fits"]["t2"],
                          [[[1, 1], [7, 1]]])
-        dialog.name_edit.setText("New Pad")
-        self.assertEqual(dialog.fits_button.text(),
-                         'Choose where "New Pad" fits')
+        new = slotdesigner.SlotDesignerDialog()
+        self.addCleanup(new.deleteLater)
+        self.assertEqual(new.fits_button.text(), "Choose where this slot fits")
+        self.assertFalse(hasattr(new, "name_edit"))
         # Dropping a slotlet from the drawing drops spots that used it.
         dialog.canvas._toggle_slotlet([1, 1])
         self.assertEqual(dialog.canvas.fits[2], [])
@@ -1634,7 +1635,8 @@ class WindowTests(unittest.TestCase):
                       if a.text() == "Rebuild All")
         self.window.open_mod_workspace(self.workspace)
         with mock.patch.object(core, "kit_available", return_value=True), \
-                mock.patch.object(core, "rebuild_custom_items",
+                mock.patch.object(core, "mod_asset_files", return_value=[]), \
+                mock.patch.object(core, "rebuild_all_assets",
                                   return_value=["Lamp: no"]) as rebuild, \
                 mock.patch.object(core, "read_item_plan", side_effect=[
                     {"items": []}, {"items": [{"id": "Lamp"}]}]), \
@@ -1647,6 +1649,18 @@ class WindowTests(unittest.TestCase):
             action.trigger()
         self.assertEqual(rebuild.call_args.args[0], self.window.active_mod)
         self.assertIn("Lamp: no", warned.call_args.args[2])
+
+    def test_rebuild_all_needs_no_unreal_without_items_of_your_own(self):
+        self.window.open_mod_workspace(self.workspace)
+        with mock.patch.object(core, "kit_available", return_value=False), \
+                mock.patch.object(core, "mod_asset_files", return_value=["a"]), \
+                mock.patch.object(core, "rebuild_all_assets",
+                                  return_value=[]) as rebuild, \
+                mock.patch.object(self.window, "_locate_kit_project") as asked, \
+                mock.patch.object(interface.QMessageBox, "information"):
+            self.window.rebuild_all()
+        rebuild.assert_called_once()
+        asked.assert_not_called()
 
     def test_render_all_previews_is_in_the_advanced_menu(self):
         action = next(a for a in self.window.advanced_menu.actions()
@@ -1756,11 +1770,10 @@ class WindowTests(unittest.TestCase):
         self.assertFalse((package / "notes" / "hello.txt").exists())
         self.assertNotIn("Notes", [t.heading for t in self.window.tiles])
 
-    def test_slot_types_are_saved_as_tiles_and_can_be_renamed(self):
+    def test_slots_are_saved_as_numbered_tiles_and_can_be_edited(self):
         self.window.open_mod_workspace(self.workspace)
 
         def design(dialog):
-            dialog.name_edit.setText("Twin Port")
             dialog.canvas.strokes = [[[1, 1], [7, 1]]]
             dialog.canvas.slotlets = [[1, 1], [7, 1]]
             dialog._sync_preview()
@@ -1771,23 +1784,21 @@ class WindowTests(unittest.TestCase):
             self.window.add_slot_type()
         stored = core.list_slot_types(self.workspace)
         self.assertEqual([(s["id"], s["name"]) for s in stored],
-                         [("twin_port", "Twin Port")])
+                         [("1", "Slot 1")])
         self.assertEqual(stored[0]["strokes"], [[[1, 1], [7, 1]]])
-        self.assertIn("Twin Port", [tile.heading for tile in self.window.tiles])
-        seen = {}
+        self.assertIn("Slot 1", [tile.heading for tile in self.window.tiles])
 
-        def rename(dialog):
-            seen["name"] = dialog.name_edit.text()
-            dialog.name_edit.setText("Socket")
+        def change(dialog):
+            self.assertEqual(dialog.windowTitle(), "Slot 1")
+            dialog.canvas.slotlets = [[1, 1]]
             dialog._save()
             return QDialog.Accepted
 
-        with mock.patch.object(QDialog, "exec", rename):
-            self.window.edit_slot_type("twin_port")
-        self.assertEqual(seen["name"], "Twin Port")
-        self.assertEqual(core.list_slot_types(self.workspace)[0]["name"],
-                         "Socket")
-        self.assertIn("Socket", [tile.heading for tile in self.window.tiles])
+        with mock.patch.object(QDialog, "exec", change):
+            self.window.edit_slot_type("1")
+        changed, = core.list_slot_types(self.workspace)
+        self.assertEqual((changed["name"], changed["slotlets"]),
+                         ("Slot 1", [[1, 1]]))
 
     def test_slots_can_be_edited_and_deleted_from_the_advanced_menu(self):
         self.window.open_mod_workspace(self.workspace)
@@ -1796,9 +1807,8 @@ class WindowTests(unittest.TestCase):
         found = {action.text(): action for action in menu.actions()}
         for name in ("Edit Slot", "Delete Slot"):
             self.assertFalse(found[name].isEnabled())
-        for name in ("Twin", "Nuts & Bolts"):
-            core.save_slot_type(self.workspace, {"name": name,
-                                                 "slotlets": [[1, 1]]})
+        for _ in range(2):
+            core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
         menu.aboutToShow.emit()
         menu.aboutToShow.emit()
         for name, method in (("Edit Slot", "edit_slot_type"),
@@ -1806,22 +1816,21 @@ class WindowTests(unittest.TestCase):
             self.assertTrue(found[name].isEnabled())
             slots = found[name].menu().actions()
             self.assertEqual([slot.text() for slot in slots],
-                             ["Twin", "Nuts && Bolts"])
+                             ["Slot 1", "Slot 2"])
             with mock.patch.object(self.window, method) as called:
                 slots[1].trigger()
-            called.assert_called_once_with("nuts_bolts")
+            called.assert_called_once_with("2")
 
     def test_deleting_a_slot_from_an_item_asks_first(self):
         self.window.open_mod_workspace(self.workspace)
-        core.save_slot_type(self.workspace, {"name": "Twin",
-                                             "slotlets": [[1, 1]]})
+        core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
         with mock.patch.object(interface.QMessageBox, "question",
                                return_value=interface.QMessageBox.No):
-            left = self.window.delete_slot_type("twin")
-        self.assertEqual([slot["id"] for slot in left], ["twin"])
+            left = self.window.delete_slot_type("1")
+        self.assertEqual([slot["id"] for slot in left], ["1"])
         with mock.patch.object(interface.QMessageBox, "question",
                                return_value=interface.QMessageBox.Yes):
-            self.assertEqual(self.window.delete_slot_type("twin"), [])
+            self.assertEqual(self.window.delete_slot_type("1"), [])
         self.assertEqual(core.list_slot_types(self.workspace), [])
 
     def test_dots_only_show_who_needs_the_mod(self):

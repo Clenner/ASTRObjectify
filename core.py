@@ -5190,69 +5190,75 @@ def merge_slot_shape(base, shape, at=None) -> dict:
     return result
 
 
-def list_slot_types(workspace_path, root=None) -> list[dict]:
-    """The custom slot types this mod made, in the order they were made."""
+def _read_slot_types(workspace_path, root=None) -> tuple[list[dict], int]:
+    """The saved slots and the highest number a slot ever had."""
     try:
         data = json.loads(_slot_types_path(workspace_path, root)
                           .read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return []
-    entries = data.get("slots") if isinstance(data, dict) else None
+        return [], 0
+    if not isinstance(data, dict):
+        return [], 0
+
+    def number(value) -> int:
+        text = str(value or "")
+        return int(text) if text.isascii() and text.isdigit() else 0
+
+    entries = [entry for entry in data.get("slots") or []
+               if isinstance(entry, dict) and str(entry.get("id") or "").strip()]
+    # Slots used to have names, and their ids came from those. Items point at
+    # the ids, so such a slot keeps its id and gets a number to show.
+    numbers = [number(entry.get("number")) or number(entry["id"])
+               for entry in entries]
+    last = max([number(data.get("last")), *numbers])
     result = []
-    for entry in entries or []:
-        if not isinstance(entry, dict):
-            continue
-        slot_id = str(entry.get("id") or "").strip()
-        name = str(entry.get("name") or "").strip()
-        if not slot_id or not name:
-            continue
-        result.append({"id": slot_id, "name": name,
-                       **_clean_slot_shape(entry)})
-    return result
+    for entry, shown in zip(entries, numbers):
+        if not shown:
+            last += 1
+            shown = last
+        result.append({"id": str(entry["id"]).strip(), "number": shown,
+                       "name": f"Slot {shown}", **_clean_slot_shape(entry)})
+    return result, last
 
 
-def _write_slot_types(workspace_path, slots, root=None) -> None:
-    _write_json(_slot_types_path(workspace_path, root), {"slots": slots})
+def list_slot_types(workspace_path, root=None) -> list[dict]:
+    """The custom slot types this mod made, in the order they were made."""
+    return _read_slot_types(workspace_path, root)[0]
+
+
+def _write_slot_types(workspace_path, slots, last: int, root=None) -> None:
+    _write_json(_slot_types_path(workspace_path, root),
+                {"slots": slots, "last": last})
 
 
 def save_slot_type(workspace_path, slot: dict, root=None) -> dict:
     """Create or update a custom slot type; returns the saved entry."""
-    slots = list_slot_types(workspace_path, root)
-    name = str(slot.get("name") or "").strip()
-    if not name:
-        raise ValueError("A slot type needs a name.")
+    slots, last = _read_slot_types(workspace_path, root)
+    shape = _clean_slot_shape(slot)
     slot_id = str(slot.get("id") or "").strip()
-    if not slot_id:
-        base = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "slot"
-        slot_id = base
-        number = 2
-        taken = {entry["id"] for entry in slots} | set(IO_SLOT_TYPES)
-        while slot_id in taken:
-            slot_id = f"{base}_{number}"
-            number += 1
-    entry = {"id": slot_id, "name": name, **_clean_slot_shape(slot)}
     for index, old in enumerate(slots):
         if old["id"] == slot_id:
+            entry = {key: old[key] for key in ("id", "number", "name")} | shape
             slots[index] = entry
             break
     else:
+        last += 1
+        entry = {"id": str(last), "number": last, "name": f"Slot {last}",
+                 **shape}
         slots.append(entry)
-    _write_slot_types(workspace_path, slots, root)
+    _write_slot_types(workspace_path, slots, last, root)
     return entry
 
 
 def delete_slot_type(workspace_path, slot_id, root=None) -> bool:
-    slots = list_slot_types(workspace_path, root)
+    slots, last = _read_slot_types(workspace_path, root)
     kept = [entry for entry in slots if entry["id"] != str(slot_id)]
     if len(kept) == len(slots):
         return False
-    _write_slot_types(workspace_path, kept, root)
+    # The last number is kept: an item could still have the deleted slot on
+    # it, and a new slot must not take its place.
+    _write_slot_types(workspace_path, kept, last, root)
     _remove_staged_slot_visual(workspace_path, slot_id, root)
-    if not kept:
-        try:
-            _slot_types_path(workspace_path, root).unlink()
-        except OSError:
-            pass
     return True
 
 
@@ -6030,11 +6036,65 @@ def _resave_game_recipes(workspace: Path, root=None) -> list[str]:
     return failed
 
 
-def rebuild_custom_items(workspace_path, say=lambda _text: None,
-                         root: str | Path | None = None) -> list[str]:
-    """Save every custom item again, then every recipe; returns what failed."""
+MISSION_ASSET = "Astro/Content/Missions/AOYCustomMissions.uasset"
+
+
+def rebuild_missions(workspace_path, root: str | Path | None = None) -> None:
+    """Make the mod's mission file from its saved missions."""
+    missions = read_mission_plan(workspace_path, root)["missions"]
+    template = (get_extracted_game_path(root) / "Astro" / "Content"
+                / "Missions" / "MissionTrailhead02-Gateways.uasset")
+    output = mod_game_asset(workspace_path, MISSION_ASSET, root)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    build_mission_asset(template, missions, output)
+    set_mission_trailheads(workspace_path,
+                           ["/Game/Missions/AOYCustomMissions"], root)
+    mark_workspace_editor(workspace_path, "missions", [MISSION_ASSET], root)
+
+
+def mod_asset_files(workspace_path, root: str | Path | None = None) -> list[Path]:
+    """Every game asset in a mod."""
     workspace = _resolve_workspace(workspace_path, root)
-    items = read_item_plan(workspace, root)["items"]
+    package = workspace / str(
+        read_mod_metafile(workspace, root).get("package_folder") or "")
+    return sorted((package / "Astro" / "Content").rglob("*.uasset"))
+
+
+def _items_in_build_order(items: list[dict]) -> list[dict]:
+    """The items, with any item that another one uses before it."""
+    words = {id(item): json.dumps(item) for item in items}
+    ordered, seen = [], set()
+
+    def uses(item: dict, other: dict) -> bool:
+        return other is not item and any(
+            re.search(re.escape(str(other[key])) + r"(?![A-Za-z0-9_])",
+                      words[id(item)])
+            for key in ("it_ref", "bp_ref") if other.get(key))
+
+    def add(item: dict) -> None:
+        if id(item) in seen:
+            return
+        seen.add(id(item))
+        for other in items:
+            if uses(item, other):
+                add(other)
+        ordered.append(item)
+
+    for item in items:
+        add(item)
+    return ordered
+
+
+def rebuild_all_assets(workspace_path, say=lambda _text: None,
+                       root: str | Path | None = None) -> list[str]:
+    """Make every asset in a mod again; returns what failed.
+
+    Whatever something uses comes before it: items (each is built together
+    with the slots on it), recipes, missions, then every file once more, and
+    last the lists that tell the game about all of it.
+    """
+    workspace = _resolve_workspace(workspace_path, root)
+    items = _items_in_build_order(read_item_plan(workspace, root)["items"])
     failed, recipes = [], {}
     for number, entry in enumerate(items, 1):
         name = str(entry.get("display_name") or entry.get("id"))
@@ -6060,6 +6120,23 @@ def rebuild_custom_items(workspace_path, say=lambda _text: None,
             except (ValueError, OSError) as error:
                 failed.append(f"Recipe of {entry.get('display_name')}: {error}")
     failed += _resave_game_recipes(workspace, root)
+    try:
+        if read_mission_plan(workspace, root)["missions"]:
+            say("Rebuilding your missions.")
+            rebuild_missions(workspace, root)
+    except (ValueError, OSError) as error:
+        failed.append(f"Missions: {error}")
+    files = mod_asset_files(workspace, root)
+    if files:
+        say(f"Saving everything again ({len(files)} files).")
+        content = mod_game_asset(workspace, "Astro/Content/x.uasset",
+                                 root).parent
+        try:
+            result = _aoytrade_json("resave-assets", content, timeout=1800)
+            failed += [f"{Path(entry['file']).stem}: {entry['error']}"
+                       for entry in result["failed"]]
+        except (ValueError, OSError) as error:
+            failed.append(f"Saving everything again: {error}")
     sync_custom_item_integrator(workspace, plan, root)      # Its printers.
     return failed
 

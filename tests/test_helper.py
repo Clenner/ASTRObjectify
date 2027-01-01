@@ -33,6 +33,27 @@ class BuiltItemTests(unittest.TestCase):
         self.assertEqual(audit["failures"], [])
         self.assertEqual(audit["value_issues"], [])
 
+    def test_saving_everything_saves_what_a_file_uses_first(self):
+        # Inside the files the lamp is called AOY_LookTest.
+        folder = self.folder / "Content/Mods/AOY/AOYLookTest"
+        folder.mkdir(parents=True)
+        for name, used_as in (("Lamp_IT", "AAA_UsesTheOther"),
+                              ("Lamp_BP", "AOY_LookTest_BP")):
+            for suffix in (".uasset", ".uexp"):
+                shutil.copy2(DATA / (name + suffix),
+                             folder / (used_as + suffix))
+        broken = folder / "Broken.uasset"
+        broken.write_bytes(b"not an asset")
+        result = core._aoytrade_json("resave-assets", self.folder / "Content")
+        self.assertEqual([Path(file).stem for file in result["saved"]],
+                         ["AOY_LookTest_BP", "AAA_UsesTheOther"])
+        self.assertEqual([Path(f["file"]).name for f in result["failed"]],
+                         ["Broken.uasset"])
+        self.assertEqual(broken.read_bytes(), b"not an asset")
+        for name in ("AOY_LookTest_BP", "AAA_UsesTheOther"):
+            self.assertTrue(core._aoytrade_json(
+                "verify", folder / f"{name}.uasset")["binary_equal"])
+
     def finish(self, graph, connectors=(), badge=None):
         """Put logic on the lamp; returns the names in its file."""
         lamp = self.folder / "Lamp_BP.uasset"

@@ -614,6 +614,7 @@ if (command == "category-scan")
 if (command != "plants" && command != "generators"
     && command != "power-scan" && command != "research-scan"
     && command != "catalog-scan" && command != "audit-assets" && command != "link-assets"
+    && command != "resave-assets"
     && !File.Exists(path))
 {
     Console.Error.WriteLine($"Not found: {path}");
@@ -1026,6 +1027,59 @@ if (command == "link-assets")
         }
     }
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { linked }));
+    return 0;
+}
+
+// Saves every asset in a folder again. What a file uses is saved before it.
+if (command == "resave-assets")
+{
+    string root = Path.GetFullPath(args[1]);
+    var loaded = new Dictionary<string, (string File, UAsset Asset)>(
+        StringComparer.OrdinalIgnoreCase);
+    var saved = new List<string>();
+    var failed = new List<object>();
+    string Short(string file)
+        => Path.GetRelativePath(root, file).Replace('\\', '/');
+    foreach (var file in Directory.EnumerateFiles(root, "*.uasset",
+        SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+    {
+        try
+        {
+            var found = new UAsset(file, EngineVersion.VER_UE4_27);
+            // Saving a file that isn't fully understood would damage it.
+            if (!found.VerifyBinaryEquality())
+                throw new InvalidDataException(
+                    "AOY can't read all of it, so it was left as it is.");
+            loaded["/Game/" + Path.ChangeExtension(Short(file), null)]
+                = (file, found);
+        }
+        catch (Exception ex)
+        {
+            failed.Add(new { file = Short(file), error = ex.Message });
+        }
+    }
+    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    void Save(string package)
+    {
+        if (!loaded.TryGetValue(package, out var entry)
+            || !visited.Add(package)) return;
+        foreach (var used in entry.Asset.Imports
+            .Where(i => i.ClassName?.ToString() == "Package")
+            .Select(i => i.ObjectName.ToString()).ToList())
+            Save(used);
+        try
+        {
+            SaveAsset(entry.Asset, entry.File);
+            saved.Add(Short(entry.File));
+        }
+        catch (Exception ex)
+        {
+            failed.Add(new { file = Short(entry.File), error = ex.Message });
+        }
+    }
+    foreach (var package in loaded.Keys.ToList()) Save(package);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+        new { saved, failed }));
     return 0;
 }
 

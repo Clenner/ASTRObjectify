@@ -377,7 +377,7 @@ class ModelCanvas(ModelView):
         else:
             custom = next((entry for entry in self.slot_types
                            if entry.get("id") == io.type), None)
-            tier = (str(custom.get("name") or "Slot")[:2].upper()
+            tier = (str(custom.get("number") or "Slot")[:3].upper()
                     if custom else "IO")
         size = {"T1": 11.0, "T2": 13.0, "T3": 15.0, "T4": 17.0}.get(tier, 13.0)
         painter.save()

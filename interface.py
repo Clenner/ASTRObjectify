@@ -730,14 +730,14 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       which key or mouse button it waits for. In the Model tab, <b>Edit IO</b>
       chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
       slot, or one of your own slot types made with <b>Advanced &rarr; Add
-      Slot Type...</b> (drag to draw straight or curved lines, right-click a
+      Slot...</b> (each gets a number; drag to draw straight or curved lines, right-click a
       dead end to add a slotlet, and the preview shows how it repeats). The
       slot designer grid has no edge: scroll to zoom out and drag with the
       middle mouse button to move around. <b>Paste Shape</b> stamps a
       ready-made slot (Medium, Large, Extra Large or one of your own
       slot types) onto the grid, so you can click twice to put two Extra Large
       shapes side by side for an XXL slot. In the
-      slot designer, <b>Choose where (slot name) fits</b> opens a dropdown
+      slot designer, <b>Choose where (your slot) fits</b> opens a dropdown
       where you pick an item size and click slotlets to say where items of
       that size fit: one slotlet for Small (T1), pairs for Medium (T2),
       groups of four for Large (T3) and groups of eight for Extra Large (T4);
@@ -1020,7 +1020,7 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogNewFolder)
         add_action(self.advanced_menu, "Edit Item...", self.edit_items,
                    QStyle.SP_FileDialogContentsView)
-        add_action(self.advanced_menu, "Add Slot Type...",
+        add_action(self.advanced_menu, "Add Slot...",
                    self.add_slot_type, QStyle.SP_FileDialogNewFolder)
         self.edit_slot_menu = self.advanced_menu.addMenu("Edit Slot")
         self.delete_slot_menu = self.advanced_menu.addMenu("Delete Slot")
@@ -1816,7 +1816,7 @@ class AOYWindow(QMainWindow):
         for slot_type in slot_types:
             slot_id = slot_type["id"]
             modules.append((
-                slot_type["name"], "Slot type",
+                slot_type["name"], "Your own slot",
                 lambda _checked=False, ident=slot_id:
                     self.edit_slot_type(ident),
                 f"slottype:{slot_id}"))
@@ -4774,17 +4774,7 @@ class AOYWindow(QMainWindow):
             except (ValueError, OSError):
                 pass
             try:
-                template = (core.get_extracted_game_path() / "Astro" / "Content"
-                            / "Missions" / "MissionTrailhead02-Gateways.uasset")
-                mission_rel = "Astro/Content/Missions/AOYCustomMissions.uasset"
-                mission_out = core.mod_game_asset(self.active_mod, mission_rel)
-                mission_out.parent.mkdir(parents=True, exist_ok=True)
-                core.build_mission_asset(template, missions, mission_out)
-                core.set_mission_trailheads(
-                    self.active_mod,
-                    ["/Game/Missions/AOYCustomMissions"])
-                core.mark_workspace_editor(
-                    self.active_mod, "missions", [mission_rel])
+                core.rebuild_missions(self.active_mod)
                 self._refresh_workspace()
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(
@@ -5676,7 +5666,7 @@ class AOYWindow(QMainWindow):
                 "Astroneer Modding\\ModdingKit-master\\Astro.uproject).")
 
     def rebuild_all(self) -> None:
-        """Save every custom item again, then every recipe."""
+        """Make every asset in the mod again, in the order they need."""
         if self.active_mod is None:
             return
         try:
@@ -5684,17 +5674,18 @@ class AOYWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Read Items", str(exc))
             return
-        if not items:
+        if not items and not core.mod_asset_files(self.active_mod):
             QMessageBox.information(self, "Rebuild All",
-                                    "This mod has no items of your own yet.")
+                                    "There is nothing in this mod yet.")
             return
-        if not core.kit_available() and not self._locate_kit_project():
+        # Only items of your own are made with Unreal.
+        if items and not core.kit_available() and not self._locate_kit_project():
             return
         self._backup_before_save("Rebuild All")
         try:
             failed = loading.run(
-                self, "Rebuilding your items...",
-                lambda say: core.rebuild_custom_items(self.active_mod, say),
+                self, "Rebuilding your mod...",
+                lambda say: core.rebuild_all_assets(self.active_mod, say),
                 talks=True)
         except Exception as exc:
             QMessageBox.critical(self, "Could Not Rebuild", str(exc))
@@ -5706,8 +5697,7 @@ class AOYWindow(QMainWindow):
         else:
             QMessageBox.information(
                 self, "Rebuild All",
-                "All your items are rebuilt and your recipes are saved "
-                "again.\n\n"
+                "Everything in your mod is rebuilt.\n\n"
                 "Use File > Export... to try them in the game.")
 
     def render_all_previews(self) -> None:
@@ -5748,8 +5738,7 @@ class AOYWindow(QMainWindow):
             menu.clear()
             menu.menuAction().setEnabled(bool(slots))
             for slot in slots:
-                # A single & would underline the letter after it.
-                action = menu.addAction(slot["name"].replace("&", "&&"))
+                action = menu.addAction(slot["name"])
                 action.triggered.connect(
                     lambda _checked=False, n=name, i=slot["id"]:
                         getattr(self, n)(i))
@@ -5766,7 +5755,7 @@ class AOYWindow(QMainWindow):
         slot = next((s for s in slots if s["id"] == slot_id), None)
         if slot is None or QMessageBox.question(
                 parent or self, "Delete Slot?",
-                f'Delete "{slot["name"]}"? This can\'t be undone.\n\n'
+                f"Delete {slot['name']}? This can't be undone.\n\n"
                 "Items that have this slot on them get a cable plug there "
                 "instead the next time you save them.") != QMessageBox.Yes:
             return slots
