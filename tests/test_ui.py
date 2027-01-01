@@ -124,7 +124,8 @@ class CondenserPlanetEditorTests(unittest.TestCase):
             {"name": "Helium", "item_path": "he", "ppu": 25}]},
     ]
     ORDER = ["Sylva", "Desolo", "Calidor", "Vesania", "Novus", "Glacio",
-             "Atrox", "Orbital Platform", "Aeoluz"]
+             "Atrox", "Orbital Platform", "Aeoluz", "Sun Room",
+             "Unidentified Satellite"]
 
     def test_choosing_a_planet_shows_its_gases_and_ppu(self):
         editor = interface.CondenserPlanetEditor(self.PLANETS)
@@ -184,14 +185,43 @@ class CondenserPlanetEditorTests(unittest.TestCase):
         self.assertEqual(seen[0][0], 1)
         self.assertNotIn("allowed to produce", seen[0][1])
 
-    def test_orbital_platform_says_it_has_no_gases(self):
-        editor = interface.CondenserPlanetEditor(self.PLANETS)
-        self.assertFalse(editor.amount_table.isHidden())
+    def test_space_places_have_a_no_gas_switch_for_each_gas(self):
+        place = {"name": "Orbital Platform", "asset_rel": "c", "gases": [
+            {"name": "Hydrogen", "item_path": "h", "ppu": 0},
+            {"name": "Argon", "item_path": "a", "ppu": 40}]}
+        editor = interface.CondenserPlanetEditor(self.PLANETS + [place])
+        table = editor.amount_table
+        self.assertTrue(table.isColumnHidden(2))
         editor.set_planet("Orbital Platform")
+        self.assertFalse(table.isColumnHidden(2))
+        switches, spins = editor.no_gas_switches(), editor.amount_spins()
+        self.assertEqual(switches["Hydrogen"].text(), "No gas")
+        self.assertTrue(switches["Hydrogen"].isChecked())
+        self.assertFalse(spins["Hydrogen"].isEnabled())
+        self.assertFalse(switches["Argon"].isChecked())
+        self.assertEqual(spins["Argon"].value(), 40)
+        self.assertEqual(editor.dirty_planets(), {})
+        switches["Hydrogen"].setChecked(False)
+        self.assertTrue(spins["Hydrogen"].isEnabled())
+        self.assertEqual(spins["Hydrogen"].value(), 50)
+        switches["Argon"].setChecked(True)
+        self.assertEqual(editor.dirty_planets(), {
+            "Orbital Platform": {"Hydrogen": 50, "Argon": 0}})
+        # Changing your mind brings the amount back.
+        switches["Argon"].setChecked(False)
+        self.assertEqual(spins["Argon"].value(), 40)
+        editor.set_planet("Sylva")
+        self.assertTrue(table.isColumnHidden(2))
+        self.assertTrue(editor.amount_spins()["Argon"].isEnabled())
+        self.assertTrue(all(switch.isHidden() for switch in
+                            editor.no_gas_switches().values()))
+        self.assertEqual(sorted(editor.dirty_planets()), ["Orbital Platform"])
+
+    def test_a_place_that_could_not_be_read_says_so(self):
+        editor = interface.CondenserPlanetEditor(self.PLANETS)
+        editor.set_planet("Sun Room")
         self.assertTrue(editor.amount_table.isHidden())
-        note = editor.note_label.text()
-        self.assertIn("no gases", note)
-        self.assertNotIn("orbiting", note)
+        self.assertFalse(editor.note_label.isHidden())
         self.assertEqual(editor.dirty_planets(), {})
 
 

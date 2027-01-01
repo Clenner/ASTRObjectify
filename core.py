@@ -1786,6 +1786,28 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                        f"{planet}'s {name} amount must be between 0 and "
                        f"{CONDENSER_PPU_MAX} PPU.", rel)
 
+    condenser = package / CONDENSER_ASSET
+    if condenser.is_file():
+        try:
+            places = _space_gas_ppu(condenser)
+        except (ValueError, OSError) as exc:
+            places = {}
+            _issue(issues, "error",
+                   f"Could not read the condenser's gases: {exc}",
+                   CONDENSER_ASSET)
+        for place, gases in places.items():
+            for gas, ppu in gases.items():
+                if ppu < 0 or ppu > CONDENSER_PPU_MAX:
+                    _issue(issues, "error",
+                           f"{place}'s {gas} amount must be between 0 and "
+                           f"{CONDENSER_PPU_MAX} PPU.", CONDENSER_ASSET)
+        if (any(any(gases.values()) for gases in places.values())
+                and not (package / CONDENSER_SCREEN_ASSET).is_file()):
+            _issue(issues, "warning",
+                   "The condenser's screen file is missing, so it will say "
+                   "there is no gas on the Orbital Platform, Sun Room and "
+                   "Unidentified Satellite.", CONDENSER_SCREEN_ASSET)
+
     if "catalog" in editors:
         for rel in editors.get("catalog") or []:
             target = package / rel
@@ -6293,13 +6315,32 @@ CONDENSER_PLANETS = (
      "T2_Planet_U32_Expansion.uasset"),
 )
 CONDENSER_PLANET_ASSETS = dict(CONDENSER_PLANETS)
-CONDENSER_PLANET_RELS = frozenset(CONDENSER_PLANET_ASSETS.values())
 CONDENSER_PPU_MAX = 1000
-# The condenser asks the game which planet it is standing on, every frame, and
-# drops its gas when there is none. The Orbital Platform isn't a planet.
-ORBITAL_PLATFORM_NOTE = (
-    "The Orbital Platform has no gases. The game only gives gas on planets, "
-    "and AOY can't change that yet.")
+# These aren't planets, so the game has no gas list for them. AOY keeps their
+# amounts in the condenser itself: (name, name in the file, the game's number
+# for that kind of place).
+CONDENSER_ASSET = "Astro/Content/Components_Large/AtmosphericCondenser.uasset"
+CONDENSER_SCREEN_ASSET = (
+    "Astro/Content/ControlPanels/GenericSelector/"
+    "AtmosphericCondenserControlPanelPrimary.uasset")
+CONDENSER_PLACES = (
+    ("Orbital Platform", "OrbitalPlatform", 4),
+    ("Sun Room", "SunRoom", 3),
+    ("Unidentified Satellite", "Satellite", 2),
+)
+CONDENSER_PLACE_NAMES = tuple(place[0] for place in CONDENSER_PLACES)
+CONDENSER_GASES = ("Hydrogen", "Argon", "Methane", "Nitrogen", "Sulfur",
+                   "Helium")
+CONDENSER_PLANET_RELS = frozenset(
+    (*CONDENSER_PLANET_ASSETS.values(), CONDENSER_ASSET,
+     CONDENSER_SCREEN_ASSET))
+
+
+def condenser_files(name: str) -> tuple[str, ...]:
+    """The game files a planet's or place's gas amounts are kept in."""
+    if name in CONDENSER_PLACE_NAMES:
+        return CONDENSER_ASSET, CONDENSER_SCREEN_ASSET
+    return (CONDENSER_PLANET_ASSETS[name],)
 
 
 def _staged_or_game(workspace_path, rel: str,
@@ -6875,14 +6916,68 @@ def _read_condenser_planet(workspace_path, name: str, rel: str,
             "gases": _planet_gases_from_helper(data)}
 
 
+def _space_gas_ppu(asset) -> dict[str, dict[str, int]]:
+    """Gas amounts (PPU) of the places that aren't planets."""
+    values = _aoytrade_json("space-gas-get", asset).get("values") or {}
+    return {name: {gas: int(round(float(
+                       values.get(f"AOYGas_{key}_{gas}") or 0.0) * 100.0))
+                   for gas in CONDENSER_GASES}
+            for name, key, _id in CONDENSER_PLACES}
+
+
+def _read_condenser_places(workspace_path, root=None) -> list[dict]:
+    source = _staged_or_game(workspace_path, CONDENSER_ASSET, root)
+    if not source.is_file():
+        return []
+    return [{"name": name, "asset_rel": CONDENSER_ASSET, "gases": [
+                {"name": gas, "item_name": gas, "display_name": gas,
+                 "item_path": _gas_item_path(gas), "ppu": ppu,
+                 "density": ppu / 100.0} for gas, ppu in gases.items()]}
+            for name, gases in _space_gas_ppu(source).items()]
+
+
+def _gas_item_path(gas: str) -> str:
+    return f"/Game/Items/ItemTypes/Gases/{gas}/{gas}"
+
+
+def _save_condenser_place(workspace_path, place: str, amounts: dict,
+                          root=None) -> None:
+    import tempfile
+    stage_game_asset(workspace_path, CONDENSER_ASSET, root)
+    stage_game_asset(workspace_path, CONDENSER_SCREEN_ASSET, root)
+    condenser = mod_game_asset(workspace_path, CONDENSER_ASSET, root)
+    everything = _space_gas_ppu(condenser)
+    everything[place] = amounts
+    spec = {
+        "gases": [{"name": gas, "path": _gas_item_path(gas)}
+                  for gas in CONDENSER_GASES],
+        "places": [{"key": key, "id": number}
+                   for _name, key, number in CONDENSER_PLACES],
+        "amounts": {key: {gas: ppu / 100.0
+                          for gas, ppu in everything[name].items()}
+                    for name, key, _id in CONDENSER_PLACES},
+    }
+    _aoytrade_json("space-gas-screen", mod_game_asset(
+        workspace_path, CONDENSER_SCREEN_ASSET, root))
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(spec, fh)
+        payload_file = Path(fh.name)
+    try:
+        _aoytrade_json("space-gas-set", condenser, payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+
+
 def list_condenser_planets(workspace_path=None,
                            root: str | Path | None = None) -> list[dict]:
-    """Return every planet's Atmospheric Condenser gases and amounts (PPU)."""
+    """Return every planet's and place's condenser gases and amounts (PPU)."""
     planets = _all_at_once(
         lambda pair: _read_condenser_planet(
             workspace_path, pair[0], pair[1], root),
         CONDENSER_PLANETS)
-    return [planet for planet in planets if planet is not None]
+    return ([planet for planet in planets if planet is not None]
+            + _read_condenser_places(workspace_path, root))
 
 
 def set_condenser_planet(workspace_path, planet: str, values: dict,
@@ -6892,12 +6987,17 @@ def set_condenser_planet(workspace_path, planet: str, values: dict,
     ``values`` maps a gas name (or item path) to PPU. 0 means the condenser
     does not make that gas on that planet. Returns the planet's new amounts.
     """
-    rel = CONDENSER_PLANET_ASSETS.get(planet)
+    is_place = planet in CONDENSER_PLACE_NAMES
+    rel = CONDENSER_ASSET if is_place else CONDENSER_PLANET_ASSETS.get(planet)
     if rel is None:
         raise ValueError(f"Unknown planet: {planet}")
     if not isinstance(values, dict) or not values:
         raise ValueError("No gas amounts to change.")
-    current = _read_condenser_planet(workspace_path, planet, rel, root)
+    if is_place:
+        current = next((place for place in _read_condenser_places(
+            workspace_path, root) if place["name"] == planet), None)
+    else:
+        current = _read_condenser_planet(workspace_path, planet, rel, root)
     if current is None or not current["gases"]:
         raise FileNotFoundError(f"{planet}'s air file was not found.")
     gases = current["gases"]
@@ -6923,6 +7023,9 @@ def set_condenser_planet(workspace_path, planet: str, values: dict,
                 f"{gas['name']} on {planet} must be between 0 and "
                 f"{CONDENSER_PPU_MAX} PPU.")
         amounts[gas["name"]] = int(round(ppu))
+    if is_place:
+        _save_condenser_place(workspace_path, planet, amounts, root)
+        return {"planet": planet, "asset_rel": rel, "gases": amounts}
     stage_game_asset(workspace_path, rel, root)
     staged = mod_game_asset(workspace_path, rel, root)
     rows = [{"path": gas["item_path"],

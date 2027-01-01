@@ -119,10 +119,11 @@ TILE_ICONS = {
 REGISTRY_ASSET_STEMS = {"MasterItemList", "BaseGameInitialKnownItemList"}
 
 class CondenserPlanetEditor(QWidget):
-    """Pick a planet and say how much of each gas the condenser makes there."""
+    """Pick a place and say how much of each gas the condenser makes there."""
     PLANET_ORDER = ("Sylva", "Desolo", "Calidor", "Vesania", "Novus",
-                    "Glacio", "Atrox", "Orbital Platform", "Aeoluz")
-    ORBITAL_PLATFORM = "Orbital Platform"
+                    "Glacio", "Atrox", "Orbital Platform", "Aeoluz",
+                    "Sun Room", "Unidentified Satellite")
+    FIRST_AMOUNT = 50  # PPU a gas starts with when "No gas" is turned off
 
     def __init__(self, planets: list, parent=None):
         super().__init__(parent)
@@ -149,34 +150,39 @@ class CondenserPlanetEditor(QWidget):
             self._initial[name] = dict(amounts)
             self._values[name] = dict(amounts)
         self._spins: dict[str, QSpinBox] = {}
+        self._switches: dict[str, QCheckBox] = {}
+        self._before: dict[tuple[str, str], int] = {}
         self._row_gases: list[str] = []
         self._row_planet = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
-        top.addWidget(QLabel("Planet:"))
+        top.addWidget(QLabel("Place:"))
         self.planet_combo = QComboBox()
         self.planet_combo.setMinimumWidth(180)
         self.planet_combo.addItems(self.PLANET_ORDER)
         top.addWidget(self.planet_combo)
-        top.addWidget(QLabel(
-            "PPU is how much gas it makes there. 0 means it doesn't "
-            "make that gas on that planet."))
+        self.hint_label = QLabel()
+        top.addWidget(self.hint_label)
         top.addStretch(1)
         layout.addLayout(top)
-        self.note_label = QLabel(core.ORBITAL_PLATFORM_NOTE)
+        self.note_label = QLabel(
+            "AOY couldn't read the gases for this place.")
         self.note_label.setWordWrap(True)
         self.note_label.setObjectName("detailHint")
         self.note_label.hide()
         layout.addWidget(self.note_label)
-        self.amount_table = QTableWidget(0, 2)
-        self.amount_table.setHorizontalHeaderLabels(["Gas", "Amount"])
+        self.amount_table = QTableWidget(0, 3)
+        self.amount_table.setHorizontalHeaderLabels(["Gas", "Amount", ""])
         self.amount_table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.Stretch)
         self.amount_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.Fixed)
         self.amount_table.setColumnWidth(1, 180)
+        self.amount_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.Fixed)
+        self.amount_table.setColumnWidth(2, 120)
         self.amount_table.verticalHeader().setVisible(False)
         layout.addWidget(self.amount_table, 1)
         self.planet_combo.currentTextChanged.connect(self._show_planet)
@@ -186,13 +192,16 @@ class CondenserPlanetEditor(QWidget):
         self._spins = {}
         self._row_planet = name
         self._row_gases = []
-        if name == self.ORBITAL_PLATFORM:
-            self.note_label.show()
-            self.amount_table.hide()
-            return
-        self.note_label.hide()
-        self.amount_table.show()
+        self._switches = {}
+        place = name in core.CONDENSER_PLACE_NAMES
+        self.hint_label.setText(
+            "Untick No gas to make that gas here. A bigger PPU is faster."
+            if place else
+            "A bigger PPU is faster. 0 means it doesn't make that gas there.")
         names = list(self._gases.get(name, []))
+        self.note_label.setVisible(not names)
+        self.amount_table.setVisible(bool(names))
+        self.amount_table.setColumnHidden(2, not place)
         values = self._values.get(name) or {}
         table = self.amount_table
         # Rows are made once and reused: swapping cell widgets in and out
@@ -210,6 +219,10 @@ class CondenserPlanetEditor(QWidget):
             spin.valueChanged.connect(
                 lambda value, row=row: self._row_changed(row, value))
             table.setCellWidget(row, 1, spin)
+            switch = QCheckBox("No gas")
+            switch.toggled.connect(
+                lambda off, row=row: self._no_gas_changed(row, off))
+            table.setCellWidget(row, 2, switch)
         for row in range(table.rowCount()):
             if row >= len(names):
                 table.setRowHidden(row, True)
@@ -219,15 +232,43 @@ class CondenserPlanetEditor(QWidget):
             table.item(row, 0).setText(core.pretty_item_name(gas_name))
             spin = table.cellWidget(row, 1)
             spin.blockSignals(True)
-            spin.setValue(int(values.get(gas_name, 0)))
+            amount = int(values.get(gas_name, 0))
+            # On a place, "no gas" is the switch's job.
+            spin.setMinimum(1 if place and amount else 0)
+            spin.setValue(amount)
             spin.blockSignals(False)
+            spin.setEnabled(bool(amount) or not place)
             self._spins[gas_name] = spin
+            switch = table.cellWidget(row, 2)
+            switch.blockSignals(True)
+            switch.setChecked(not amount)
+            switch.blockSignals(False)
+            # Hiding the column alone leaves the switches on the screen.
+            switch.setVisible(place)
+            self._switches[gas_name] = switch
         self._row_gases = names
 
     def _row_changed(self, row: int, value: int) -> None:
         if 0 <= row < len(self._row_gases):
             planet = self._row_planet
             self._values.setdefault(planet, {})[self._row_gases[row]] = int(value)
+
+    def _no_gas_changed(self, row: int, off: bool) -> None:
+        if not 0 <= row < len(self._row_gases):
+            return
+        key = (self._row_planet, self._row_gases[row])
+        spin = self.amount_table.cellWidget(row, 1)
+        if off:
+            self._before[key] = spin.value()
+            spin.setMinimum(0)
+            spin.setValue(0)
+        else:
+            spin.setValue(self._before.get(key) or self.FIRST_AMOUNT)
+            spin.setMinimum(1)
+        spin.setEnabled(not off)
+
+    def no_gas_switches(self) -> dict:
+        return dict(self._switches)
 
     def set_planet(self, name: str) -> None:
         self.planet_combo.setCurrentText(name)
@@ -542,10 +583,11 @@ out of it.</p>
   <li>For the <b>Soil Centrifuge</b>, edit the output list and each
       <b>Ratio</b>. Use <b>+ Add Output</b> or the <b>✕</b> button to add and
       remove outputs.</li>
-  <li>For the <b>Atmospheric Condenser</b>, pick a planet and
-      set each gas's <b>Amount</b> in PPU (set it to
-      <b>Doesn't produce</b> to stop that gas on that planet). The Orbital
-      Platform has no gases. Then click <b>Save</b>.</li>
+  <li>For the <b>Atmospheric Condenser</b>, pick a place and
+      set each gas's <b>Amount</b> in PPU. A bigger number is faster. On the
+      <b>Orbital Platform</b>, <b>Sun Room</b> and <b>Unidentified
+      Satellite</b> the game has no gas, so untick <b>No gas</b> next to the
+      ones you want there.</li>
   <li>Click <b>Save</b>. Every station you changed in the window is saved, not
       just the one that is selected.</li>
 </ol>
@@ -6679,7 +6721,7 @@ class AOYWindow(QMainWindow):
                 planets = []
                 host_layout.addWidget(QLabel(str(exc)))
             host_layout.addWidget(QLabel(
-                "How much gas each planet gives:"))
+                "How much gas the condenser makes in each place:"))
             planet_editor = CondenserPlanetEditor(planets)
             host_layout.addWidget(planet_editor, 1)
             state["planet_editor"] = planet_editor
@@ -6743,7 +6785,7 @@ class AOYWindow(QMainWindow):
                         try:
                             core.set_condenser_planet(
                                 self.active_mod, planet_name, amounts)
-                            owned.add(core.CONDENSER_PLANET_ASSETS[planet_name])
+                            owned.update(core.condenser_files(planet_name))
                         except (ValueError, OSError) as exc:
                             errors.append(f"{planet_name} gas amounts: {exc}")
             finally:

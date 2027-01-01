@@ -39,6 +39,8 @@ using UAssetAPI.Kismet.Bytecode;
 using UAssetAPI.PropertyTypes.Objects;
 using UAssetAPI.PropertyTypes.Structs;
 using UAssetAPI.UnrealTypes;
+using Kismet = UAssetAPI.Kismet.Bytecode.Expressions;
+using Kx = UAssetAPI.Kismet.Bytecode.KismetExpression;
 
 if (args.Length < 2)
 {
@@ -2373,6 +2375,588 @@ if (command == "exports")
         file = path,
         exports = list,
         imports = asset.Imports.Count,
+    }));
+    return 0;
+}
+
+// What the Atmospheric Condenser makes on places that aren't planets. The
+// amounts are numbers on the condenser itself, so they can be read back.
+if (command == "space-gas-get")
+{
+    var values = asset.Exports.OfType<NormalExport>()
+        .First(e => e.ObjectName.ToString().StartsWith("Default__",
+            StringComparison.Ordinal)).Data.OfType<FloatPropertyData>()
+        .Where(p => p.Name.ToString().StartsWith("AOYGas_",
+            StringComparison.Ordinal))
+        .ToDictionary(p => p.Name.ToString(), p => p.Value);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, values,
+    }));
+    return 0;
+}
+
+// The condenser's own code asks which planet it is on every frame and drops
+// its gas when there is none. Away from planets that code is put to sleep and
+// this timer does the same work with AOY's gas list. On planets nothing
+// changes.
+if (command == "space-gas-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade space-gas-set <condenser.uasset> <spec.json>");
+        return 2;
+    }
+    using var spaceSpec = System.Text.Json.JsonDocument.Parse(
+        File.ReadAllText(args[2]));
+    var gasRows = spaceSpec.RootElement.GetProperty("gases").EnumerateArray()
+        .Select(g => (name: g.GetProperty("name").GetString()!,
+                      path: g.GetProperty("path").GetString()!)).ToList();
+    var placeRows = spaceSpec.RootElement.GetProperty("places").EnumerateArray()
+        .Select(p => (key: p.GetProperty("key").GetString()!,
+                      id: p.GetProperty("id").GetInt32())).ToList();
+    var amountRows = spaceSpec.RootElement.GetProperty("amounts");
+    const float StepSeconds = 0.1f;
+    const int CanisterFill = 138600; // one gas, as the game adds it
+
+    var condenser = asset.Exports.OfType<ClassExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString().EndsWith("_C"));
+    var defaults = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+        e.ObjectName.ToString().StartsWith("Default__",
+            StringComparison.Ordinal));
+    if (condenser == null || defaults == null)
+    {
+        Console.Error.WriteLine("This isn't the Atmospheric Condenser.");
+        return 4;
+    }
+    int condenserIndex = asset.Exports.IndexOf(condenser) + 1;
+    foreach (var known in new[] { "FloatProperty", "None" })
+        asset.AddNameReference(new FString(known));
+    string AmountName(string key, string gas) => $"AOYGas_{key}_{gas}";
+
+    void Number(string name, bool saved)
+    {
+        asset.AddNameReference(new FString(name));
+        var have = condenser.LoadedProperties
+            ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+        if (have.Any(p => p.Name.ToString() == name)) return;
+        condenser.LoadedProperties = have.Append(
+            new UAssetAPI.FieldTypes.FGenericProperty
+            {
+                SerializedType = new FName(asset, "FloatProperty"),
+                Name = new FName(asset, name),
+                Flags = EObjectFlags.RF_Public | EObjectFlags.RF_LoadCompleted,
+                ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                ElementSize = 4,
+                PropertyFlags = EPropertyFlags.CPF_Edit
+                    | EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_DisableEditOnInstance
+                    | (saved ? EPropertyFlags.CPF_SaveGame
+                        : EPropertyFlags.CPF_None),
+                RepNotifyFunc = new FName(asset, "None"),
+                BlueprintReplicationCondition =
+                    UAssetAPI.FieldTypes.ELifetimeCondition.COND_None,
+            }).ToArray();
+    }
+
+    foreach (var (key, _) in placeRows)
+        foreach (var (gas, _) in gasRows)
+        {
+            string name = AmountName(key, gas);
+            Number(name, false);
+            float amount = amountRows.TryGetProperty(key, out var row)
+                && row.TryGetProperty(gas, out var value)
+                ? value.GetSingle() : 0f;
+            defaults.Data.RemoveAll(p => p.Name.ToString() == name);
+            defaults.Data.Add(new FloatPropertyData(new FName(asset, name))
+                { Value = amount });
+        }
+
+    if (asset.Exports.OfType<FunctionExport>()
+        .All(e => e.ObjectName.ToString() != "AOYSpaceGas"))
+    {
+        foreach (string name in new[] { "On", "Place", "Step", "Press", "First",
+                     "Last", "Next", "Prev", "New", "Density", "Blocked",
+                     "State", "Ratio", "Rate" })
+            Number("AOYSpace" + name, false);
+        Number("AOYSpacePick", true);
+        Number("AOYSpaceRun", true);
+        for (int k = 0; k < gasRows.Count; k++) Number("AOYSpaceGas" + k, false);
+
+        // These assets store variables as a path only from this version on.
+        var spaceRelease = CustomVersion.GetCustomVersionGuidFromFriendlyName(
+            "FReleaseObjectVersion");
+        int spaceNeeded = (int)UAssetAPI.CustomVersions
+            .FReleaseObjectVersion.FFieldPathOwnerSerialization;
+        var spaceEntry = asset.CustomVersionContainer
+            .FirstOrDefault(v => v.Key == spaceRelease);
+        if (spaceEntry == null || spaceEntry.Version < spaceNeeded)
+        {
+            Console.Error.WriteLine("This condenser file is too old to change.");
+            return 4;
+        }
+
+        FPackageIndex Native(string module, string name, string kind = "Class")
+            => EnsureAssetImport(asset, $"/Script/{module}/{name}", kind,
+                "/Script/CoreUObject");
+        FPackageIndex NativeFunction(string module, string owner, string name)
+        {
+            var ownerRef = Native(module, owner);
+            for (int i = 0; i < asset.Imports.Count; i++)
+                if (asset.Imports[i].ObjectName.ToString() == name
+                    && asset.Imports[i].ClassName.ToString() == "Function"
+                    && asset.Imports[i].OuterIndex.Index == ownerRef.Index)
+                    return new FPackageIndex(-i - 1);
+            return asset.AddImport(new Import("/Script/CoreUObject", "Function",
+                ownerRef, name, false, asset));
+        }
+        KismetPropertyPointer Field(FPackageIndex owner, string name)
+        {
+            asset.AddNameReference(new FString(name));
+            return new KismetPropertyPointer(new FFieldPath(
+                new[] { new FName(asset, name) }, owner,
+                asset.Exports.Count + 1));
+        }
+        int Size(Kx e)
+        {
+            using var ms = new MemoryStream();
+            using var writer = new AssetBinaryWriter(ms, asset);
+            return e.Write(writer) + 1;
+        }
+        var self = new FPackageIndex(condenserIndex);
+        var baseClass = Native("Astro", "AtmosphericCondenserBase");
+        var dataStruct = Native("Astro", "AtmosphericCondenserReplicationData",
+            "ScriptStruct");
+        var gasStruct = Native("Astro", "AtmosphericResource", "ScriptStruct");
+        Kx F(float v) => new Kismet.EX_FloatConst { Value = v };
+        Kx I(int v) => new Kismet.EX_IntConst { Value = v };
+        Kx B(bool v) => v ? new Kismet.EX_True() : new Kismet.EX_False();
+        Kx Me() => new Kismet.EX_Self();
+        Kx Var(KismetPropertyPointer p)
+            => new Kismet.EX_InstanceVariable { Variable = p };
+        KismetPropertyPointer Mine(string name) => Field(self, "AOYSpace" + name);
+        Kx N(string name) => Var(Mine(name));
+        KismetPropertyPointer Own(string name) => Field(baseClass, name);
+        Kx Call(string module, string owner, string name, params Kx[] p)
+            => new Kismet.EX_CallMath
+            {
+                StackNode = NativeFunction(module, owner, name), Parameters = p,
+            };
+        Kx M(string name, params Kx[] p)
+            => Call("Engine", "KismetMathLibrary", name, p);
+        Kx Pick(Kx a, Kx b, Kx when) => M("SelectFloat", a, b, when);
+        Kx Over(Kx a, float b) => M("Greater_FloatFloat", a, F(b));
+        Kx Under(Kx a, float b) => M("LessEqual_FloatFloat", a, F(b));
+        Kx And(Kx a, Kx b) => M("BooleanAND", a, b);
+        Kx On(Kx target, KismetPropertyPointer result, Kx what)
+            => new Kismet.EX_Context
+            {
+                ObjectExpression = target, Offset = (uint)Size(what),
+                RValuePointer = result, ContextExpression = what,
+            };
+        Kx Method(string module, string owner, string name, params Kx[] p)
+            => new Kismet.EX_FinalFunction
+            {
+                StackNode = NativeFunction(module, owner, name), Parameters = p,
+            };
+        Kx Ask(Kx target, string module, string owner, string name,
+               params Kx[] p)
+            => On(target, Field(NativeFunction(module, owner, name),
+                "ReturnValue"), Method(module, owner, name, p));
+        Kx Read(Kx target, string owner, string name)
+        {
+            var p = Field(Native("Astro", owner), name);
+            return On(target, p, Var(p));
+        }
+        Kx Member(FPackageIndex of, string name, Kx from)
+            => new Kismet.EX_StructMemberContext
+            {
+                StructMemberExpression = Field(of, name), StructExpression = from,
+            };
+        Kx Data() => Var(Own("ReplicationData"));
+        Kx Gas(string name) => Member(gasStruct, name,
+            Member(dataStruct, "CurrentAtmosphericResource", Data()));
+        Kx Slot() => Var(Own("OutputSlotRef"));
+        Kx Canister() => Call("Astro", "SlotsComponent", "GetSlotPrimaryItem",
+            Slot());
+        Kx Power() => Var(Own("PowerComponent"));
+        Kx Harvest() => Var(Own("CurrentHarvestedAtmosphereAmount"));
+
+        var code = new List<Kx>();
+        var targets = new List<(Kx jump, string label)>();
+        var labels = new Dictionary<string, int>();
+        void Label(string name) => labels[name] = code.Count;
+        void Let(KismetPropertyPointer p, Kx where, Kx value)
+            => code.Add(new Kismet.EX_Let
+                { Value = p, Variable = where, Expression = value });
+        void Set(string name, Kx value) => Let(Mine(name), N(name), value);
+        void SetData(string name, Kx value) => Let(Field(dataStruct, name),
+            Member(dataStruct, name, Data()), value);
+        void SetHarvest(Kx value)
+            => Let(Own("CurrentHarvestedAtmosphereAmount"), Harvest(), value);
+        void Unless(Kx condition, string label)
+        {
+            var jump = new Kismet.EX_JumpIfNot { BooleanExpression = condition };
+            code.Add(jump);
+            targets.Add((jump, label));
+        }
+        void Go(string label)
+        {
+            var jump = new Kismet.EX_Jump();
+            code.Add(jump);
+            targets.Add((jump, label));
+        }
+        void Finish()
+        {
+            code.Add(new Kismet.EX_Return
+                { ReturnExpression = new Kismet.EX_Nothing() });
+        }
+        int Settle()
+        {
+            code.Add(new Kismet.EX_EndOfScript());
+            var at = new List<int> { 0 };
+            foreach (var step in code) at.Add(at[^1] + Size(step));
+            foreach (var (jump, label) in targets)
+                if (jump is Kismet.EX_JumpIfNot maybe)
+                    maybe.CodeOffset = (uint)at[labels[label]];
+                else ((Kismet.EX_Jump)jump).CodeOffset = (uint)at[labels[label]];
+            return at[^1];
+        }
+        void Save(FunctionExport fn, int size)
+        {
+            fn.ScriptBytecode = code.ToArray();
+            fn.ScriptBytecodeSize = size;
+            var used = new SortedSet<int>();
+            foreach (var step in code) CollectImports(step, used);
+            foreach (int index in used.Reverse())
+                AddPreloadDep(asset.Imports[-index - 1].ClassName.ToString()
+                        == "ScriptStruct"
+                    ? fn.SerializationBeforeSerializationDependencies
+                    : fn.CreateBeforeSerializationDependencies,
+                    new FPackageIndex(index));
+            code = new List<Kx>();
+            targets.Clear();
+            labels.Clear();
+        }
+        void CheckCanister()
+        {
+            Set("Blocked", F(0));
+            string open = "open" + code.Count;
+            Unless(Call("Engine", "KismetSystemLibrary", "IsValid", Canister()),
+                open);
+            // Room for one more of this gas? False only asks.
+            Set("Blocked", Pick(F(1), F(0), M("EqualEqual_IntInt",
+                Ask(Read(Canister(), "PhysicalItem", "ItemComponent"), "Astro",
+                    "ItemComponent", "AddItem", Gas("ResourceItemType"), I(1),
+                    B(false)), I(0))));
+            Label(open);
+        }
+
+        // Only the host runs condensers, like the game does.
+        Unless(Method("Engine", "Actor", "HasAuthority"), "end");
+        Unless(Call("Engine", "KismetSystemLibrary", "IsValid",
+            Call("Astro", "PlanetStatics", "GetPlanet", Me(), B(true))),
+            "space");
+        Set("Run", F(0));
+        Go("off");
+        Label("space");
+        Set("Place", M("Conv_IntToFloat", M("Conv_ByteToInt",
+            Call("Astro", "PlanetStatics", "GetSolarBodyIdentifier",
+                Call("Astro", "PlanetStatics", "GetSolarBody", Me(),
+                    B(false))))));
+        for (int k = 0; k < gasRows.Count; k++)
+        {
+            Kx amount = F(0);
+            foreach (var (key, id) in placeRows)
+                amount = Pick(Var(Field(self, AmountName(key, gasRows[k].name))),
+                    amount, M("EqualEqual_FloatFloat", N("Place"), F(id)));
+            Set("Gas" + k, amount);
+        }
+        foreach (string name in new[] { "First", "Last", "Next", "Prev" })
+            Set(name, F(-1));
+        for (int k = gasRows.Count - 1; k >= 0; k--)
+        {
+            Set("First", Pick(F(k), N("First"), Over(N("Gas" + k), 0)));
+            Set("Next", Pick(F(k), N("Next"), And(Over(N("Gas" + k), 0),
+                M("Less_FloatFloat", N("Pick"), F(k)))));
+        }
+        for (int k = 0; k < gasRows.Count; k++)
+        {
+            Set("Last", Pick(F(k), N("Last"), Over(N("Gas" + k), 0)));
+            Set("Prev", Pick(F(k), N("Prev"), And(Over(N("Gas" + k), 0),
+                Over(N("Pick"), k))));
+        }
+        Unless(M("GreaterEqual_FloatFloat", N("First"), F(0)), "off");
+        Unless(Under(N("On"), 0), "awake");
+        code.Add(Method("Engine", "Actor", "SetActorTickEnabled", B(false)));
+        Set("On", F(1));
+        Label("awake");
+
+        // Which gas is chosen.
+        Set("New", N("Pick"));
+        Set("New", Pick(Pick(N("Next"), N("First"),
+            M("GreaterEqual_FloatFloat", N("Next"), F(0))), N("New"),
+            Over(N("Step"), 0)));
+        Set("New", Pick(Pick(N("Prev"), N("Last"),
+            M("GreaterEqual_FloatFloat", N("Prev"), F(0))), N("New"),
+            M("Less_FloatFloat", N("Step"), F(0))));
+        Set("Step", F(0));
+        void FindDensity()
+        {
+            Set("Density", F(0));
+            for (int k = 0; k < gasRows.Count; k++)
+                Set("Density", Pick(N("Gas" + k), N("Density"),
+                    M("EqualEqual_FloatFloat", N("New"), F(k))));
+        }
+        FindDensity();
+        Set("New", Pick(N("First"), N("New"), Under(N("Density"), 0)));
+        FindDensity();
+        Unless(M("Not_PreBool", M("EqualEqual_FloatFloat", N("New"),
+            N("Pick"))), "same");
+        Set("Pick", N("New"));
+        Set("Run", F(0));
+        SetHarvest(F(0));
+        Label("same");
+        Kx type = new Kismet.EX_NoObject();
+        for (int k = 0; k < gasRows.Count; k++)
+            type = M("SelectClass", new Kismet.EX_ObjectConst
+            {
+                Value = EnsureBlueprintClassImport(asset, gasRows[k].path),
+            }, type, M("EqualEqual_FloatFloat", N("Pick"), F(k)));
+        code.Add(new Kismet.EX_LetObj
+        {
+            VariableExpression = Gas("ResourceItemType"),
+            AssignmentExpression = type,
+        });
+        Let(Field(gasStruct, "Density"), Gas("Density"), N("Density"));
+        CheckCanister();
+
+        // The big button starts and stops it.
+        Unless(Over(N("Press"), 0), "pressed");
+        Set("Run", Pick(F(1), F(0), And(Under(N("Run"), 0),
+            Under(N("Blocked"), 0))));
+        SetHarvest(F(0));
+        Set("Press", F(0));
+        Label("pressed");
+
+        // States: 1 can't start, 2 ready, 3 making gas, 4 waiting for power.
+        Unless(Under(N("Run"), 0), "running");
+        SetHarvest(F(0));
+        Set("State", Pick(F(1), F(2), Over(N("Blocked"), 0)));
+        Set("Ratio", Pick(F(0), F(1), Over(N("Blocked"), 0)));
+        Set("Rate", F(0));
+        Go("power");
+        Label("running");
+        Set("State", F(3));
+        Unless(Over(N("Blocked"), 0), "filling");
+        SetHarvest(F(0));
+        Go("power");
+        Label("filling");
+        Unless(Under(Read(Power(), "PowerComponent", "CurrentAvailablePower"),
+            0), "powered");
+        Set("State", F(4));
+        Go("power");
+        Label("powered");
+        Kx Needs() => Ask(Power(), "Astro", "PowerComponent",
+            "GetNetPowerOutput");
+        Unless(Over(M("Abs", Needs()), 0.0001f), "power");
+        Set("Ratio", M("Abs", M("Divide_FloatFloat",
+            Read(Power(), "PowerComponent", "NetActualLoad"), Needs())));
+        Set("Rate", M("Multiply_FloatFloat", N("Ratio"), N("Density")));
+        SetHarvest(M("Add_FloatFloat", Harvest(), M("Multiply_FloatFloat",
+            M("Multiply_FloatFloat", N("Rate"), Var(Own("BaseProductionRate"))),
+            F(StepSeconds))));
+        Unless(M("GreaterEqual_FloatFloat", Harvest(), F(1)), "power");
+        SetHarvest(M("Subtract_FloatFloat", Harvest(), F(1)));
+        code.Add(Call("Astro", "SlotStatics", "AddItem", Slot(),
+            Gas("ResourceItemType"), I(CanisterFill), F(0)));
+        CheckCanister();
+        Unless(And(Over(N("Blocked"), 0), M("Not_PreBool",
+            Var(Own("bLoopProduction")))), "power");
+        Set("Run", F(0));
+        Set("State", F(1));
+        SetHarvest(F(0));
+
+        Label("power");
+        var enable = Method("Astro", "PowerComponent", "SetEnabled",
+            And(M("EqualEqual_FloatFloat", N("State"), F(3)),
+                Under(N("Blocked"), 0)));
+        code.Add(On(Power(), Field(NativeFunction("Astro", "PowerComponent",
+            "SetEnabled"), "ReturnValue"), enable));
+
+        // Tell the screen, the moving parts and the other players.
+        Kx Whole(Kx v) => M("FFloor", v);
+        SetData("CondenserState", M("Conv_IntToByte", Whole(N("State"))));
+        Kx index = F(0), count = F(0);
+        for (int k = 0; k < gasRows.Count; k++)
+        {
+            count = M("Add_FloatFloat", count,
+                Pick(F(1), F(0), Over(N("Gas" + k), 0)));
+            index = M("Add_FloatFloat", index, Pick(F(1), F(0),
+                And(Over(N("Gas" + k), 0), Over(N("Pick"), k))));
+        }
+        SetData("SelectedOuputResourceIndex", Whole(index));
+        SetData("NumPossibleProductionOutputs", Whole(count));
+        SetData("ProductionEfficiency", N("Rate"));
+        SetData("ProductionPowerRatio", N("Ratio"));
+        SetData("CurrentHarvestedAtmosphereAmount", Harvest());
+        code.Add(new Kismet.EX_LetObj
+        {
+            VariableExpression = Member(dataStruct, "CurrentPlanet", Data()),
+            AssignmentExpression = new Kismet.EX_NoObject(),
+        });
+        asset.AddNameReference(new FString("HandleReplicatedData"));
+        code.Add(new Kismet.EX_LocalVirtualFunction
+        {
+            VirtualFunctionName = new FName(asset, "HandleReplicatedData"),
+            Parameters = new[] { B(false) },
+        });
+        Let(Own("PrevReplicationData"), Var(Own("PrevReplicationData")), Data());
+        Go("end");
+
+        Label("off");
+        Unless(Over(N("On"), 0), "end");
+        Set("On", F(0));
+        code.Add(Method("Engine", "Actor", "SetActorTickEnabled", B(true)));
+        Label("end");
+        Finish();
+        int mainSize = Settle();
+
+        var gasFunction = new FunctionExport(condenser)
+        {
+            ObjectName = new FName(asset, "AOYSpaceGas"),
+            OuterIndex = self,
+            ClassIndex = Native("CoreUObject", "Function"),
+            TemplateIndex = EnsureDefaultObjectImport(asset,
+                "Default__Function", "Function", "/Script/CoreUObject",
+                "/Script/CoreUObject"),
+            SuperStruct = new FPackageIndex(0),
+            SuperIndex = new FPackageIndex(0),
+            FunctionFlags = EFunctionFlags.FUNC_Public
+                | EFunctionFlags.FUNC_BlueprintCallable,
+            Data = new List<PropertyData>(),
+            Field = new UAssetAPI.FieldTypes.UField
+                { Next = new FPackageIndex(0) },
+            Children = Array.Empty<FPackageIndex>(),
+            LoadedProperties = Array.Empty<UAssetAPI.FieldTypes.FProperty>(),
+            ObjectFlags = EObjectFlags.RF_Public,
+            Extras = new byte[FunctionTailSize],
+        };
+        gasFunction.CreateBeforeSerializationDependencies.Clear();
+        gasFunction.SerializationBeforeSerializationDependencies.Clear();
+        gasFunction.SerializationBeforeCreateDependencies.Clear();
+        gasFunction.CreateBeforeCreateDependencies.Clear();
+        AddPreloadDep(gasFunction.CreateBeforeCreateDependencies, self);
+        Save(gasFunction, mainSize);
+        asset.Exports.Add(gasFunction);
+        var gasFunctionRef = new FPackageIndex(asset.Exports.Count);
+        condenser.FuncMap[new FName(asset, "AOYSpaceGas")] = gasFunctionRef;
+        condenser.Children = condenser.Children.Append(gasFunctionRef).ToArray();
+        AddPreloadDep(condenser.CreateBeforeSerializationDependencies,
+            gasFunctionRef);
+
+        FunctionExport Existing(string name)
+            => asset.Exports.OfType<FunctionExport>()
+                .First(e => e.ObjectName.ToString() == name);
+        var begin = Existing("ReceiveBeginPlay");
+        code.Add(Call("Engine", "KismetSystemLibrary", "K2_SetTimer", Me(),
+            new Kismet.EX_StringConst { Value = "AOYSpaceGas" }, F(StepSeconds),
+            B(true), F(0), F(0)));
+        code.AddRange(begin.ScriptBytecode.SkipLast(1));
+        int beginSize = Settle();
+        Save(begin, beginSize);
+        foreach (var (name, number, value) in new[] {
+            ("OnCycleLeft", "Step", -1f), ("OnCycleRight", "Step", 1f),
+            ("OnActivatedThroughControlPanel", "Press", 1f) })
+        {
+            var button = Existing(name);
+            Unless(Over(N("On"), 0), "original");
+            Set(number, F(value));
+            Finish();
+            Label("original");
+            code.AddRange(button.ScriptBytecode.SkipLast(1));
+            int buttonSize = Settle();
+            Save(button, buttonSize);
+        }
+    }
+    try { SaveAsset(asset, path); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, places = placeRows.Count, gases = gasRows.Count,
+    }));
+    return 0;
+}
+
+// The condenser's screen says "no gas" whenever there is no planet. This makes
+// it look at the gas first.
+if (command == "space-gas-screen")
+{
+    var update = asset.Exports.OfType<FunctionExport>()
+        .FirstOrDefault(e => e.ObjectName.ToString() == "UpdateInfo");
+    var steps = update?.ScriptBytecode?.ToList();
+    int planetCheck = steps?.FindIndex(s => s is Kismet.EX_JumpIfNot) ?? -1;
+    int gasCheck = steps?.FindIndex(s => s is Kismet.EX_LetBool let
+        && let.AssignmentExpression is Kismet.EX_CallMath call
+        && call.StackNode.Index < 0
+        && asset.Imports[-call.StackNode.Index - 1].ObjectName.ToString()
+            == "IsValidClass") ?? -1;
+    if (update == null || steps == null || planetCheck < 0 || gasCheck < 0)
+    {
+        Console.Error.WriteLine("This isn't the condenser's screen.");
+        return 4;
+    }
+    int StepSize(Kx e)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new AssetBinaryWriter(ms, asset);
+        return e.Write(writer) + 1;
+    }
+    var starts = new List<int> { 0 };
+    foreach (var step in steps) starts.Add(starts[^1] + StepSize(step));
+    var noPlanet = (Kismet.EX_JumpIfNot)steps[planetCheck];
+    int noGas = starts.IndexOf((int)noPlanet.CodeOffset);
+    int end = steps.Count - 1;
+    bool unexpected = noGas < gasCheck + 1 || noGas >= end;
+    bool already = noGas > 0 && steps[noGas] is Kismet.EX_JumpIfNot;
+    if (!already)
+    {
+        if (unexpected)
+        {
+            Console.Error.WriteLine("The condenser's screen isn't as expected.");
+            return 4;
+        }
+        var gasKnown = ((Kismet.EX_LetBool)steps[gasCheck]).AssignmentExpression;
+        var added = new Kx[]
+        {
+            new Kismet.EX_JumpIfNot
+            {
+                BooleanExpression = gasKnown,
+                CodeOffset = noPlanet.CodeOffset,
+            },
+            steps[noGas], steps[noGas + 1], // the place's name and picture
+            new Kismet.EX_Jump { CodeOffset = (uint)starts[gasCheck] },
+        };
+        noPlanet.CodeOffset = (uint)starts[end];
+        steps.InsertRange(end, added);
+        update.ScriptBytecode = steps.ToArray();
+        update.ScriptBytecodeSize = starts[^1] + added.Sum(StepSize);
+        try { SaveAsset(asset, path); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(
+                $"Save failed: {ex.GetType().Name}: {ex.Message}");
+            return 1;
+        }
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, changed = !already,
     }));
     return 0;
 }

@@ -562,6 +562,305 @@ class PlanetAtmosphereTests(unittest.TestCase):
         self.assertEqual(problems, [])
 
 
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+class SpaceGasTests(unittest.TestCase):
+    """Gas on places that aren't planets, run on the game's own condenser."""
+    GAME = Path(core.__file__).parent / "local" / "Astro-WindowsNoEditor"
+    PLACE_IDS = {"Unidentified Satellite": 2, "Sun Room": 3,
+                 "Orbital Platform": 4}
+
+    def setUp(self):
+        if not (self.GAME / core.CONDENSER_ASSET).is_file():
+            self.skipTest("the game's files aren't extracted")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        game = self.root / "local" / "Astro-WindowsNoEditor"
+        for rel in (core.CONDENSER_ASSET, core.CONDENSER_SCREEN_ASSET):
+            (game / rel).parent.mkdir(parents=True, exist_ok=True)
+            for suffix in (".uasset", ".uexp"):
+                shutil.copy2((self.GAME / rel).with_suffix(suffix),
+                             (game / rel).with_suffix(suffix))
+        self.workspace = core.create_mod_workspace("Mod", self.root)
+
+    def staged(self, rel):
+        return core.mod_game_asset(self.workspace, rel, self.root)
+
+    def script(self, rel, name):
+        found = core._aoytrade_json("bytecode", self.staged(rel), name)
+        return next(f["script"] for f in found["functions"]
+                    if f["name"] == name)
+
+    def amounts(self):
+        return {place["name"]: {gas["name"]: gas["ppu"]
+                                for gas in place["gases"]}
+                for place in core.list_condenser_planets(
+                    self.workspace, self.root)}
+
+    def give(self, place, **gases):
+        core.set_condenser_planet(self.workspace, place, gases, self.root)
+
+    def test_places_start_with_no_gas_and_keep_what_they_are_given(self):
+        none = dict.fromkeys(("Hydrogen", "Argon", "Methane", "Nitrogen",
+                              "Sulfur", "Helium"), 0)
+        self.assertEqual(self.amounts(), {
+            "Orbital Platform": none, "Sun Room": none,
+            "Unidentified Satellite": none})
+        self.give("Orbital Platform", Hydrogen=75, Helium=25)
+        self.give("Sun Room", Argon=100)
+        self.give("Orbital Platform", Helium=0)
+        self.assertEqual(self.amounts(), {
+            "Orbital Platform": {**none, "Hydrogen": 75},
+            "Sun Room": {**none, "Argon": 100},
+            "Unidentified Satellite": none})
+        audit = core._aoytrade_json(
+            "audit-assets", self.staged(core.CONDENSER_ASSET).parent)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+        report = core.validate_mod(self.workspace, fix=False, root=self.root)
+        self.assertEqual([issue for issue in report["issues"]
+                          if issue.get("level") == "error"], [])
+
+    def test_the_condenser_makes_the_chosen_gas_on_each_place(self):
+        self.give("Orbital Platform", Hydrogen=100, Helium=50)
+        self.give("Sun Room", Argon=100)
+        game = CondenserSim(self)
+        game.place = self.PLACE_IDS["Orbital Platform"]
+        game.step()
+        self.assertFalse(game.ticking)
+        self.assertEqual(game.screen(), ("Hydrogen", 1.0, 0, 2, 2))
+        self.assertFalse(game.power_on)
+        game.press("OnActivatedThroughControlPanel")
+        game.step()
+        self.assertEqual(game.state(), 3)
+        self.assertTrue(game.power_on)
+        # 100 PPU at the game's own speed: one canister fill in 10 seconds.
+        game.step(97)
+        self.assertEqual(game.made, [])
+        game.step(5)
+        self.assertEqual(game.made, [("Hydrogen", 138600)])
+        game.press("OnCycleRight")
+        game.step()
+        self.assertEqual(game.screen()[:4], ("Helium", 0.5, 1, 2))
+        game.press("OnCycleRight")
+        game.step()
+        self.assertEqual(game.screen()[0], "Hydrogen")
+        game.press("OnCycleLeft")
+        game.step()
+        self.assertEqual(game.screen()[0], "Helium")
+        game.place = self.PLACE_IDS["Sun Room"]
+        game.step()
+        self.assertEqual(game.screen()[:4], ("Argon", 1.0, 0, 1))
+
+    def test_it_waits_for_power_and_stops_at_a_full_canister(self):
+        self.give("Unidentified Satellite", Sulfur=100)
+        game = CondenserSim(self)
+        game.place = self.PLACE_IDS["Unidentified Satellite"]
+        game.step()
+        game.press("OnActivatedThroughControlPanel")
+        game.available = 0.0
+        game.step(300)
+        self.assertEqual((game.state(), game.made), (4, []))
+        game.available = 5.0
+        game.has_canister, game.capacity = True, 2
+        game.step(400)
+        self.assertEqual(len(game.made), 2)
+        self.assertEqual(game.state(), 1)
+        self.assertFalse(game.power_on)
+        game.press("OnActivatedThroughControlPanel")
+        game.step(5)
+        self.assertEqual(game.state(), 1)
+
+    def test_planets_and_no_gas_places_keep_the_games_own_condenser(self):
+        self.give("Orbital Platform", Hydrogen=100)
+        game = CondenserSim(self)
+        game.planet = "Sylva"
+        game.place = 1
+        game.step(3)
+        self.assertTrue(game.ticking)
+        game.press("OnCycleRight")
+        self.assertEqual(game.original, ["OnCycleRight"])
+        game.planet, game.place = None, self.PLACE_IDS["Sun Room"]
+        game.step(3)
+        self.assertTrue(game.ticking)
+        game.place = self.PLACE_IDS["Orbital Platform"]
+        game.step()
+        self.assertFalse(game.ticking)
+        game.planet, game.place = "Sylva", 1
+        game.step()
+        self.assertTrue(game.ticking)
+        # A condenser the game itself put to sleep is left asleep.
+        game.ticking = False
+        game.step()
+        self.assertFalse(game.ticking)
+
+    def test_players_who_joined_do_not_run_it(self):
+        self.give("Orbital Platform", Hydrogen=100)
+        game = CondenserSim(self)
+        game.place, game.authority = self.PLACE_IDS["Orbital Platform"], False
+        game.step(3)
+        self.assertTrue(game.ticking)
+
+    def test_it_starts_with_the_condenser_and_the_screen_shows_the_gas(self):
+        self.give("Orbital Platform", Hydrogen=100)
+        start = self.script(core.CONDENSER_ASSET, "ReceiveBeginPlay")
+        text = json.dumps(start)
+        self.assertEqual(text.count("K2_SetTimer"), 1)
+        self.assertIn("AOYSpaceGas", text)
+        self.assertIn("2764", text)
+        screen = self.script(core.CONDENSER_SCREEN_ASSET, "UpdateInfo")
+        at = {s["StatementIndex"]: i for i, s in enumerate(screen)}
+        first = next(s for s in screen if s["Inst"] == "JumpIfNot")
+        extra = screen[at[first["Offset"]]:]
+        self.assertEqual([s["Inst"] for s in extra[:4]],
+                         ["JumpIfNot", "Context", "CallMath", "Jump"])
+        self.assertIn("IsValidClass", json.dumps(extra[0]))
+        self.assertIn("299", json.dumps(extra[0]["Offset"]))
+        self.assertIn("IsValidClass",
+                      json.dumps(screen[at[extra[3]["Offset"]]]))
+        # Saving again changes the amounts only.
+        self.give("Orbital Platform", Hydrogen=50)
+        self.assertEqual(
+            self.script(core.CONDENSER_ASSET, "ReceiveBeginPlay"), start)
+        self.assertEqual(
+            self.script(core.CONDENSER_SCREEN_ASSET, "UpdateInfo"), screen)
+
+
+class CondenserSim:
+    """Runs AOY's condenser steps the way the game would."""
+
+    def __init__(self, case):
+        self.case = case
+        found = core._aoytrade_json(
+            "bytecode", case.staged(core.CONDENSER_ASSET))
+        self.scripts = {f["name"]: f["script"] for f in found["functions"]}
+        defaults = core._aoytrade_json(
+            "space-gas-get", case.staged(core.CONDENSER_ASSET))["values"]
+        self.v = {"BaseProductionRate": 0.1, "bLoopProduction": False,
+                  "CurrentHarvestedAtmosphereAmount": 0.0,
+                  "ReplicationData": {"CurrentAtmosphericResource": {}},
+                  **defaults}
+        self.planet, self.place = None, 0
+        self.ticking = self.authority = True
+        self.power_on = self.has_canister = False
+        self.available, self.capacity = 5.0, 10 ** 6
+        self.made, self.original = [], []
+
+    def step(self, times=1):
+        for _ in range(times):
+            self.run("AOYSpaceGas")
+
+    def press(self, name):
+        self.pressed = name
+        self.run(name)
+
+    def state(self):
+        return self.v["ReplicationData"]["CondenserState"]
+
+    def screen(self):
+        data = self.v["ReplicationData"]
+        gas = data["CurrentAtmosphericResource"]
+        return (gas["ResourceItemType"], gas["Density"],
+                data["SelectedOuputResourceIndex"],
+                data["NumPossibleProductionOutputs"], data["CondenserState"])
+
+    def run(self, name):
+        script = self.scripts[name]
+        at = {s["StatementIndex"]: i for i, s in enumerate(script)}
+        i = 0
+        while True:
+            s = script[i]
+            i += 1
+            if s["Inst"] == "Return":
+                return
+            if s["Inst"] == "Jump":
+                i = at[s["Offset"]]
+            elif s["Inst"] == "JumpIfNot":
+                if not self.ev(s["Condition"]):
+                    i = at[s["Offset"]]
+            elif s["Inst"] in ("Let", "LetBool", "LetObj"):
+                self.put(s["Variable"], self.ev(s["Expression"]))
+            else:
+                self.ev(s)
+
+    def put(self, where, value):
+        if where["Inst"] == "StructMemberContext":
+            self.ev(where["StructExpression"])[where["Property Name"]] = value
+        else:
+            self.v[where["Variable Name"]] = value
+
+    def ev(self, e):
+        kind = e["Inst"]
+        if kind == "InstanceVariable":
+            name = e["Variable Name"]
+            if name == "CurrentAvailablePower":
+                return self.available
+            if name == "NetActualLoad":
+                return -5.0 if self.power_on else 0.0
+            return self.v.get(
+                name, 0.0 if name.startswith("AOYSpace") else name)
+        if kind == "StructMemberContext":
+            return self.ev(e["StructExpression"]).get(e["Property Name"])
+        if kind == "Context":
+            return self.ev(e["Expression"])
+        if kind in ("True", "False"):
+            return kind == "True"
+        if kind == "Self":
+            return "self"
+        if kind in ("NoObject", "Nothing"):
+            return None
+        if kind == "ObjectConst":
+            return str(e["Object"]).rsplit(".", 1)[-1].removesuffix("_C")
+        if "Value" in e:
+            value = e["Value"]
+            return (value.rsplit(".", 1)[-1].removesuffix("_C")
+                    if isinstance(value, str) else value)
+        name = e.get("Function") or e.get("FunctionName")
+        return getattr(self, "f_" + name)(*map(self.ev, e["Parameters"]))
+
+    def f_HasAuthority(self): return self.authority
+    def f_GetPlanet(self, who, bounds): return self.planet
+    def f_GetSolarBody(self, who, bounds): return self.place
+    def f_GetSolarBodyIdentifier(self, body): return body
+    def f_IsValid(self, thing): return bool(thing)
+    def f_SetActorTickEnabled(self, on): self.ticking = on
+    def f_GetSlotPrimaryItem(self, slot):
+        return "canister" if self.has_canister else None
+    def f_GetNetPowerOutput(self): return -5.0
+    def f_SetEnabled(self, on): self.power_on = on
+    def f_HandleReplicatedData(self, force): pass
+    def f_ExecuteUbergraph_AtmosphericCondenser(self, at):
+        self.original.append(self.pressed)
+
+    def f_AddItem(self, *args):
+        if len(args) == 3:        # asking a canister how much would fit
+            return int(len(self.made) < self.capacity)
+        self.made.append((args[1], args[2]))
+        return args[2]
+
+    def f_SelectFloat(self, a, b, pick): return a if pick else b
+    def f_SelectClass(self, a, b, pick): return a if pick else b
+    def f_BooleanAND(self, a, b): return a and b
+    def f_BooleanOR(self, a, b): return a or b
+    def f_Not_PreBool(self, a): return not a
+    def f_Greater_FloatFloat(self, a, b): return a > b
+    def f_Less_FloatFloat(self, a, b): return a < b
+    def f_GreaterEqual_FloatFloat(self, a, b): return a >= b
+    def f_LessEqual_FloatFloat(self, a, b): return a <= b
+    def f_EqualEqual_FloatFloat(self, a, b): return a == b
+    def f_EqualEqual_IntInt(self, a, b): return a == b
+    def f_EqualEqual_ByteByte(self, a, b): return a == b
+    def f_Add_FloatFloat(self, a, b): return a + b
+    def f_Subtract_FloatFloat(self, a, b): return a - b
+    def f_Multiply_FloatFloat(self, a, b): return a * b
+    def f_Divide_FloatFloat(self, a, b): return a / b if b else 0.0
+    def f_Abs(self, a): return abs(a)
+    def f_FFloor(self, a): return int(a // 1)
+    def f_Conv_IntToFloat(self, a): return float(a)
+    def f_K2_SetTimer(self, *args): pass
+    def f_Conv_IntToByte(self, a): return a
+    def f_Conv_ByteToInt(self, a): return a
+
+
 class InheritedIconTests(unittest.TestCase):
     def test_an_item_without_its_own_icon_inherits_its_parents(self):
         with tempfile.TemporaryDirectory() as tmp:
