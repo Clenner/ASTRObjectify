@@ -166,12 +166,32 @@ class CondenserPlanetEditorTests(unittest.TestCase):
         editor.amount_spins()["Argon"].setValue(0)
         self.assertEqual(sorted(editor.dirty_planets()), ["Atrox"])
 
-    def test_orbital_platform_uses_the_planet_it_orbits(self):
+    def test_the_condenser_screen_only_has_the_planet_amounts(self):
+        window = interface.AOYWindow()
+        self.addCleanup(window.close)
+        seen = []
+
+        def look(dialog):
+            seen.append((len(dialog.findChildren(interface.QTableWidget)),
+                         " ".join(label.text() for label in
+                                  dialog.findChildren(interface.QLabel))))
+
+        window.active_mod = Path("nowhere")
+        with mock.patch.object(interface.QDialog, "exec", look), \
+                mock.patch.object(core, "list_condenser_planets",
+                                  return_value=self.PLANETS):
+            window.edit_station_recipes("Atmospheric Condenser")
+        self.assertEqual(seen[0][0], 1)
+        self.assertNotIn("allowed to produce", seen[0][1])
+
+    def test_orbital_platform_says_it_has_no_gases(self):
         editor = interface.CondenserPlanetEditor(self.PLANETS)
         self.assertFalse(editor.amount_table.isHidden())
         editor.set_planet("Orbital Platform")
         self.assertTrue(editor.amount_table.isHidden())
-        self.assertIn("orbit", editor.note_label.text().lower())
+        note = editor.note_label.text()
+        self.assertIn("no gases", note)
+        self.assertNotIn("orbiting", note)
         self.assertEqual(editor.dirty_planets(), {})
 
 
@@ -388,7 +408,7 @@ class SlotDesignerTests(unittest.TestCase):
         xl = next(shape for shape in core.slot_shapes()
                   if shape["id"] == "t4")
         two = core.merge_slot_shape(
-            core.merge_slot_shape({}, xl, at=[0, 0]), xl, at=[60, 0])
+            core.merge_slot_shape({}, xl, at=[0, 0]), xl, at=[80, 0])
         canvas.strokes = two["strokes"]
         canvas.slotlets = two["slotlets"]
         canvas.fit_view()
@@ -446,14 +466,14 @@ class SlotDesignerTests(unittest.TestCase):
         self.assertTrue(dialog.fits_defined)
         # A second click stamps a second Extra Large shape beside the first.
         QTest.mouseClick(canvas, Qt.LeftButton,
-                         pos=canvas._at([52, 0]).toPoint())
+                         pos=canvas._at([80, 0]).toPoint())
         self.assertEqual(len(canvas.slotlets), 16)
         self.assertEqual(len(canvas.fits[4]), 2)
         self.assertEqual(len(canvas.fits[3]), 4)
         self.assertEqual(len(canvas.fits[2]), 8)
         self.assertEqual(len(canvas.fits[1]), 16)
         data = dialog.slot_data()
-        self.assertEqual(len(data["strokes"]), 8)
+        self.assertEqual(len(data["strokes"]), 14)
         self.assertEqual(len(data["fits"]["t4"]), 2)
         self.assertNotIn("fits", dialog.canvas.shape_data())
         # Still pasting: right-click stops pasting and changes nothing.
@@ -464,6 +484,55 @@ class SlotDesignerTests(unittest.TestCase):
         self.assertFalse(dialog.paste_bar.isVisibleTo(dialog))
         self.assertTrue(dialog.line_btn.isEnabled())
         self.assertEqual(len(canvas.slotlets), 16)
+
+    def xl_canvas(self):
+        dialog = slotdesigner.SlotDesignerDialog(
+            {"name": "XL", "strokes": [], "slotlets": []})
+        self.addCleanup(dialog.deleteLater)
+        dialog.canvas.resize(420, 420)
+        dialog.canvas.start_paste(core.slot_shapes()[-1])
+        dialog.canvas.paste_at([0, 0])
+        dialog.canvas.stop_paste()
+        dialog.canvas.fit_view()
+        return dialog, dialog.canvas
+
+    def test_pasting_shows_only_the_lines_until_you_choose_fits(self):
+        dialog, canvas = self.xl_canvas()
+        with mock.patch.object(canvas, "_paint_fit_group") as spot:
+            canvas.grab()
+            spot.assert_not_called()
+            dialog.choose_fits_size(4)
+            canvas.grab()
+            spot.assert_called()
+
+    def test_one_line_can_be_deleted_at_a_time(self):
+        dialog, canvas = self.xl_canvas()
+        dialog.delete_line_btn.click()
+        # The top left line, with its two slotlets and the fits they made.
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([5, 0]).toPoint())
+        self.assertEqual(len(canvas.strokes), 6)
+        self.assertNotIn([[0, 0], [18, 0]], canvas.strokes)
+        self.assertEqual(len(canvas.slotlets), 6)
+        self.assertEqual(len(canvas.fits[4]), 0)
+        self.assertEqual(len(canvas.fits[2]), 3)
+        # Empty space deletes nothing and draws nothing.
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([30, 5]).toPoint())
+        self.assertEqual(len(canvas.strokes), 6)
+        # A right-click does it too, without picking the button first.
+        dialog.line_btn.click()
+        QTest.mouseClick(canvas, Qt.RightButton,
+                         pos=canvas._at([30, 17]).toPoint())
+        self.assertNotIn([[9, 17], [56, 17]], canvas.strokes)
+        self.assertEqual(len(canvas.slotlets), 6)
+
+    def test_a_line_sharing_a_slotlet_leaves_it_there(self):
+        canvas = slotdesigner.SlotCanvas(
+            [[[0, 0], [4, 0]], [[4, 0], [4, 4]]], [[0, 0], [4, 0]])
+        canvas.resize(360, 360)
+        canvas.delete_line(0)
+        self.assertEqual(canvas.slotlets, [[4, 0]])
 
     def test_paste_menu_lists_own_slot_types_and_switches_modes(self):
         own = [{"id": "twin_port", "name": "Twin Port",
@@ -509,7 +578,7 @@ class SlotDesignerTests(unittest.TestCase):
         shapes = {shape["id"]: shape for shape in core.slot_shapes()}
         two = core.merge_slot_shape(
             core.merge_slot_shape({}, shapes["t4"], at=[0, 0]),
-            shapes["t4"], at=[60, 0])
+            shapes["t4"], at=[80, 0])
         pixmap = slotdesigner.slot_preview_pixmap(
             {"id": "xxl", "name": "XXL", **two})
         self.assertFalse(pixmap.isNull())

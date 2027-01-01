@@ -56,7 +56,8 @@
   catalog, and change how many bytes each one costs to unlock.
 - **Crafting stations** &mdash; add or remove the outputs of the Smelting
   Furnace and Chemistry Lab and edit their recipes, change Soil Centrifuge
-  output ratios, and choose the gases the Atmospheric Condenser can collect.
+  output ratios, and set how much of each gas
+  the Atmospheric Condenser makes on each planet.
   If an output already has a recipe used by another printer or station, AOY
   blocks the add and offers to clear the old recipe so you can enter a new
   one; the replacement applies everywhere that item is craftable.

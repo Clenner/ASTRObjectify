@@ -542,11 +542,10 @@ out of it.</p>
   <li>For the <b>Soil Centrifuge</b>, edit the output list and each
       <b>Ratio</b>. Use <b>+ Add Output</b> or the <b>✕</b> button to add and
       remove outputs.</li>
-  <li>For the <b>Atmospheric Condenser</b>, tick the gases the condenser is
-      allowed to produce. Under <b>How much gas each planet gives</b>, pick a
-      planet and set each gas's <b>Amount</b> in PPU (set it to
+  <li>For the <b>Atmospheric Condenser</b>, pick a planet and
+      set each gas's <b>Amount</b> in PPU (set it to
       <b>Doesn't produce</b> to stop that gas on that planet). The Orbital
-      Platform uses the planet it is orbiting. Then click <b>Save</b>.</li>
+      Platform has no gases. Then click <b>Save</b>.</li>
   <li>Click <b>Save</b>. Every station you changed in the window is saved, not
       just the one that is selected.</li>
 </ol>
@@ -6225,11 +6224,9 @@ class AOYWindow(QMainWindow):
             "output_dirty": {},
             "recipe_edits": {},
             "soil_rows": [],
-            "gas_paths": [],
             "commit": None,
             "output": None,
             "soil_dirty": False,
-            "gas_dirty": False,
             "planet_editor": None,
         }
         choice_cache: dict = {"items": None}
@@ -6677,44 +6674,6 @@ class AOYWindow(QMainWindow):
 
         def build_gas_editor() -> None:
             try:
-                items = core.list_condenser_gases(self.active_mod)
-            except (ValueError, OSError) as exc:
-                host_layout.addWidget(QLabel(str(exc)))
-                return
-            gases = [item for item in items if item.get("is_gas")]
-            host_layout.addWidget(QLabel(
-                "Gases the Atmospheric Condenser is allowed to produce."))
-            table = QTableWidget(0, 2)
-            table.setHorizontalHeaderLabels(["Gas", "Allowed"])
-            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-            table.setColumnWidth(1, 90)
-            table.verticalHeader().setVisible(False)
-            host_layout.addWidget(table, 1)
-            for item in gases:
-                row = table.rowCount()
-                table.insertRow(row)
-                cell = QTableWidgetItem(item.get("display_name")
-                                        or item.get("item_name") or "")
-                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
-                cell.setData(Qt.UserRole, item.get("item_path") or "")
-                cell.setCheckState(Qt.Checked)
-                table.setItem(row, 0, cell)
-
-            initial_gas = {core.normalize_item_path(item.get("item_path"))
-                           for item in gases}
-
-            def commit_gas() -> None:
-                paths = []
-                for row in range(table.rowCount()):
-                    cell = table.item(row, 0)
-                    if cell is not None and cell.checkState() == Qt.Checked:
-                        paths.append(str(cell.data(Qt.UserRole) or ""))
-                state["gas_paths"] = paths
-                chosen = {core.normalize_item_path(path) for path in paths}
-                state["gas_dirty"] = chosen != initial_gas
-
-            try:
                 planets = core.list_condenser_planets(self.active_mod)
             except (ValueError, OSError) as exc:
                 planets = []
@@ -6724,7 +6683,7 @@ class AOYWindow(QMainWindow):
             planet_editor = CondenserPlanetEditor(planets)
             host_layout.addWidget(planet_editor, 1)
             state["planet_editor"] = planet_editor
-            state["commit"] = commit_gas
+            state["commit"] = None
 
         def rebuild(*_args) -> None:
             previous_commit = state.get("commit")
@@ -6778,13 +6737,6 @@ class AOYWindow(QMainWindow):
                         owned.add(core.SOIL_CONVERSION_TABLE)
                     except (ValueError, OSError) as exc:
                         errors.append(f"Soil Centrifuge: {exc}")
-                if state.get("gas_dirty"):
-                    try:
-                        core.set_condenser_gases(
-                            self.active_mod, state.get("gas_paths") or [])
-                        owned.add(core.GAS_CANISTER_ITEMS)
-                    except (ValueError, OSError) as exc:
-                        errors.append(f"Atmospheric Condenser: {exc}")
                 planet_editor = state.get("planet_editor")
                 if planet_editor is not None:
                     for planet_name, amounts in planet_editor.dirty_planets().items():

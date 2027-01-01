@@ -6,7 +6,7 @@ preview beside it shows how the drawn unit repeats along the slot.
 
 The grid has no edge: scroll to zoom out and drag with the middle mouse
 button (or hold Space and drag) to move around, so a slot can be as big as
-needed.  Paste Shape stamps a ready-made slot (Small to Extra Large, or one
+needed.  Paste Shape stamps a ready-made slot (Medium to Extra Large, or one
 of this mod's own slot types) onto the grid; click again to stamp more.
 
 The "Choose where (slot name) fits" button opens a small dropdown where the
@@ -21,8 +21,8 @@ import core
 import theme
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
-                           QPixmap, QPolygonF)
+from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath,
+                           QPainterPathStroker, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -126,6 +126,7 @@ class SlotCanvas(QWidget):
         self.tool = "line"
         self._start = None
         self._drawing = None
+        self._hover = None
         self.zoom = 1.0
         self.pan = QPointF(0.0, 0.0)
         self.paste_shape = None
@@ -140,7 +141,9 @@ class SlotCanvas(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
 
     def set_tool(self, tool: str) -> None:
-        self.tool = "curve" if tool == "curve" else "line"
+        self.tool = tool if tool in ("curve", "delete") else "line"
+        self._hover = None
+        self.update()
 
     def _load_fits(self, fits) -> None:
         """Fill self.fits from saved slot data (already-cleaned or raw)."""
@@ -377,6 +380,39 @@ class SlotCanvas(QWidget):
                 best, best_distance = point, distance
         return best
 
+    def _line_at(self, pos):
+        """Which drawn line is under the mouse (its number), if any."""
+        origin, step = self._origin(), self._step()
+        reach = QPainterPathStroker()
+        reach.setWidth(max(14.0, step * 0.5))
+        for index in reversed(range(len(self.strokes))):
+            path = _smooth_path(self.strokes[index], origin, step)
+            if reach.createStroke(path).contains(pos):
+                return index
+        return None
+
+    def delete_line(self, index: int) -> None:
+        """Delete one line, and its slotlets if no other line needs them."""
+        gone = self.strokes.pop(index)
+        ends = [list(point) for stroke in self.strokes
+                for point in (stroke[0], stroke[-1])]
+        for point in (list(gone[0]), list(gone[-1])):
+            if point in self.slotlets and point not in ends:
+                self.slotlets.remove(point)
+                self._drop_fits_with(point)
+        self._hover = None
+        self.changed.emit()
+        self.update()
+
+    def _delete_at(self, pos) -> None:
+        line = self._line_at(pos)
+        if line is not None:
+            self.delete_line(line)
+            return
+        point = self._slotlet_at(pos)
+        if point is not None:
+            self._toggle_slotlet(point)
+
     def _slotlet_at(self, pos):
         """The drawn slotlet under the mouse, if any."""
         best = None
@@ -476,8 +512,11 @@ class SlotCanvas(QWidget):
             if self.fits_mode is not None:
                 return
             point = self._dead_end_at(pos)
+            line = self._line_at(pos)
             if point is not None:
                 self._toggle_slotlet(point)
+            elif line is not None:
+                self.delete_line(line)
             return
         if event.button() != Qt.LeftButton:
             return
@@ -485,6 +524,9 @@ class SlotCanvas(QWidget):
             point = self._slotlet_at(pos)
             if point is not None:
                 self._click_fit(point)
+            return
+        if self.tool == "delete":
+            self._delete_at(pos)
             return
         point = self._grid_at(pos)
         if point is None:
@@ -504,6 +546,12 @@ class SlotCanvas(QWidget):
         if self.paste_shape is not None:
             self._paste_at = self._grid_at(pos)
             self.update()
+            return
+        if self.tool == "delete" and self.fits_mode is None:
+            line = self._line_at(pos)
+            if line != self._hover:
+                self._hover = line
+                self.update()
             return
         if self._drawing is None:
             return
@@ -604,6 +652,8 @@ class SlotCanvas(QWidget):
 
     def _paint_fits(self, painter: QPainter) -> None:
         active = self.fits_mode
+        if active is None:
+            return                      # Only the drawing itself is shown.
         # The size being chosen is drawn on top of the other sizes.
         order = [tier for tier in core.SLOT_FIT_TIERS
                  if tier != active]
@@ -653,6 +703,9 @@ class SlotCanvas(QWidget):
             painter.setBrush(QColor("#5b7ab0"))
             painter.drawEllipse(self._at((0, 0)), 2.6, 2.6)
         _draw_slot_pattern(painter, self.strokes, self.slotlets, origin, step)
+        if self._hover is not None and self._hover < len(self.strokes):
+            _draw_slot_pattern(painter, [self.strokes[self._hover]], [],
+                               origin, step, color="#ff5a5a")
         self._paint_fits(painter)
         ghost = self._ghost_shape()
         if ghost is not None:
@@ -677,9 +730,11 @@ class SlotCanvas(QWidget):
         elif self.paste_shape is not None:
             words = (f"Click to paste {self.paste_name}. "
                      "Right-click or Esc when done.")
+        elif self.tool == "delete":
+            words = "Click a line to delete it."
         else:
-            words = ("Right-click a dead end for a slotlet. "
-                     "Scroll to zoom.")
+            words = ("Right-click a dead end for a slotlet, or a line to "
+                     "delete it. Scroll to zoom.")
         painter.drawText(QRectF(4, self.height() - 18, self.width() - 8, 16),
                          Qt.AlignHCenter, words)
         painter.end()
@@ -760,7 +815,8 @@ class SlotDesignerDialog(QDialog):
         layout.addLayout(name_row)
         hint = QLabel(
             "Left-drag to draw a straight line or a curved line. Right-click "
-            "a dead end to add or remove a slotlet. Scroll to zoom out, and "
+            "a dead end to add or remove a slotlet, or a line to delete it. "
+            "Scroll to zoom out, and "
             "drag with the middle mouse button to move around. Paste Shape "
             "stamps a ready-made slot onto the grid.")
         hint.setObjectName("detailHint")
@@ -777,9 +833,13 @@ class SlotDesignerDialog(QDialog):
         self.tool_group.setExclusive(True)
         self.tool_group.addButton(self.line_btn)
         self.tool_group.addButton(self.curve_btn)
+        self.delete_line_btn = QPushButton("Delete Line")
+        self.delete_line_btn.setCheckable(True)
+        self.tool_group.addButton(self.delete_line_btn)
         self.clear_btn = QPushButton("Clear")
         tools.addWidget(self.line_btn)
         tools.addWidget(self.curve_btn)
+        tools.addWidget(self.delete_line_btn)
         tools.addSpacing(12)
         tools.addWidget(self.clear_btn)
         tools.addStretch(1)
@@ -859,6 +919,7 @@ class SlotDesignerDialog(QDialog):
 
         self.line_btn.toggled.connect(self._tool_changed)
         self.curve_btn.toggled.connect(self._tool_changed)
+        self.delete_line_btn.toggled.connect(self._tool_changed)
         self.clear_btn.clicked.connect(self.canvas.clear)
         self.canvas.changed.connect(self._sync_preview)
         self.canvas.paste_stopped.connect(self._paste_stopped)
@@ -878,11 +939,18 @@ class SlotDesignerDialog(QDialog):
 
     def set_tool(self, tool: str) -> None:
         self.canvas.set_tool(tool)
-        self.line_btn.setChecked(tool != "curve")
+        self.line_btn.setChecked(tool not in ("curve", "delete"))
         self.curve_btn.setChecked(tool == "curve")
+        self.delete_line_btn.setChecked(tool == "delete")
+
+    def _draw_buttons(self) -> tuple:
+        return (self.line_btn, self.curve_btn, self.delete_line_btn,
+                self.clear_btn)
 
     def _tool_changed(self, _checked=False) -> None:
-        self.canvas.set_tool("curve" if self.curve_btn.isChecked() else "line")
+        self.canvas.set_tool(
+            "curve" if self.curve_btn.isChecked() else
+            "delete" if self.delete_line_btn.isChecked() else "line")
 
     def _slot_name(self) -> str:
         return self.name_edit.text().strip() or "this slot"
@@ -937,7 +1005,7 @@ class SlotDesignerDialog(QDialog):
             self.stop_fits()
         self.active_paste = shape
         self.canvas.start_paste(shape)
-        for button in (self.line_btn, self.curve_btn, self.clear_btn):
+        for button in self._draw_buttons():
             button.setEnabled(False)
         self.paste_bar.setVisible(True)
         self._update_paste_ui()
@@ -955,7 +1023,7 @@ class SlotDesignerDialog(QDialog):
         self.active_paste = None
         self.paste_bar.setVisible(False)
         if self.active_tier is None:
-            for button in (self.line_btn, self.curve_btn, self.clear_btn):
+            for button in self._draw_buttons():
                 button.setEnabled(True)
         self._rebuild_paste_menu()
 
@@ -982,7 +1050,7 @@ class SlotDesignerDialog(QDialog):
         self.active_tier = tier
         self.fits_defined = True
         self.canvas.set_fits_mode(tier)
-        for button in (self.line_btn, self.curve_btn, self.clear_btn):
+        for button in self._draw_buttons():
             button.setEnabled(False)
         self.fits_bar.setVisible(True)
         self._update_fits_ui()
@@ -991,7 +1059,7 @@ class SlotDesignerDialog(QDialog):
     def stop_fits(self) -> None:
         self.active_tier = None
         self.canvas.set_fits_mode(None)
-        for button in (self.line_btn, self.curve_btn, self.clear_btn):
+        for button in self._draw_buttons():
             button.setEnabled(True)
         self.fits_bar.setVisible(False)
         self._rebuild_fits_menu()

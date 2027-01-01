@@ -459,7 +459,7 @@ class SlotTreeTests(unittest.TestCase):
         xl = next(shape for shape in core.slot_shapes()
                   if shape["id"] == "t4")
         one = core.merge_slot_shape({}, xl, at=[0, 0])
-        two = core.merge_slot_shape(one, xl, at=[52, 0])
+        two = core.merge_slot_shape(one, xl, at=[80, 0])
         bp = self.build(two["fits"], two["slotlets"])
         ucs = core._aoytrade_json(
             "bytecode", bp, "UserConstructionScript")["functions"][0]

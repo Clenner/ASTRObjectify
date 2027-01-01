@@ -1964,29 +1964,37 @@ class SlotTypeTests(WorkspaceCase):
             # Every shape survives the designer's cleaning untouched.
             cleaned = core._clean_slot_shape(shape)
             self.assertEqual(cleaned["fits"], shape["fits"])
-            # Outlines are straight edges (two points each), not curves.
-            self.assertEqual(len(shape["strokes"]), 4)
+            # Straight lines have two points; more would draw as a curve.
             self.assertTrue(all(len(stroke) == 2
                                 for stroke in shape["strokes"]))
         by_id = {shape["id"]: shape for shape in shapes}
-        # Medium is a side-by-side pair, Large is a 2 x 2 block and Extra
-        # Large is two 2 x 2 blocks side by side.
-        t2_points = by_id["t2"]["slotlets"]
-        self.assertEqual(len({p[1] for p in t2_points}), 1)
-        self.assertEqual(len({p[0] for p in t2_points}), 2)
-        t3_points = by_id["t3"]["slotlets"]
-        self.assertEqual(len({p[0] for p in t3_points}), 2)
-        self.assertEqual(len({p[1] for p in t3_points}), 2)
-        t4_points = by_id["t4"]["slotlets"]
-        self.assertEqual(len({p[0] for p in t4_points}), 4)
-        self.assertEqual(len({p[1] for p in t4_points}), 2)
-        # Large is a square block; Extra Large is wider (two blocks).
-        t3_bounds = core.slot_shape_bounds(by_id["t3"])
-        t4_bounds = core.slot_shape_bounds(by_id["t4"])
-        self.assertEqual((t3_bounds[2] - t3_bounds[0],
-                          t3_bounds[3] - t3_bounds[1]), (20, 20))
-        self.assertGreater(t4_bounds[2] - t4_bounds[0],
-                           t4_bounds[3] - t4_bounds[1])
+        self.assertEqual(by_id["t2"]["strokes"], [[[0, 0], [18, 0]]])
+        # Large is an H: two Medium lines joined through their middles.
+        self.assertEqual(by_id["t3"]["strokes"], [
+            [[0, 0], [0, 18]], [[34, 0], [34, 18]], [[0, 9], [34, 9]]])
+        # Extra Large is two Large ones on their side, joined the same way.
+        self.assertEqual(len(by_id["t4"]["strokes"]), 7)
+        self.assertIn([[9, 17], [56, 17]], by_id["t4"]["strokes"])
+        for shape in shapes:
+            # Only the slot's own lines: nothing is drawn around them.
+            self.assertEqual(
+                core.slot_shape_bounds(shape),
+                core.slot_shape_bounds({"strokes": [],
+                                        "slotlets": shape["slotlets"]}))
+            ends = [p for stroke in shape["strokes"] for p in stroke]
+            self.assertTrue(all(p in ends for p in shape["slotlets"]))
+
+    def test_pasted_slots_are_as_big_as_the_games_own(self):
+        by_id = {s["id"]: s["slotlets"] for s in core.slot_shapes()}
+        # Measured in ChassisSlot, LargeChassisSlot and XLChassisSlot.
+        size = lambda a, b: math.dist(a, b) * core.SLOT_CELL
+        self.assertAlmostEqual(size(*by_id["t2"]), 145, delta=10)
+        t3, t4 = by_id["t3"], by_id["t4"]
+        self.assertAlmostEqual(size(t3[0], t3[2]), 284, delta=10)
+        self.assertAlmostEqual(size(t4[0], t4[2]), 280, delta=10)
+        self.assertAlmostEqual(size(t4[0], t4[4]), 402, delta=10)
+
+    def test_own_slot_types_can_be_pasted(self):
         own = core.slot_shapes([{
             "id": "twin_port", "name": "Twin Port",
             "strokes": [[[0, 0], [4, 0]]], "slotlets": [[2, 1], [2, 3]]}])
@@ -1999,18 +2007,18 @@ class SlotTypeTests(WorkspaceCase):
         shapes = {shape["id"]: shape for shape in core.slot_shapes()}
         medium = shapes["t2"]
         moved = core.slot_shape_at(medium, 10, 20)
-        self.assertEqual(moved["slotlets"], [[12, 22], [28, 22]])
+        self.assertEqual(moved["slotlets"], [[10, 20], [28, 20]])
         self.assertEqual(moved["strokes"][0][0], [10, 20])
-        self.assertEqual(moved["fits"]["t1"], [[[12, 22]], [[28, 22]]])
-        self.assertEqual(moved["fits"]["t2"], [[[12, 22], [28, 22]]])
+        self.assertEqual(moved["fits"]["t1"], [[[10, 20]], [[28, 20]]])
+        self.assertEqual(moved["fits"]["t2"], [[[10, 20], [28, 20]]])
         # Pasting adds to what is already drawn without removing it.
         base = core.merge_slot_shape(
             {}, {"slotlets": [[2, 2]], "fits": {"t1": [[[2, 2]]]}})
         self.assertEqual(base["slotlets"], [[2, 2]])
         self.assertEqual(len(base["fits"]["t1"]), 1)
         merged = core.merge_slot_shape(base, medium, at=[10, 20])
-        self.assertEqual(merged["slotlets"], [[2, 2], [12, 22], [28, 22]])
-        self.assertEqual(len(merged["strokes"]), 4)
+        self.assertEqual(merged["slotlets"], [[2, 2], [10, 20], [28, 20]])
+        self.assertEqual(len(merged["strokes"]), 1)
         self.assertEqual(len(merged["fits"]["t1"]), 3)
         self.assertEqual(len(merged["fits"]["t2"]), 1)
         # A shape drawn without fit spots pasted onto a plain drawing adds none.
@@ -2021,14 +2029,13 @@ class SlotTypeTests(WorkspaceCase):
         xl = next(shape for shape in core.slot_shapes()
                   if shape["id"] == "t4")
         one = core.merge_slot_shape({}, xl, at=[0, 0])
-        two = core.merge_slot_shape(one, xl, at=[52, 0])
+        two = core.merge_slot_shape(one, xl, at=[80, 0])
         self.assertEqual(len(two["slotlets"]), 16)
         self.assertEqual(len(two["fits"]["t4"]), 2)
         self.assertEqual(len(two["fits"]["t3"]), 4)
         self.assertEqual(len(two["fits"]["t2"]), 8)
         self.assertEqual(len(two["fits"]["t1"]), 16)
-        # Each Extra Large shape has four straight outline edges.
-        self.assertEqual(len(two["strokes"]), 8)
+        self.assertEqual(len(two["strokes"]), 14)
         plan = core.slot_fit_plan(two)
         self.assertEqual((plan["slot_tier"], plan["allowed"]),
                          (5, [1, 2, 3, 4]))
@@ -2036,12 +2043,11 @@ class SlotTypeTests(WorkspaceCase):
         self.assertEqual(len(plan["components"]), 30)
         self.assertTrue(all(plan["tree"]["slots"]))
         spots = [component["location"] for component in plan["components"]]
-        # The two Extra Large middles, side by side.
-        self.assertIn([161.5, 51.0, 3.0], spots)
-        self.assertIn([603.5, 51.0, 3.0], spots)
-        # Each Extra Large middle is the middle of its two Large blocks.
-        self.assertIn([51.0, 51.0, 3.0], spots)
-        self.assertIn([272.0, 51.0, 3.0], spots)
+        # The two Extra Large middles, side by side, and the first one's two
+        # Large middles.
+        for x in (32.5, 112.5, 9, 56):
+            self.assertIn([(x - 4) * core.SLOT_CELL, 13 * core.SLOT_CELL, 3.0],
+                          spots)
         # And the whole XXL slot is saved and loaded back as drawn.
         saved = core.save_slot_type(self.workspace, {
             "name": "XXL", **two}, self.root)

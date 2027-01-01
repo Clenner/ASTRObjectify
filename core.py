@@ -5010,18 +5010,10 @@ def _builtin_slot_shapes() -> list[dict]:
     """The slot shapes that can be pasted, laid out like the real game.
 
     Small (T1) isn't here because it's just a single slotlet drawn with a
-    right-click.  Medium is two slotlets side by side, Large is a 2 x 2
-    block of four, and Extra Large is two Large blocks side by side.  Each
-    one says where every smaller size fits inside it, the same nested way
+    right-click.  The others are only the lines and slotlets you see on the
+    game's platforms, with nothing drawn around them.  Each one says where every smaller size fits inside it, the same nested way
     the game's own slot trees are built.
     """
-    def outline(right, bottom):
-        # Four separate straight edges, because a stroke with more than two
-        # points is drawn as a smooth curve by the designer.
-        corners = [(0, 0), (right, 0), (right, bottom), (0, bottom)]
-        return [[list(corners[index]), list(corners[(index + 1) % 4])]
-                for index in range(4)]
-
     def make(shape_id, name, strokes, slotlets, fits):
         return {"id": shape_id, "name": name, "builtin": True,
                 **_clean_slot_shape({"strokes": strokes,
@@ -5029,32 +5021,31 @@ def _builtin_slot_shapes() -> list[dict]:
 
     shapes = []
     # Small (T1) is just one slotlet, so it isn't a paste shape.
-    # Medium (T2): two slotlets side by side (16 grid squares apart).
-    t2 = [[2, 2], [18, 2]]
-    shapes.append(make("t2", "Medium (T2)", outline(20, 4), t2, {
+    # The distances come from ChassisSlot, LargeChassisSlot and XLChassisSlot.
+    # Medium (T2): two slotlets joined by a line.
+    t2 = [[0, 0], [18, 0]]
+    shapes.append(make("t2", "Medium (T2)", [t2], t2, {
         "t1": [[point] for point in t2], "t2": [t2]}))
-    # Large (T3): four slotlets in a 2 x 2 block; the top and bottom pairs
-    # are Medium spots.
-    top = [[2, 2], [18, 2]]
-    bottom = [[2, 18], [18, 18]]
-    t3 = top + bottom
-    shapes.append(make("t3", "Large (T3)", outline(20, 20), t3, {
+    # Large (T3): an H, two Medium lines joined through their middles.
+    left, right = [[0, 0], [0, 18]], [[34, 0], [34, 18]]
+    t3 = left + right
+    shapes.append(make("t3", "Large (T3)", [left, right, [[0, 9], [34, 9]]],
+                       t3, {
         "t1": [[point] for point in t3],
-        "t2": [top, bottom],
+        "t2": [left, right],
         "t3": [t3]}))
-    # Extra Large (T4): two Large blocks side by side, each made of two
-    # Medium pairs.
-    block1_top = [[2, 2], [18, 2]]
-    block1_bottom = [[2, 18], [18, 18]]
-    block2_top = [[28, 2], [44, 2]]
-    block2_bottom = [[28, 18], [44, 18]]
-    t4 = block1_top + block1_bottom + block2_top + block2_bottom
-    shapes.append(make("t4", "Extra Large (T4)", outline(46, 20), t4, {
+    # Extra Large (T4): two Large ones on their side, joined the same way.
+    lines, pairs, blocks = [], [], []
+    for x in (0, 47):
+        top, bottom = [[x, 0], [x + 18, 0]], [[x, 34], [x + 18, 34]]
+        pairs += [top, bottom]
+        blocks.append(top + bottom)
+        lines += [top, bottom, [[x + 9, 0], [x + 9, 34]]]
+    t4 = blocks[0] + blocks[1]
+    shapes.append(make("t4", "Extra Large (T4)",
+                       lines + [[[9, 17], [56, 17]]], t4, {
         "t1": [[point] for point in t4],
-        "t2": [block1_top, block1_bottom,
-               block2_top, block2_bottom],
-        "t3": [block1_top + block1_bottom, block2_top + block2_bottom],
-        "t4": [t4]}))
+        "t2": pairs, "t3": blocks, "t4": [t4]}))
     return shapes
 
 
@@ -6282,7 +6273,6 @@ STATION_OUTPUT_LISTS = {
     "Chemistry Lab": "Astro/Content/Components_Large/CombinerOutputItemList.uasset",
 }
 SOIL_CONVERSION_TABLE = "Astro/Content/Globals/SoilConversionTable.uasset"
-GAS_CANISTER_ITEMS = "Astro/Content/Items/Canisters/GasCanister_ItemTypes.uasset"
 # Each planet's air is its own blueprint. Density in the file is PPU / 100;
 # 0 means the Atmospheric Condenser makes none of that gas there.
 CONDENSER_PLANETS = (
@@ -6305,11 +6295,11 @@ CONDENSER_PLANETS = (
 CONDENSER_PLANET_ASSETS = dict(CONDENSER_PLANETS)
 CONDENSER_PLANET_RELS = frozenset(CONDENSER_PLANET_ASSETS.values())
 CONDENSER_PPU_MAX = 1000
-# The Orbital Platform has no air file of its own; the game uses the planet
-# it is orbiting. It is listed in the editor so the planet list is complete.
+# The condenser asks the game which planet it is standing on, every frame, and
+# drops its gas when there is none. The Orbital Platform isn't a planet.
 ORBITAL_PLATFORM_NOTE = (
-    "The Orbital Platform has no air of its own. Its Atmospheric Condenser "
-    "uses the planet it is orbiting, so change that planet's amounts.")
+    "The Orbital Platform has no gases. The game only gives gas on planets, "
+    "and AOY can't change that yet.")
 
 
 def _staged_or_game(workspace_path, rel: str,
@@ -6845,41 +6835,6 @@ def set_soil_conversions(workspace_path, rows: list[dict],
         payload_file = Path(fh.name)
     try:
         return _aoytrade_json("soil-set", staged, payload_file)
-    finally:
-        payload_file.unlink(missing_ok=True)
-
-
-def list_condenser_gases(workspace_path=None,
-                         root: str | Path | None = None) -> list[dict]:
-    """Return the Atmospheric Condenser's allowed gas canister items."""
-    source = _staged_or_game(workspace_path, GAS_CANISTER_ITEMS, root)
-    data = _aoytrade_json("station-outputs", source)
-    items = [item for item in data.get("items", []) if isinstance(item, dict)]
-    for item in items:
-        name = str(item.get("item_name") or "")
-        # The canister list also carries horns and LTE item drives; everything
-        # else is a gas (including event gases such as Squasholine).
-        item["is_gas"] = not ("Horn" in name or "ItemDrive" in name)
-    return _resolve_item_names(items, root)
-
-
-def set_condenser_gases(workspace_path, gas_paths,
-                        root: str | Path | None = None) -> dict:
-    """Replace the condenser's gas entries, keeping non-gas entries intact."""
-    current = list_condenser_gases(workspace_path, root)
-    non_gas = [str(item.get("item_path") or "") for item in current
-               if not item.get("is_gas") and item.get("item_path")]
-    paths = non_gas + [str(path) for path in gas_paths if path]
-    stage_game_asset(workspace_path, GAS_CANISTER_ITEMS, root)
-    staged = mod_game_asset(workspace_path, GAS_CANISTER_ITEMS, root)
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as fh:
-        json.dump(paths, fh)
-        payload_file = Path(fh.name)
-    try:
-        return _aoytrade_json("object-array-set", staged, "ItemTypes",
-                              payload_file)
     finally:
         payload_file.unlink(missing_ok=True)
 
