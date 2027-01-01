@@ -1115,6 +1115,11 @@ class AOYWindow(QMainWindow):
         self.view_menu = self.menuBar().addMenu("View")
         self.appearance_action = add_action(
             self.view_menu, "Appearance...", self.edit_appearance)
+        self.light_action = self.view_menu.addAction("Light Mode")
+        self.light_action.setCheckable(True)
+        self.light_action.triggered.connect(self.set_light_mode)
+        self._show_mode()
+        theme.signals.changed.connect(self._show_mode)
         self.view_menu.addSeparator()
         self.sound_action = self._add_switch(
             "Sound Effects", "soundEffects", effects.set_sounds)
@@ -1206,10 +1211,18 @@ class AOYWindow(QMainWindow):
         menu.addActions([action for action in self.file_menu.actions()
                          if action.text().startswith("Locate")])
         menu.addSeparator()
-        menu.addActions([self.appearance_action, self.sound_action,
+        menu.addActions([self.appearance_action, self.light_action,
+                         self.sound_action,
                          self.motion_action,
                          self.fetus_action])
         self.settings_button.setMenu(menu)
+
+    def _show_mode(self) -> None:
+        self.light_action.setChecked(theme.is_light(theme.current()))
+
+    def set_light_mode(self, on: bool) -> None:
+        theme.apply(theme.in_mode(theme.current(), on))
+        self.settings.setValue(theme.SETTING, theme.current().dump())
 
     def edit_appearance(self) -> None:
         appearance.AppearanceDialog(self.settings, self).exec()
@@ -7493,8 +7506,8 @@ class AOYWindow(QMainWindow):
             if path:
                 text += f"  [{path}]"
             item = QListWidgetItem(text)
-            item.setForeground(QColor("#dc2626" if prefix == "Error"
-                                      else "#b45309"))
+            item.setForeground(QColor(theme.tone(
+                "bad" if prefix == "Error" else "warn")))
             issue_list.addItem(item)
         layout.addWidget(issue_list, 1)
 

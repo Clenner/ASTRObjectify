@@ -46,7 +46,10 @@ class AppearanceDialog(QDialog):
         self.preset.addItems([*theme.PRESETS, OWN])
         self.preset.activated.connect(
             lambda _index: self.use_preset(self.preset.currentText()))
-        self._row(grid, 0, "Colours", self.preset)
+        self.mode = QComboBox()
+        self.mode.addItems(["Dark", "Light"])
+        self.mode.activated.connect(lambda index: self.use_mode(index == 1))
+        self._row(grid, 0, "Colours", self.preset, self.mode)
         self._row(grid, 1, "App", *self._color_buttons(APP_COLORS))
         self._row(grid, 2, "Home screen", *self._color_buttons(SKY_COLORS))
 
@@ -135,9 +138,12 @@ class AppearanceDialog(QDialog):
         theme.apply(look)
         self._filling = True
         colors = {name: getattr(look, name) for name in theme.COLORS}
+        light = theme.is_light(look)
+        self.mode.setCurrentIndex(int(light))
         self.preset.setCurrentText(next(
             (title for title, preset in theme.PRESETS.items()
-             if all(getattr(preset, n) == c for n, c in colors.items())), OWN))
+             if all(getattr(theme.in_mode(preset, light), n) == c
+                    for n, c in colors.items())), OWN))
         for name, button in self._swatches.items():
             color = colors[name]
             button.setStyleSheet(
@@ -175,7 +181,11 @@ class AppearanceDialog(QDialog):
     def use_preset(self, title: str) -> None:
         preset = theme.PRESETS.get(title)
         if preset is not None:
+            preset = theme.in_mode(preset, theme.is_light(theme.current()))
             self._change(**{n: getattr(preset, n) for n in theme.COLORS})
+
+    def use_mode(self, light: bool) -> None:
+        self._show(theme.in_mode(theme.current(), light))
 
     def _pick(self, name: str, label: str) -> None:
         before = theme.current()

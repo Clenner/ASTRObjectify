@@ -4,7 +4,7 @@ import json
 import math
 import random
 import time
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from functools import lru_cache
 from pathlib import Path
 from string import Template
@@ -101,9 +101,10 @@ PRESETS = {
                    "#06141c", "#0f3542", "#1f6a70"),
     "Toxic": _preset("#c8e04a", "#171b12", "#2f3a1c", "#f2f6e6",
                      "#0c1209", "#24331a", "#4d5a22"),
-    "Daylight": _preset("#d9701a", "#eef1f6", "#d5def0", "#1c2436",
-                        "#8fb8ea", "#c0d8f4", "#f6dcc6"),
 }
+# Presets with a light mode of their own; the others are turned around.
+LIGHT = {"Default": _preset("#d9701a", "#eef1f6", "#d5def0", "#1c2436",
+                            "#8fb8ea", "#c0d8f4", "#f6dcc6")}
 
 
 # ---- Colour maths ---------------------------------------------------------
@@ -126,6 +127,7 @@ def contrast(first: str, second: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
+@lru_cache(maxsize=256)
 def readable(color: str, back: str, wanted: float = 4.5) -> str:
     """The colour, pushed towards black or white until it can be read."""
     end = max(("#000000", "#ffffff"), key=lambda c: contrast(c, back))
@@ -143,6 +145,49 @@ def _bright(color: str) -> str:
     value = 0.77 if value < 0.6 else 0.55
     return QColor.fromRgbF(*colorsys.hsv_to_rgb(hue, strength * 0.92,
                                                 value)).name()
+
+
+# ---- Light and dark mode --------------------------------------------------
+def is_light(look: Look) -> bool:
+    return _light(look.background) >= 0.2
+
+
+def _turned(color: str) -> str:
+    """The same colour, as light as it was dark. Twice gives it back."""
+    parts = QColor(color).getRgb()[:3]
+    move = 255 - max(parts) - min(parts)
+    return QColor(*(part + move for part in parts)).name()
+
+
+def _colors(look: Look) -> dict:
+    return {name: getattr(look, name) for name in COLORS}
+
+
+def in_mode(look: Look, light: bool) -> Look:
+    """The same look in light or dark mode."""
+    if is_light(look) == light:
+        return look
+    for title, other in LIGHT.items():
+        pair = PRESETS[title], other
+        if _colors(look) == _colors(pair[not light]):
+            return replace(look, **_colors(pair[light]))
+    turned = replace(look, **{name: _turned(color) for name, color
+                              in _colors(look).items() if name != "accent"})
+    if is_light(turned) == light:
+        return turned
+    # A middling grey stays the same when turned around.
+    default = LIGHT["Default"] if light else PRESETS["Default"]
+    return replace(look, **{**_colors(default), "accent": look.accent})
+
+
+def by_mode(dark: str, light: str) -> str:
+    """Whichever of two colours belongs to the mode the app is in."""
+    return light if is_light(_current) else dark
+
+
+def drawn(color: str, back: str = "#ffffff") -> str:
+    """A bright line colour, made darker where light mode needs it."""
+    return readable(color, back, 3) if is_light(_current) else color
 
 
 @lru_cache(maxsize=2)

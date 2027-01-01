@@ -2,6 +2,7 @@
 import textwrap
 from functools import partial
 
+import theme
 from modelview import game_icon
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -159,7 +160,8 @@ class CatalogWindow(QDialog):
 
     def _icon(self, path: str) -> QIcon:
         if path not in self._icons:
-            self._icons[path] = QIcon(game_icon(path))
+            self._icons[path] = QIcon(theme.tinted(game_icon(path),
+                                                    "on_button"))
         return self._icons[path]
 
     def refresh(self) -> None:

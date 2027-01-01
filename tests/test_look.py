@@ -14,6 +14,7 @@ from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 import appearance  # noqa: E402
+import nodegraph  # noqa: E402
 import theme  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -89,7 +90,9 @@ class LookTests(unittest.TestCase):
         self.assertNotIn("$", APP.styleSheet())
 
     def test_words_stay_readable_in_every_preset(self):
-        for name, look in theme.PRESETS.items():
+        looks = [(name, look) for name, dark in theme.PRESETS.items()
+                 for look in (dark, theme.in_mode(dark, True))]
+        for name, look in looks:
             tones = theme.tones(look)
             for front, back in (("text", "bg"), ("text", "button"),
                                 ("dim", "bg"), ("on_accent", "accent"),
@@ -97,6 +100,33 @@ class LookTests(unittest.TestCase):
                 self.assertGreaterEqual(
                     theme.contrast(tones[front], tones[back]), 4.0,
                     (name, front, back))
+
+    def test_every_look_has_a_light_and_a_dark_mode(self):
+        own = theme.Look(accent="#12ab34", background="#203040",
+                         button="#37415a", planet="Atrox")
+        gray = theme.Look(background="#808080")
+        for look in (*theme.PRESETS.values(), own, gray):
+            light = theme.in_mode(look, True)
+            self.assertTrue(theme.is_light(light), look)
+            self.assertFalse(theme.is_light(theme.in_mode(light, False)), look)
+            self.assertEqual(theme.in_mode(light, True), light)
+            self.assertEqual((light.planet, light.spin),
+                             (look.planet, look.spin))
+        for look in (*theme.PRESETS.values(), own):
+            # Going there and back changes nothing.
+            self.assertEqual(
+                theme.in_mode(theme.in_mode(look, True), False), look)
+
+    def test_the_logic_editor_follows_the_mode(self):
+        for light in (False, True):
+            theme.apply(theme.in_mode(theme.Look(), light))
+            editor = nodegraph.NodeGraphDialog(None)
+            back = editor.view.backgroundBrush().color().name()
+            self.assertEqual(theme.contrast(back, "#ffffff") < 2, light)
+            node = editor.view.scene_.items()
+            for port in (i for i in node if isinstance(i, nodegraph.PortItem)):
+                self.assertGreater(
+                    theme.contrast(port.color().name(), back), 2.5)
 
     def test_a_look_survives_saving_and_bad_data(self):
         look = theme.Look(accent="#00ffcc", planet="Atrox", spin=40)
@@ -155,10 +185,23 @@ class AppearanceWindowTests(unittest.TestCase):
     def test_a_preset_keeps_the_chosen_planet(self):
         window = appearance.AppearanceDialog(self.settings)
         window.planet.setCurrentText("Glacio")
-        window.use_preset("Daylight")
+        window.use_preset("Violet")
         self.assertEqual(theme.current().planet, "Glacio")
         self.assertEqual(theme.current().background,
-                         theme.PRESETS["Daylight"].background)
+                         theme.PRESETS["Violet"].background)
+
+    def test_light_mode_can_be_picked_and_stays_for_other_presets(self):
+        window = appearance.AppearanceDialog(self.settings)
+        self.assertEqual(window.mode.currentText(), "Dark")
+        window.use_mode(True)
+        self.assertTrue(theme.is_light(theme.current()))
+        self.assertEqual((window.mode.currentText(),
+                          window.preset.currentText()), ("Light", "Default"))
+        window.use_preset("Violet")
+        self.assertTrue(theme.is_light(theme.current()))
+        self.assertEqual(window.preset.currentText(), "Violet")
+        window.use_mode(False)
+        self.assertEqual(theme.current(), theme.PRESETS["Violet"])
 
 
 if __name__ == "__main__":

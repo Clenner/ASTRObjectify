@@ -1,7 +1,7 @@
 """AOY node graph editor, styled after Unreal Engine's Blueprint editor.
 
 Drag from a pin on the right of a node to a pin on the left of another node.
-White arrow pins carry "do this next" order; coloured round pins carry values
+Arrow pins carry "do this next" order; coloured round pins carry values
 (numbers, true/false, text).  The graph compiles into the JSON body that
 ``AOYTrade bp-add-function`` turns into Kismet bytecode.
 
@@ -229,8 +229,8 @@ HELP = {
         "If",
         "Picks one of two things. While Check is true, whatever is plugged "
         "into True comes out of Any; while it's false, it's whatever is "
-        "plugged into False. They take values or white arrows. An empty side "
-        "gives 0, false or no text, and stops a white arrow."),
+        "plugged into False. They take values or arrows. An empty side "
+        "gives 0, false or no text, and stops a arrow."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "
@@ -238,19 +238,19 @@ HELP = {
     "toggle": (
         "Toggle",
         "A switch. Pick whether it starts on (true) or off (false); each time "
-        "the white arrow reaches it, it flips. Plug 'Is on' into an If to do something only "
+        "the arrow reaches it, it flips. Plug 'Is on' into an If to do something only "
         "while it's on. With Save state, it is remembered when the game is "
         "saved, along with the power your IOs were moving."),
     "lock": (
         "Lock",
         "Holds this item in place so nobody can pick it up. The next time the "
-        "white arrow reaches it, it lets go again. Plug 'Is locked' into an If "
+        "arrow reaches it, it lets go again. Plug 'Is locked' into an If "
         "to show Unlock or Lock on the On Use button. It is remembered when "
         "the game is saved."),
     "io": (
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
-        "follow the white arrows to move Amount per second. Plug a number "
+        "follow the arrows to move Amount per second. Plug a number "
         "into Mode to choose what it does each time it runs: 1 gives power, "
         "2 takes power, anything else turns it off. Three number pins tell "
         "you about the network this item is plugged into: Power generated, "
@@ -301,7 +301,7 @@ HELP = {
         "Old logic node kept for compatibility; use Logic instead."),
     "timer": (
         "Timer",
-        "Runs the white arrow every few seconds while the item is in the "
+        "Runs the arrow every few seconds while the item is in the "
         "world. Type the seconds in the Every box (5 by default), or plug a "
         "number into the Every pin to use that instead."),
     "setvar": (
@@ -319,7 +319,7 @@ HELP = {
         "Change Attribute",
         "Changes what this item is called or what its tooltip says while "
         "the game is running. Pick Title, Description or Subtitle in the "
-        "dropdown and type the new words in the box. The white arrow carries "
+        "dropdown and type the new words in the box. The arrow carries "
         "on afterwards, so you can chain several changes together."),
     "list_count": (
         "Count Items",
@@ -341,7 +341,7 @@ CONTROLS_HELP = (
     "<b>Zoom:</b> mouse wheel, or - and =.<br>"
     "<b>Pick several nodes:</b> drag on empty space.<br>"
     "<b>Undo / redo:</b> Ctrl+Z / Ctrl+Y.<br><br>"
-    "<b>White arrows</b> say what happens next.<br>"
+    "<b>Arrows</b> say what happens next.<br>"
     "<b>Colored dots</b> carry something: green = number, red = true/false, "
     "pink = text, yellow = key, orange = item, blue = list of items. Dots "
     "of the same color go together. <b>Any</b> takes everything.")
@@ -497,7 +497,8 @@ class PortItem(QGraphicsItem):
 
     def color(self):
         kind = self.node.pin_kind(self)
-        return QColor(PIN_COLORS.get(kind, PIN_COLORS["dynamic"]))
+        return QColor(theme.drawn(PIN_COLORS.get(kind, PIN_COLORS["dynamic"]),
+                                  "#f3f5f9"))
 
     def boundingRect(self):
         r = 10.0
@@ -518,11 +519,14 @@ class PortItem(QGraphicsItem):
             path.closeSubpath()
             painter.setPen(QPen(QColor("#15171c"), 1.4))
             if connected:
-                painter.setBrush(QBrush(QColor("#ffffff")))
+                painter.setBrush(QBrush(QColor(
+                    theme.by_mode("#ffffff", "#2b3346"))))
             elif self.hover:
-                painter.setBrush(QBrush(QColor("#d0d6e2")))
+                painter.setBrush(QBrush(QColor(
+                    theme.by_mode("#d0d6e2", "#6b778f"))))
             else:
-                painter.setBrush(QBrush(QColor("#3a3f4b")))
+                painter.setBrush(QBrush(QColor(
+                    theme.by_mode("#3a3f4b", "#cdd4e0"))))
             painter.drawPath(path)
         else:
             painter.setPen(QPen(QColor("#15171c"), 1.4))
@@ -531,7 +535,8 @@ class PortItem(QGraphicsItem):
             elif self.hover:
                 painter.setBrush(QBrush(color.lighter(130)))
             else:
-                painter.setBrush(QBrush(QColor("#232731")))
+                painter.setBrush(QBrush(QColor(
+                    theme.by_mode("#232731", "#ffffff"))))
             painter.drawEllipse(QPointF(0, 0), PORT_R, PORT_R)
             if not connected:
                 painter.setPen(QPen(color, 1.8))
@@ -568,7 +573,8 @@ class EdgeItem(QGraphicsPathItem):
         color = self.source.color()
         pen = QPen(color, 3.0, Qt.SolidLine, Qt.RoundCap)
         if self.source.is_exec:
-            pen = QPen(QColor("#e8eaf0"), 3.2, Qt.SolidLine, Qt.RoundCap)
+            pen = QPen(QColor(theme.by_mode("#e8eaf0", "#3a4560")), 3.2,
+                       Qt.SolidLine, Qt.RoundCap)
         self.setPen(pen)
         a = self.source.scene_center()
         b = self.target.scene_center()
@@ -718,7 +724,13 @@ class NodeItem(QGraphicsObject):
         return self.controls_top + row * CONTROL_STEP
 
     def _add_control(self, scene, widget, x, y, width):
-        widget.setStyleSheet(self.CONTROL_STYLE)
+        style = self.CONTROL_STYLE
+        for dark, light in (("#101d38", "#f3f6fb"), ("#eef1f7", "#1c2436"),
+                            ("#2b3f68", "#b4c0d6"), ("#ffd166", "#8a4a08"),
+                            ("#4a5570", "#a3adbf"), ("#1f2c49", "#d9dfea"),
+                            ("#cfd5e2", "#3a4560")):
+            style = style.replace(dark, theme.by_mode(dark, light))
+        widget.setStyleSheet(style)
         widget.setFixedWidth(int(width))
         widget.setFixedHeight(23)
         proxy = scene.addWidget(widget)
@@ -1362,8 +1374,9 @@ class NodeItem(QGraphicsObject):
         painter.setBrush(QColor(0, 0, 0, 95))
         painter.drawRoundedRect(rect.translated(3, 4), 9, 9)
         # body
-        painter.setBrush(QColor("#1e2129"))
-        border = QColor("#ffb347") if selected else QColor("#0f1014")
+        painter.setBrush(QColor(theme.by_mode("#1e2129", "#ffffff")))
+        border = QColor(theme.by_mode("#ffb347", "#d9701a") if selected
+                        else theme.by_mode("#0f1014", "#b4bccb"))
         painter.setPen(QPen(border, 2.4 if selected else 1.4))
         painter.drawRoundedRect(rect, 8, 8)
         # header (rounded top, square bottom)
@@ -1399,7 +1412,8 @@ class NodeItem(QGraphicsObject):
             y = self.port_top + port.index * ROW_H
             label_rect = QRectF(14 if port.is_input else NODE_W - 190,
                                 y, 176, ROW_H)
-            painter.setPen(QPen(QColor("#cfd5e2")))
+            painter.setPen(QPen(QColor(
+                theme.by_mode("#cfd5e2", "#3a4560"))))
             align = (Qt.AlignVCenter | Qt.AlignLeft if port.is_input
                      else Qt.AlignVCenter | Qt.AlignRight)
             painter.drawText(label_rect, align, port.label)
@@ -1443,7 +1457,8 @@ class NodeView(QGraphicsView):
         self.setScene(self.scene_)
         self.setRenderHint(QPainter.Antialiasing)
         self.setDragMode(QGraphicsView.NoDrag)
-        self.setBackgroundBrush(QBrush(QColor("#1a1c22")))
+        self.setBackgroundBrush(QBrush(QColor(
+            theme.by_mode("#1a1c22", "#f3f5f9"))))
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self._drag_port = None
         self._rubber = None
@@ -1454,7 +1469,8 @@ class NodeView(QGraphicsView):
 
     def drawBackground(self, painter, rect):
         super().drawBackground(painter, rect)
-        painter.setPen(QPen(QColor("#23262f"), 1))
+        painter.setPen(QPen(QColor(
+            theme.by_mode("#23262f", "#dfe4ed")), 1))
         step = 28
         left = int(rect.left()) - (int(rect.left()) % step)
         top = int(rect.top()) - (int(rect.top()) % step)
@@ -1600,8 +1616,8 @@ class NodeView(QGraphicsView):
                     and item.node is not source.node:
                 if not connect(source, item):
                     self.owner.show_status(
-                        "Those two pins don't fit together. White arrow pins "
-                        "go to white arrow pins, Key pins to Key pins, and "
+                        "Those two pins don't fit together. Arrow pins "
+                        "go to arrow pins, Key pins to Key pins, and "
                         "other values to values.")
                 else:
                     self.owner.show_status("")
@@ -1619,9 +1635,11 @@ class NodeView(QGraphicsView):
             node = node.parentItem()
         menu = QMenu(self)
         menu.setStyleSheet(
-            "QMenu { background:#151820; color:#eef1f7; border:1px solid #33405a; }"
+            f"QMenu {{ background:{theme.tone('panel')};"
+            f" color:{theme.tone('text')};"
+            f" border:1px solid {theme.tone('button_edge')}; }}"
             " QMenu::item { padding:6px 18px; }"
-            " QMenu::item:selected { background:#1b2e52; }")
+            f" QMenu::item:selected {{ background:{theme.tone('picked')}; }}")
         while item is not None and not isinstance(item, (PortItem, EdgeItem)):
             item = item.parentItem()
         wires = [item] if isinstance(item, EdgeItem) else (
@@ -1800,8 +1818,9 @@ class NodeGraphDialog(QDialog):
         self.help.setWordWrap(True)
         self.help.setMinimumHeight(46)
         self.help.setStyleSheet(
-            "background:#141821; border:1px solid #2b3a5a;"
-            " border-radius:6px; padding:8px; color:#dbe4f5;")
+            f"background:{theme.tone('field')};"
+            f" border:1px solid {theme.tone('edge')};"
+            f" border-radius:6px; padding:8px; color:{theme.tone('text')};")
         layout.addWidget(self.help)
         self.view.scene_.selectionChanged.connect(self._selection_changed)
 

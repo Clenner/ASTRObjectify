@@ -644,7 +644,8 @@ class SlotCanvas(QWidget):
     def _paint_fit_group(self, painter: QPainter, group, tier: int,
                          active: bool, off: bool = False) -> None:
         cell = self._step()
-        color = QColor("#ff5a5a" if off else core.SLOT_FIT_COLORS[tier])
+        color = QColor(theme.drawn(
+            "#ff5a5a" if off else core.SLOT_FIT_COLORS[tier]))
         pen = QPen(color, 2.4 if active else 1.6,
                    Qt.SolidLine if active else Qt.DashLine)
         if not active:
@@ -708,7 +709,7 @@ class SlotCanvas(QWidget):
                 self._paint_fit_group(painter, group, tier, tier == active)
         if active is not None and self._pending:
             cell = self._step()
-            color = QColor("#ffd166")
+            color = QColor(theme.drawn("#ffd166"))
             centers = [self._at(point) for point in self._pending]
             pen = QPen(color, 2.4)
             painter.setPen(pen)
@@ -728,15 +729,15 @@ class SlotCanvas(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#101d38"))
-        painter.setPen(QPen(QColor("#2b3f68"), 1.5))
+        painter.fillRect(self.rect(), QColor(theme.by_mode("#101d38", "#f6f8fc")))
+        painter.setPen(QPen(QColor(theme.by_mode("#2b3f68", "#b4c0d6")), 1.5))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
         step = self._step()
         origin = self._origin()
         if step >= 3.0:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#33476f"))
+            painter.setBrush(QColor(theme.by_mode("#33476f", "#b9c4d8")))
             left = math.floor((0.0 - origin.x()) / step)
             right = math.ceil((self.width() - origin.x()) / step)
             top = math.floor((0.0 - origin.y()) / step)
@@ -744,21 +745,22 @@ class SlotCanvas(QWidget):
             for gx in range(left, right + 1):
                 for gy in range(top, bottom + 1):
                     painter.drawEllipse(self._at((gx, gy)), 1.8, 1.8)
-            painter.setBrush(QColor("#5b7ab0"))
+            painter.setBrush(QColor(theme.by_mode("#5b7ab0", "#6f86ae")))
             painter.drawEllipse(self._at((0, 0)), 2.6, 2.6)
-        _draw_slot_pattern(painter, self.strokes, self.slotlets, origin, step)
+        _draw_slot_pattern(painter, self.strokes, self.slotlets, origin, step,
+                           color=theme.drawn("#7fd6ff"))
         if self._hover is not None and self._hover < len(self.strokes):
             _draw_slot_pattern(painter, [self.strokes[self._hover]], [],
-                               origin, step, color="#ff5a5a")
+                               origin, step, color=theme.drawn("#ff5a5a"))
         self._paint_fits(painter)
         ghost = self._ghost_shape()
         if ghost is not None:
             _draw_slot_pattern(painter, ghost["strokes"], ghost["slotlets"],
-                               origin, step, color="#8fe3a8")
+                               origin, step, color=theme.drawn("#8fe3a8"))
         if self._drawing:
             _draw_slot_pattern(painter, [self._drawing], [], origin, step,
-                               color="#ffd166")
-        painter.setPen(QPen(QColor("#8ea2c6")))
+                               color=theme.drawn("#ffd166"))
+        painter.setPen(QPen(QColor(theme.by_mode("#8ea2c6", "#56627a"))))
         painter.setFont(QFont("Segoe UI", 8))
         painter.drawText(QRectF(4, self.height() - 18, self.width() - 8, 16),
                          Qt.AlignHCenter, self.help_words())
@@ -812,8 +814,8 @@ class SlotPreview(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#0c1528"))
-        painter.setPen(QPen(QColor("#2b3f68"), 1.5))
+        painter.fillRect(self.rect(), QColor(theme.by_mode("#0c1528", "#f6f8fc")))
+        painter.setPen(QPen(QColor(theme.by_mode("#2b3f68", "#b4c0d6")), 1.5))
         painter.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
         bounds = core.slot_shape_bounds({"strokes": self.strokes,
                                          "slotlets": self.slotlets})
@@ -834,7 +836,8 @@ class SlotPreview(QWidget):
             origin = QPointF(cx - mid_x * cell, cy - mid_y * cell)
             _draw_slot_pattern(painter, self.strokes, self.slotlets,
                                origin, cell,
-                               color="#7fd6ff" if copy != 1 else "#a9e6ff")
+                               color=theme.drawn(
+                                   "#7fd6ff" if copy != 1 else "#a9e6ff"))
         painter.end()
 
 

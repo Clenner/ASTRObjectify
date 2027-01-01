@@ -205,6 +205,10 @@ AstroModLoader Classic.
 **View &rarr; Fetus Mode** shows extra lines that explain things. It starts on;
 turn it off once you know your stuff. Warnings always stay.
 
+**View &rarr; Light Mode** swaps between light and dark. It works with every
+colour preset and with your own colours, and is also in **Settings** on the home
+screen. Model and icon previews stay dark, so white icons can be seen.
+
 **View &rarr; Appearance...** changes the app's look: colour presets or your own
 colours, which planet turns on the home screen and how fast (or the Megatech Orbital
 Platform, with a planet of your choice behind it), stars, or a
