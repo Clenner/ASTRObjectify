@@ -708,7 +708,8 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       <b>None</b> to leave the model as big as it is made and keep the item out
       of the game's own slots. If you
       made your own slots, each one has a checkbox: untick it to keep the item
-      out of that slot. <b>Edit Slot</b> and <b>Delete Slot</b> are next to it.
+      out of that slot. <b>Edit Slot</b> and <b>Delete Slot</b> are next to it, and in the
+      <b>Advanced</b> menu.
       After changing a slot, use <b>Edit &rarr; Rebuild All</b>. Turn off <b>Can be picked up</b> if nobody should be able
       to grab it with the cursor. The small text under the name in the game is
       yours to write as well.</li>
@@ -1021,6 +1022,12 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_FileDialogContentsView)
         add_action(self.advanced_menu, "Add Slot Type...",
                    self.add_slot_type, QStyle.SP_FileDialogNewFolder)
+        self.edit_slot_menu = self.advanced_menu.addMenu("Edit Slot")
+        self.delete_slot_menu = self.advanced_menu.addMenu("Delete Slot")
+        self.edit_slot_menu.setIcon(
+            style.standardIcon(QStyle.SP_FileDialogContentsView))
+        self.delete_slot_menu.setIcon(style.standardIcon(QStyle.SP_TrashIcon))
+        self.advanced_menu.aboutToShow.connect(self._list_slots_in_menu)
         add_action(self.advanced_menu, "Render All Previews",
                    self.render_all_previews, QStyle.SP_BrowserReload)
 
@@ -5732,6 +5739,20 @@ class AOYWindow(QMainWindow):
             QMessageBox.information(
                 self, "Render All Previews",
                 f"All {rendered} game pictures are ready.")
+
+    def _list_slots_in_menu(self) -> None:
+        """Put this mod's slots under Edit Slot and Delete Slot."""
+        slots = core.list_slot_types(self.active_mod) if self.active_mod else []
+        for menu, name in ((self.edit_slot_menu, "edit_slot_type"),
+                           (self.delete_slot_menu, "delete_slot_type")):
+            menu.clear()
+            menu.menuAction().setEnabled(bool(slots))
+            for slot in slots:
+                # A single & would underline the letter after it.
+                action = menu.addAction(slot["name"].replace("&", "&&"))
+                action.triggered.connect(
+                    lambda _checked=False, n=name, i=slot["id"]:
+                        getattr(self, n)(i))
 
     def add_slot_type(self) -> None:
         """Design a new custom slot type for this mod's item IOs."""

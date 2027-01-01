@@ -1789,6 +1789,28 @@ class WindowTests(unittest.TestCase):
                          "Socket")
         self.assertIn("Socket", [tile.heading for tile in self.window.tiles])
 
+    def test_slots_can_be_edited_and_deleted_from_the_advanced_menu(self):
+        self.window.open_mod_workspace(self.workspace)
+        menu = self.window.advanced_menu
+        menu.aboutToShow.emit()
+        found = {action.text(): action for action in menu.actions()}
+        for name in ("Edit Slot", "Delete Slot"):
+            self.assertFalse(found[name].isEnabled())
+        for name in ("Twin", "Nuts & Bolts"):
+            core.save_slot_type(self.workspace, {"name": name,
+                                                 "slotlets": [[1, 1]]})
+        menu.aboutToShow.emit()
+        menu.aboutToShow.emit()
+        for name, method in (("Edit Slot", "edit_slot_type"),
+                             ("Delete Slot", "delete_slot_type")):
+            self.assertTrue(found[name].isEnabled())
+            slots = found[name].menu().actions()
+            self.assertEqual([slot.text() for slot in slots],
+                             ["Twin", "Nuts && Bolts"])
+            with mock.patch.object(self.window, method) as called:
+                slots[1].trigger()
+            called.assert_called_once_with("nuts_bolts")
+
     def test_deleting_a_slot_from_an_item_asks_first(self):
         self.window.open_mod_workspace(self.workspace)
         core.save_slot_type(self.workspace, {"name": "Twin",
