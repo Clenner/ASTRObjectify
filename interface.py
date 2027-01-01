@@ -793,7 +793,7 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       cables connect them to the power network. Click <b>IO</b> then
       <b>Edit IO</b> and click a socket to change its number.
       In <b>Logic</b>, drag from a right-side pin to a left-side pin to
-      connect nodes: white arrow pins are the order actions happen in, and
+      connect nodes: arrow pins are the order actions happen in, and
       coloured round pins are values. Start from <b>On Use</b> (when the player
       uses the item), <b>On Tick</b> (every frame; its <b>dt</b> pin gives
       seconds since the last frame) or <b>Timer</b> (runs the nodes after it
@@ -838,7 +838,7 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       <b>Ctrl+Y</b> redoes.
       <b>If</b> picks one of two things: while its <b>Check</b> is true, it
       passes on what is plugged into <b>True</b>, otherwise what is plugged
-      into <b>False</b>. They take values or white arrows, and two Texts can
+      into <b>False</b>. They take values or arrows, and two Texts can
       switch the word on <b>On Use</b> while playing.
       <b>Toggle</b> is a switch: it flips between on and off each time it
       runs, and an <b>If</b> can check it. Its box says how it starts.

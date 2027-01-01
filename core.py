@@ -9427,7 +9427,7 @@ NODE_TITLES = {
 CHANGE_ATTRIBUTES = ("title", "description", "subtitle")
 
 PORT_TITLES = {
-    "exec": "the white arrow pin",
+    "exec": "the arrow pin",
     "cond": "its Check pin. Plug in something true/false, like a Compare",
     "true": "its True or False pin",
     "amount": "its Amount pin. Plug in a Value set to a number",
@@ -9651,7 +9651,7 @@ def power_links(graph: dict | None, ios) -> set[str]:
 def logic_edges(graph: dict) -> list:
     """The graph's wires, with those from older versions brought up to date.
 
-    An If once had white arrow pins, then a single Any input; both are its
+    An If once had arrow pins, then a single Any input; both are its
     True input now. Several Ifs could share one value pin, where the topmost
     true one won: they become a chain through their False inputs.
     """
@@ -9873,8 +9873,8 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                 "since last frame' (dt) pin, and On Use gives no values.")
         if str(_port) == "exec":
             raise ValueError(
-                "A white arrow is plugged into a value pin through an If. "
-                "White arrows can only lead to other white arrow pins.")
+                "An arrow is plugged into a value pin through an If. "
+                "Arrows can only lead to other arrow pins.")
         if kind == "constant":
             return _constant(node)
         if kind == "if":
@@ -10002,7 +10002,7 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                     "type": "bool", "operand": operand}
         raise ValueError(
             f"The {title_of(node)} node does not give a value, so it can't "
-            "be plugged into a value pin. Use the white arrow pins for "
+            "be plugged into a value pin. Use the arrow pins for "
             "actions instead.")
 
     def if_condition(node_id):
@@ -10079,7 +10079,7 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             node_id = ref[0]
             if node_id in visited:
                 raise ValueError(
-                    "The white arrow wires go in a loop. Remove one of them.")
+                    "The arrow wires go in a loop. Remove one of them.")
             visited.add(node_id)
             step, stop = exec_step(ref, depth, visited)
             ops += step
@@ -10163,7 +10163,7 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             return [], False
         raise ValueError(
             f"The {title_of(node)} node is not an action, so it can't be "
-            "chained after the white arrow pin. Plug value nodes into "
+            "chained after the arrow pin. Plug value nodes into "
             "value pins (like an If's condition) instead.")
 
     def timer_seconds(node):

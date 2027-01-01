@@ -230,7 +230,7 @@ HELP = {
         "Picks one of two things. While Check is true, whatever is plugged "
         "into True comes out of Any; while it's false, it's whatever is "
         "plugged into False. They take values or arrows. An empty side "
-        "gives 0, false or no text, and stops a arrow."),
+        "gives 0, false or no text, and stops an arrow."),
     "destroy": (
         "Destroy Item",
         "Deletes this item from the world. Usually put it after an If so it "

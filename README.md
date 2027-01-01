@@ -98,7 +98,7 @@
   the IOs you pick, and the slot the item sits on, so power flows between them; anything not
   linked stays disconnected), **If** (passes
   on its **True** or its **False** input, whichever its true/false says; works
-  for values, white arrows and the On Use text), **Compare**,
+  for values, arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,
   true/false or a game item) and **Destroy Item**. Drag on empty space to box
   select nodes; Ctrl+Z undoes and Ctrl+Y redoes. A cable-plug IO moves
