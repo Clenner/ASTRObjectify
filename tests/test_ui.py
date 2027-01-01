@@ -1564,6 +1564,31 @@ class ModelCanvasTests(unittest.TestCase):
         painter.end()
         self.assertEqual(painted, ["3"])
 
+    def test_an_item_without_logic_can_be_saved(self):
+        def saved(change, graph=None):
+            editor = features.FeaturesDialog("", graph)
+            self.addCleanup(editor.deleteLater)
+            change(editor.node_editor)
+            with mock.patch.object(features.QMessageBox, "warning") as warn:
+                editor._accept()
+            return editor, warn.called
+
+        def empty(nodes):
+            for node in list(nodes._nodes.values()):
+                nodes.delete_node(node)
+
+        # Nothing at all, and the On Use every new item starts with.
+        for change in (empty, lambda nodes: None):
+            editor, warned = saved(change)
+            self.assertFalse(warned)
+            self.assertEqual(editor.result(), QDialog.Accepted)
+            self.assertIsNone(editor.graph)
+        # Nodes that never start running still need a word about it.
+        editor, warned = saved(lambda nodes: (
+            empty(nodes), nodes._add("destroy", 0, 0)))
+        self.assertTrue(warned)
+        self.assertEqual(editor.result(), QDialog.Rejected)
+
     def test_a_custom_slot_pad_shows_its_own_drawing(self):
         canvas = features.ModelCanvas()
         canvas.slot_types = [

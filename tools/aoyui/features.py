@@ -955,6 +955,12 @@ class FeaturesDialog(QDialog):
 
     def _accept(self):
         graph = self.node_editor.to_graph()
+        kinds = [(node["kind"], node.get("event")) for node in graph["nodes"]]
+        if kinds in ([], [("event", "use")]):
+            # Empty, or only the On Use that is there to start with.
+            self.graph = None
+            self.accept()
+            return
         ios = [io for io in self.canvas.io_summaries() if io["id"]]
         try:
             compile_graph(graph, ios)
