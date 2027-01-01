@@ -449,6 +449,17 @@ class SlotTreeTests(unittest.TestCase):
                  and row["table"].startswith("AOYPos")}
         self.assertEqual(len(spots), 7)
 
+    def test_the_cursor_can_hit_a_drawn_slot(self):
+        bp = self.build({"t1": [[[1, 1]], [[7, 1]]]}, [[1, 1], [7, 1]])
+        parts, links, _exports = core._read_parts(bp)
+        node = next(part for part in parts.values()
+                    if part.get("InternalVariableName") == "Collision")
+        self.assertEqual(links[str(node["ComponentClass"])],
+                         "/Script/Engine/BoxComponent")
+        size = [float(v) * 32 for v in
+                parts["Collision_GEN_VARIABLE"]["RelativeScale3D"].split(",")]
+        self.assertEqual(size, [34.0, 8.5, 30.0])
+
     def test_only_the_chosen_item_sizes_can_fit(self):
         points = [[1, 1], [7, 1]]
         bp = self.build({"t2": [[[1, 1], [7, 1]]]}, points)

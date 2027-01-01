@@ -1014,7 +1014,7 @@ class KitBuildTests(WorkspaceCase):
                 mock.patch.object(core, "fill_mesh_materials") as fill:
             core._add_slot_visual(self.root, bp, "/Game/Mods/AOY/Mod",
                                   "AOYSlot_twin", self.root)
-        part, = asked["bp-add-components"]["components"]
+        part, _touch = asked["bp-add-components"]["components"]
         self.assertEqual((part["name"], part["class"], part["parent"],
                           part["native"]),
                          ("Visible Mesh", "/Script/Engine/StaticMeshComponent",
@@ -2596,7 +2596,22 @@ class SlotTypeTests(WorkspaceCase):
                          ["bp-add-components", "bp-slot-tree"])
         parts = asked[0][1]["components"]
         self.assertEqual(parts[0]["name"], "Visible Mesh")
-        spot_parts = {part["name"]: part for part in parts[1:]}
+        # Like the game's slots: the box the cursor hits, around the whole pad.
+        box = parts[1]
+        self.assertEqual((box["name"], box["class"]),
+                         ("Collision", "/Script/Engine/BoxComponent"))
+        size = {prop["name"]: prop["value"] for prop in box["props"]}
+        pad = [[float(word) for word in line.split()[1:]]
+               for line in core.slot_mesh_obj(entry).splitlines()
+               if line.startswith("v ")]
+        for axis in (0, 1):
+            self.assertAlmostEqual(
+                size["RelativeScale3D"][axis] * 32,
+                (max(p[axis] for p in pad) - min(p[axis] for p in pad)) / 2)
+        reach = size["RelativeScale3D"][2] * 32
+        self.assertLess(size["RelativeLocation"][2] - reach, 3)
+        self.assertGreater(size["RelativeLocation"][2] + reach, 50)
+        spot_parts = {part["name"]: part for part in parts[2:]}
         self.assertEqual(len(spot_parts), 7)
         self.assertTrue(all(part["class"] == "/Script/Engine/SceneComponent"
                             and part["variable"] is True

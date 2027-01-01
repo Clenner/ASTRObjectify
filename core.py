@@ -5777,6 +5777,13 @@ def _slot_middle(shape) -> tuple[float, float]:
     return (x0 + x1) / 2.0, (y0 + y1) / 2.0
 
 
+def _slot_touch_scale(entry) -> tuple[float, float]:
+    """How much wider than Unreal's 64 unit box a drawn slot's pad is."""
+    x0, y0, x1, y1 = (slot_shape_bounds(entry or {})
+                      or (-1, -1, SLOT_GRID + 1, SLOT_GRID + 1))
+    return ((x1 - x0 + 2) * SLOT_CELL / 64, (y1 - y0 + 2) * SLOT_CELL / 64)
+
+
 def _slot_world(point, middle) -> tuple[float, float]:
     """A design grid point in the slot blueprint's own space."""
     return ((float(point[0]) - middle[0]) * SLOT_CELL,
@@ -8849,6 +8856,19 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
             {"name": "RelativeLocation", "type": "vector",
              "value": [0.0, 0.0, 0.0]},
             {"name": "BodyInstance", "type": "no_collision", "value": True},
+        ]},
+        {
+        # What the cursor hits. Without it nothing can be put on the slot, so
+        # every slot of the game has one: as wide as the slot, and this high.
+        "name": "Collision",
+        "class": "/Script/Engine/BoxComponent",
+        "parent": "DefaultSceneRoot",
+        "native": False,
+        "props": [
+            {"name": "RelativeLocation", "type": "vector",
+             "value": [0.0, 0.0, 28.0]},
+            {"name": "RelativeScale3D", "type": "vector",
+             "value": [*_slot_touch_scale(entry), 30.0 / 32]},
         ]}]
     for spot in (plan or {}).get("components") or []:
         parts.append({
