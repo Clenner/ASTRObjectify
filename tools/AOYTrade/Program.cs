@@ -1440,6 +1440,226 @@ if (command == "soil-set")
     return 0;
 }
 
+if (command == "atmosphere-get")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade atmosphere-get <planet.uasset>");
+        return 2;
+    }
+    UAsset planetAsset;
+    try { planetAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    var resources = new List<object>();
+    foreach (var exp in planetAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is not ArrayPropertyData arr
+                || arr.Name.ToString() != "AtmosphericResources") continue;
+            foreach (var el in arr.Value.OfType<StructPropertyData>())
+            {
+                int itemRef = 0;
+                float density = 0;
+                foreach (var field in el.Value)
+                {
+                    if (field.Name.ToString() == "ResourceItemType"
+                        && field is ObjectPropertyData op)
+                        itemRef = op.Value.Index;
+                    else if (field.Name.ToString() == "Density"
+                             && field is FloatPropertyData fp)
+                        density = fp.Value;
+                }
+                resources.Add(new
+                {
+                    item_ref = itemRef,
+                    item_name = ImportName(planetAsset, itemRef),
+                    item_path = ImportObjectPath(planetAsset, itemRef),
+                    density,
+                });
+            }
+            break;
+        }
+        if (resources.Count > 0) break;
+    }
+    if (resources.Count == 0)
+    {
+        Console.Error.WriteLine("No AtmosphericResources array found.");
+        return 4;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, resources,
+    }));
+    return 0;
+}
+
+if (command == "atmosphere-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine("Usage: AOYTrade atmosphere-set <planet.uasset> <rows.json>");
+        return 2;
+    }
+    System.Text.Json.JsonDocument doc;
+    try { doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(args[2])); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Could not read rows: {ex.Message}");
+        return 2;
+    }
+    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+    {
+        Console.Error.WriteLine("Rows must be a JSON array of { path, density }.");
+        return 2;
+    }
+    UAsset planetAsset;
+    try { planetAsset = new UAsset(path, EngineVersion.VER_UE4_27); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Load failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    ArrayPropertyData? airArr = null;
+    foreach (var exp in planetAsset.Exports.OfType<NormalExport>())
+    {
+        if (exp.Data == null) continue;
+        foreach (var prop in exp.Data)
+        {
+            if (prop is ArrayPropertyData arr
+                && arr.Name.ToString() == "AtmosphericResources")
+            {
+                airArr = arr;
+                break;
+            }
+        }
+        if (airArr != null) break;
+    }
+    if (airArr == null)
+    {
+        Console.Error.WriteLine("No AtmosphericResources array found.");
+        return 4;
+    }
+    FPackageIndex ResolveGasImport(string objectPath)
+    {
+        string trimmed = objectPath.TrimEnd('/');
+        string leaf = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+        for (int i = 0; i < planetAsset.Imports.Count; i++)
+        {
+            var imp = planetAsset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package") continue;
+            int r = -i - 1;
+            string full = ImportObjectPath(planetAsset, r);
+            string pkg = ImportPackagePath(planetAsset, r);
+            if (full == trimmed || pkg == trimmed
+                || PackagePath(trimmed) == pkg && ImportName(planetAsset, r) == leaf)
+                return new FPackageIndex(r);
+        }
+        var bits = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (bits.Length < 2)
+            throw new ArgumentException("Gas path must include a package and an item name.");
+        string objName = bits[^1];
+        string pkgPath = bits[^2] == objName
+            ? "/" + string.Join('/', bits[..^1]) : trimmed;
+        FPackageIndex packageRef = new FPackageIndex(0);
+        bool havePackage = false;
+        for (int i = 0; i < planetAsset.Imports.Count; i++)
+        {
+            var imp = planetAsset.Imports[i];
+            if (imp.ClassName?.ToString() == "Package"
+                && imp.ObjectName.ToString() == pkgPath)
+            {
+                packageRef = new FPackageIndex(-i - 1);
+                havePackage = true;
+                break;
+            }
+        }
+        if (!havePackage)
+            packageRef = planetAsset.AddImport(new Import("/Script/CoreUObject",
+                "Package", new FPackageIndex(0), pkgPath, false, planetAsset));
+        for (int i = 0; i < planetAsset.Imports.Count; i++)
+        {
+            var imp = planetAsset.Imports[i];
+            if (imp.ObjectName.ToString() == objName
+                && imp.ClassName?.ToString() == "BlueprintGeneratedClass"
+                && imp.OuterIndex.Index == packageRef.Index)
+                return new FPackageIndex(-i - 1);
+        }
+        return planetAsset.AddImport(new Import("/Script/Engine",
+            "BlueprintGeneratedClass", packageRef, objName, false, planetAsset));
+    }
+    StructPropertyData? template = null;
+    foreach (var el in airArr.Value)
+        if (el is StructPropertyData st) { template = st; break; }
+    var built = new List<PropertyData>();
+    try
+    {
+        foreach (var rowEl in doc.RootElement.EnumerateArray())
+        {
+            string objectPath = rowEl.TryGetProperty("path", out var pv)
+                ? (pv.GetString() ?? "") : "";
+            double density = rowEl.TryGetProperty("density", out var dv)
+                ? dv.GetDouble() : 0.0;
+            if (objectPath.Length == 0) continue;
+            FPackageIndex gasRef = ResolveGasImport(objectPath);
+            StructPropertyData rowStruct;
+            if (template != null)
+            {
+                rowStruct = (StructPropertyData)template.Clone();
+                rowStruct.Name = template.Name;
+                rowStruct.StructType = template.StructType;
+                foreach (var field in rowStruct.Value)
+                {
+                    if (field.Name.ToString() == "ResourceItemType"
+                        && field is ObjectPropertyData op)
+                        op.Value = gasRef;
+                    else if (field.Name.ToString() == "Density"
+                             && field is FloatPropertyData fp)
+                        fp.Value = (float)density;
+                }
+            }
+            else
+            {
+                rowStruct = new StructPropertyData(
+                    new FName(planetAsset, "AtmosphericResources"),
+                    new FName(planetAsset, "AtmosphericResource"));
+                rowStruct.Value.Add(new ObjectPropertyData(
+                    new FName(planetAsset, "ResourceItemType")) { Value = gasRef });
+                rowStruct.Value.Add(new FloatPropertyData(
+                    new FName(planetAsset, "Density")) { Value = (float)density });
+            }
+            built.Add(rowStruct);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Bad row: {ex.Message}");
+        return 2;
+    }
+    if (built.Count == 0)
+    {
+        Console.Error.WriteLine("No gas rows were given.");
+        return 2;
+    }
+    airArr.Value = built.ToArray();
+    try { SaveAsset(planetAsset, path); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Save failed: {ex.GetType().Name}: {ex.Message}");
+        return 1;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, count = built.Count,
+    }));
+    return 0;
+}
+
 if (command == "power-scan")
 {
     if (args.Length < 2)

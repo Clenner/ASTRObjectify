@@ -2067,6 +2067,199 @@ class SlotTypeTests(WorkspaceCase):
                          [[[1, 1], [7, 1]]])
 
 
+class CondenserPlanetTests(WorkspaceCase):
+    """The Atmospheric Condenser's gases can be changed for each planet."""
+    GASES = ("Hydrogen", "Argon", "Methane", "Nitrogen", "Sulfur", "Helium")
+    DENSITIES = {
+        "T2_Planet_Terran": [0.75, 0, 0, 1, 0, 0],
+        "T2_Planet_TerranMoon": [0, 0, 0, 0, 0, 0],
+        "T2_Planet_Arid": [0.5, 0, 0, 0, 1, 0],
+        "T2_Planet_Exotic": [1, 0.5, 0, 0.75, 0, 0],
+        "T2_Planet_ExoticMoon": [0.25, 0, 0.75, 0, 0, 0],
+        "T2_Planet_Tundra": [0, 1, 0, 0, 0, 0],
+        "T2_Planet_Radiated": [0, 0, 1, 0.5, 0.75, 0.25],
+        "T2_Planet_U32_Expansion": [1, 1, 1, 1, 1, 1],
+    }
+
+    def gas_path(self, name):
+        return f"/Game/Items/ItemTypes/Gases/{name}/{name}"
+
+    def resources(self, file_stem, densities=None):
+        values = (self.DENSITIES[file_stem] if densities is None
+                  else densities)
+        return {"resources": [
+            {"item_name": name, "item_path": self.gas_path(name),
+             "density": float(density)}
+            for name, density in zip(self.GASES, values)]}
+
+    def fake_game(self, planets=None):
+        game = self.root / "local" / "Astro-WindowsNoEditor"
+        for name, rel in core.CONDENSER_PLANETS:
+            if planets is not None and name not in planets:
+                continue
+            target = game / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"planet")
+            target.with_suffix(".uexp").write_bytes(b"planet-exp")
+        return game
+
+    def test_every_planet_lists_its_six_gases_as_ppu(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.fake_game()
+        calls = []
+
+        def fake(op, *args, **kwargs):
+            self.assertEqual(op, "atmosphere-get")
+            calls.append(Path(args[0]).stem)
+            return self.resources(Path(args[0]).stem)
+
+        with mock.patch.object(core, "_aoytrade_json", side_effect=fake):
+            planets = core.list_condenser_planets(workspace, self.root)
+        self.assertEqual(
+            [planet["name"] for planet in planets],
+            ["Sylva", "Desolo", "Calidor", "Vesania", "Novus", "Glacio",
+             "Atrox", "Aeoluz"])
+        self.assertEqual(len(calls), 8)
+        sylva = planets[0]
+        self.assertEqual(
+            sylva["asset_rel"],
+            "Astro/Content/Planets/PlanetAssets/T2_Planet_Terran.uasset")
+        self.assertEqual([gas["name"] for gas in sylva["gases"]],
+                         list(self.GASES))
+        self.assertEqual(
+            {gas["name"]: gas["ppu"] for gas in sylva["gases"]},
+            {"Hydrogen": 75, "Argon": 0, "Methane": 0, "Nitrogen": 100,
+             "Sulfur": 0, "Helium": 0})
+        self.assertEqual(sylva["gases"][0]["item_path"],
+                         self.gas_path("Hydrogen"))
+        self.assertEqual(sylva["gases"][0]["display_name"], "Hydrogen")
+        atrox = next(planet for planet in planets
+                     if planet["name"] == "Atrox")
+        self.assertEqual(
+            {gas["name"]: gas["ppu"] for gas in atrox["gases"]},
+            {"Hydrogen": 0, "Argon": 0, "Methane": 100, "Nitrogen": 50,
+             "Sulfur": 75, "Helium": 25})
+        aeoluz = planets[-1]
+        self.assertEqual(
+            aeoluz["asset_rel"],
+            "Astro/Content/U32_Expansion/Planets/GlitchPlanet/"
+            "T2_Planet_U32_Expansion.uasset")
+        self.assertEqual([gas["ppu"] for gas in aeoluz["gases"]], [100] * 6)
+
+    def test_planets_missing_from_the_game_are_left_out(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.fake_game(planets={"Sylva", "Atrox"})
+        with mock.patch.object(core, "_aoytrade_json",
+                               side_effect=lambda op, *args, **kw:
+                               self.resources(Path(args[0]).stem)):
+            planets = core.list_condenser_planets(workspace, self.root)
+        self.assertEqual([planet["name"] for planet in planets],
+                         ["Sylva", "Atrox"])
+
+    def test_editing_a_planets_amounts_stages_that_planet_only(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        game = self.fake_game()
+        rel = core.CONDENSER_PLANET_ASSETS["Sylva"]
+        source = game / rel
+        calls = []
+
+        def fake(op, *args, **kwargs):
+            if op == "atmosphere-get":
+                return self.resources(Path(args[0]).stem)
+            if op == "atmosphere-set":
+                payload = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+                calls.append((Path(args[0]), payload))
+                return {"count": len(payload)}
+            raise AssertionError(op)
+
+        with mock.patch.object(core, "_aoytrade_json", side_effect=fake):
+            result = core.set_condenser_planet(
+                workspace, "Sylva",
+                {"Hydrogen": 200, "Nitrogen": 0, "Argon": 25}, self.root)
+        self.assertEqual(len(calls), 1)
+        staged, payload = calls[0]
+        self.assertEqual(staged, self.package(workspace) / rel)
+        self.assertEqual(
+            [(row["path"].rsplit("/", 1)[-1], row["density"])
+             for row in payload],
+            [("Hydrogen", 2.0), ("Argon", 0.25), ("Methane", 0.0),
+             ("Nitrogen", 0.0), ("Sulfur", 0.0), ("Helium", 0.0)])
+        self.assertTrue(staged.is_file())
+        self.assertTrue(staged.with_suffix(".uexp").is_file())
+        self.assertEqual(source.read_bytes(), b"planet")
+        planets_dir = self.package(workspace) / "Astro" / "Content"
+        staged_planets = sorted(
+            path.name for path in planets_dir.rglob("T2_Planet_*.uasset"))
+        self.assertEqual(staged_planets, ["T2_Planet_Terran.uasset"])
+        self.assertEqual(result["planet"], "Sylva")
+        self.assertEqual(result["asset_rel"], rel)
+        self.assertEqual(result["gases"],
+                         {"Hydrogen": 200, "Argon": 25, "Methane": 0,
+                          "Nitrogen": 0, "Sulfur": 0, "Helium": 0})
+
+    def test_a_planet_can_be_set_to_make_no_gas_at_all(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.fake_game()
+        calls = []
+
+        def fake(op, *args, **kwargs):
+            if op == "atmosphere-get":
+                return self.resources(Path(args[0]).stem)
+            payload = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+            calls.append(payload)
+            return {"count": len(payload)}
+
+        with mock.patch.object(core, "_aoytrade_json", side_effect=fake):
+            result = core.set_condenser_planet(
+                workspace, "Atrox", {name: 0 for name in self.GASES},
+                self.root)
+        self.assertEqual([row["density"] for row in calls[0]], [0.0] * 6)
+        self.assertEqual(set(result["gases"].values()), {0})
+
+    def test_bad_planet_gas_names_and_amounts_are_refused(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.fake_game()
+        with mock.patch.object(core, "_aoytrade_json",
+                               side_effect=lambda op, *args, **kw:
+                               self.resources(Path(args[0]).stem)):
+            with self.assertRaises(ValueError):
+                core.set_condenser_planet(workspace, "Pluto",
+                                          {"Hydrogen": 10}, self.root)
+            with self.assertRaises(ValueError):
+                core.set_condenser_planet(workspace, "Sylva",
+                                          {"Unobtainium": 10}, self.root)
+            with self.assertRaises(ValueError):
+                core.set_condenser_planet(workspace, "Sylva",
+                                          {"Hydrogen": -5}, self.root)
+            with self.assertRaises(ValueError):
+                core.set_condenser_planet(
+                    workspace, "Sylva",
+                    {"Hydrogen": core.CONDENSER_PPU_MAX + 1}, self.root)
+            with self.assertRaises(ValueError):
+                core.set_condenser_planet(workspace, "Sylva", {},
+                                          self.root)
+        self.assertFalse(
+            (self.package(workspace) / "Astro").exists())
+
+    def test_condenser_planets_come_from_the_staged_copy_when_there_is_one(self):
+        workspace = core.create_mod_workspace("Mod", self.root)
+        self.fake_game(planets={"Sylva"})
+        rel = core.CONDENSER_PLANET_ASSETS["Sylva"]
+        staged = self.package(workspace) / rel
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(b"planet")
+        staged.with_suffix(".uexp").write_bytes(b"planet-exp")
+        asked = []
+
+        def fake(op, *args, **kwargs):
+            asked.append(Path(args[0]))
+            return self.resources(Path(args[0]).stem)
+
+        with mock.patch.object(core, "_aoytrade_json", side_effect=fake):
+            core.list_condenser_planets(workspace, self.root)
+        self.assertEqual(asked, [staged.resolve()])
+
+
 class NumberTypeTests(unittest.TestCase):
     def test_whole_and_decimal_numbers_are_the_same_number_kind(self):
         body = core.compile_logic_graph({

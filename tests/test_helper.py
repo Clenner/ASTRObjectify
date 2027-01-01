@@ -456,6 +456,91 @@ class SlotTreeTests(unittest.TestCase):
         self.assertIn([0.0, 0.0, 3.0], locations)
 
 
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+class PlanetAtmosphereTests(unittest.TestCase):
+    """Reads and writes the gases in a cooked planet blueprint."""
+    GASES = ("Hydrogen", "Argon", "Methane", "Nitrogen", "Sulfur", "Helium")
+
+    def setUp(self):
+        self.game = core.get_extracted_game_path(None) / "Astro" / "Content"
+        source = (self.game / "Planets/PlanetAssets/T2_Planet_Terran.uasset")
+        if not source.is_file():
+            self.skipTest("the game's planet files aren't extracted here")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        for suffix in (".uasset", ".uexp"):
+            shutil.copy2(source.with_suffix(suffix),
+                         self.folder / ("T2_Planet_Terran" + suffix))
+        self.planet = self.folder / "T2_Planet_Terran.uasset"
+
+    def test_a_planets_gases_and_rates_are_read_from_its_file(self):
+        data = core._aoytrade_json("atmosphere-get", self.planet)
+        resources = data["resources"]
+        self.assertEqual(
+            [item["item_path"].rsplit("/", 1)[-1] for item in resources],
+            list(self.GASES))
+        self.assertEqual(
+            [round(item["density"] * 100) for item in resources],
+            [75, 0, 0, 100, 0, 0])
+        self.assertEqual(resources[0]["item_path"],
+                         "/Game/Items/ItemTypes/Gases/Hydrogen/Hydrogen")
+
+    def test_new_rates_keep_all_six_gases_and_the_file_stays_clean(self):
+        before = self.planet.with_suffix(".uexp").read_bytes()
+        imports_before = core._aoytrade_json(
+            "imports", self.planet)["imports"]
+        paths = [f"/Game/Items/ItemTypes/Gases/{name}/{name}"
+                 for name in self.GASES]
+        rows = [{"path": path, "density": density}
+                for path, density in zip(paths, [1.25, 0, 0.5, 0, 0, 0.25])]
+        payload = self.folder / "rows.json"
+        payload.write_text(json.dumps(rows), encoding="utf-8")
+        result = core._aoytrade_json("atmosphere-set", self.planet, payload)
+        self.assertEqual(result["count"], 6)
+        data = core._aoytrade_json("atmosphere-get", self.planet)
+        self.assertEqual([item["item_path"] for item in data["resources"]],
+                         paths)
+        self.assertEqual([item["density"] for item in data["resources"]],
+                         [1.25, 0, 0.5, 0, 0, 0.25])
+        imports_after = core._aoytrade_json(
+            "imports", self.planet)["imports"]
+        self.assertEqual(len(imports_after), len(imports_before))
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+        # Cooked property values live in the .uexp half.
+        self.assertNotEqual(self.planet.with_suffix(".uexp").read_bytes(),
+                            before)
+
+    def test_a_workspace_edit_reads_back_and_passes_validation(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        game = root / "local" / "Astro-WindowsNoEditor" / "Astro" / "Content"
+        rel = core.CONDENSER_PLANET_ASSETS["Sylva"]
+        copied = game / "Planets" / "PlanetAssets" / "T2_Planet_Terran.uasset"
+        copied.parent.mkdir(parents=True)
+        for suffix in (".uasset", ".uexp"):
+            shutil.copy2(self.planet.with_suffix(suffix),
+                         copied.with_suffix(suffix))
+        workspace = core.create_mod_workspace("Mod", root)
+        planets = core.list_condenser_planets(workspace, root)
+        self.assertEqual([planet["name"] for planet in planets], ["Sylva"])
+        core.set_condenser_planet(
+            workspace, "Sylva", {"Hydrogen": 150, "Argon": 25,
+                                 "Nitrogen": 0}, root)
+        core.mark_workspace_editor(workspace, "stations", [rel], root)
+        edited = core.list_condenser_planets(workspace, root)[0]
+        self.assertEqual(
+            {gas["name"]: gas["ppu"] for gas in edited["gases"]},
+            {"Hydrogen": 150, "Argon": 25, "Methane": 0, "Nitrogen": 0,
+             "Sulfur": 0, "Helium": 0})
+        report = core.validate_mod(workspace, fix=False, root=root)
+        problems = [issue for issue in report["issues"]
+                    if str(issue.get("level")) == "error"]
+        self.assertEqual(problems, [])
+
+
 class InheritedIconTests(unittest.TestCase):
     def test_an_item_without_its_own_icon_inherits_its_parents(self):
         with tempfile.TemporaryDirectory() as tmp:

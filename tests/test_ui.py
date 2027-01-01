@@ -106,6 +106,75 @@ class FeatureEditorTests(unittest.TestCase):
         self.assertEqual(painted, ["cable_plug", "t2"])
 
 
+class CondenserPlanetEditorTests(unittest.TestCase):
+    PLANETS = [
+        {"name": "Sylva", "asset_rel": "a", "gases": [
+            {"name": "Hydrogen", "item_path": "h", "ppu": 75},
+            {"name": "Argon", "item_path": "a", "ppu": 0},
+            {"name": "Methane", "item_path": "m", "ppu": 0},
+            {"name": "Nitrogen", "item_path": "n", "ppu": 100},
+            {"name": "Sulfur", "item_path": "s", "ppu": 0},
+            {"name": "Helium", "item_path": "he", "ppu": 0}]},
+        {"name": "Atrox", "asset_rel": "b", "gases": [
+            {"name": "Hydrogen", "item_path": "h", "ppu": 0},
+            {"name": "Argon", "item_path": "a", "ppu": 0},
+            {"name": "Methane", "item_path": "m", "ppu": 100},
+            {"name": "Nitrogen", "item_path": "n", "ppu": 50},
+            {"name": "Sulfur", "item_path": "s", "ppu": 75},
+            {"name": "Helium", "item_path": "he", "ppu": 25}]},
+    ]
+    ORDER = ["Sylva", "Desolo", "Calidor", "Vesania", "Novus", "Glacio",
+             "Atrox", "Orbital Platform", "Aeoluz"]
+
+    def test_choosing_a_planet_shows_its_gases_and_ppu(self):
+        editor = interface.CondenserPlanetEditor(self.PLANETS)
+        self.assertEqual(
+            [editor.planet_combo.itemText(i)
+             for i in range(editor.planet_combo.count())],
+            self.ORDER)
+        self.assertEqual(editor.planet_combo.currentText(), "Sylva")
+        spins = editor.amount_spins()
+        self.assertEqual(sorted(spins),
+                         ["Argon", "Helium", "Hydrogen", "Methane",
+                          "Nitrogen", "Sulfur"])
+        self.assertEqual(spins["Hydrogen"].value(), 75)
+        self.assertEqual(spins["Nitrogen"].value(), 100)
+        self.assertEqual(spins["Argon"].value(), 0)
+        self.assertEqual(spins["Hydrogen"].suffix(), " PPU")
+        self.assertEqual(spins["Argon"].specialValueText(), "Doesn't produce")
+        self.assertEqual(spins["Hydrogen"].maximum(), core.CONDENSER_PPU_MAX)
+        self.assertEqual(editor.dirty_planets(), {})
+        editor.set_planet("Atrox")
+        spins = editor.amount_spins()
+        self.assertEqual(spins["Methane"].value(), 100)
+        self.assertEqual(spins["Helium"].value(), 25)
+        self.assertEqual(spins["Hydrogen"].value(), 0)
+
+    def test_only_changed_planets_are_reported_for_saving(self):
+        editor = interface.CondenserPlanetEditor(self.PLANETS)
+        editor.amount_spins()["Hydrogen"].setValue(150)
+        editor.amount_spins()["Argon"].setValue(25)
+        self.assertEqual(
+            editor.dirty_planets(),
+            {"Sylva": {"Hydrogen": 150, "Argon": 25, "Methane": 0,
+                       "Nitrogen": 100, "Sulfur": 0, "Helium": 0}})
+        editor.set_planet("Atrox")
+        editor.amount_spins()["Methane"].setValue(0)
+        self.assertEqual(sorted(editor.dirty_planets()), ["Atrox", "Sylva"])
+        editor.set_planet("Sylva")
+        editor.amount_spins()["Hydrogen"].setValue(75)
+        editor.amount_spins()["Argon"].setValue(0)
+        self.assertEqual(sorted(editor.dirty_planets()), ["Atrox"])
+
+    def test_orbital_platform_uses_the_planet_it_orbits(self):
+        editor = interface.CondenserPlanetEditor(self.PLANETS)
+        self.assertFalse(editor.amount_table.isHidden())
+        editor.set_planet("Orbital Platform")
+        self.assertTrue(editor.amount_table.isHidden())
+        self.assertIn("orbit", editor.note_label.text().lower())
+        self.assertEqual(editor.dirty_planets(), {})
+
+
 class SlotDesignerTests(unittest.TestCase):
     def test_drawing_lines_curves_and_slotlets_on_the_grid(self):
         canvas = slotdesigner.SlotCanvas()

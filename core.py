@@ -1714,7 +1714,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                    "These station outputs reuse a recipe that another printer or "
                    f"station also shows, so editing that recipe changes both: {preview}")
 
-    station_lists = set(STATION_OUTPUT_LISTS.values())
+    station_lists = set(STATION_OUTPUT_LISTS.values()) | CONDENSER_PLANET_RELS
     for rel in (editors.get("stations") or []):
         text = str(rel).replace("\\", "/")
         if not text.casefold().endswith(".uasset") or text in station_lists:
@@ -1759,6 +1759,32 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                 if float(canister.get("capacity") or 0) <= 0:
                     _issue(issues, "error",
                            f"Canister capacity must be positive: {canister.get('name')}")
+
+    for planet, rel in CONDENSER_PLANETS:
+        target = package / rel
+        if not target.is_file():
+            continue
+        try:
+            air = _aoytrade_json("atmosphere-get", target)
+        except (ValueError, OSError) as exc:
+            _issue(issues, "error",
+                   f"Could not read {planet}'s air: {exc}", rel)
+            continue
+        resources = air.get("resources") or []
+        if not resources:
+            _issue(issues, "error",
+                   f"{planet} has no gases for the Atmospheric Condenser.",
+                   rel)
+        for item in resources:
+            try:
+                ppu = float(item.get("density") or 0.0) * 100.0
+            except (TypeError, ValueError):
+                ppu = -1.0
+            if not math.isfinite(ppu) or ppu < 0 or ppu > CONDENSER_PPU_MAX:
+                name = str(item.get("item_name") or "gas")
+                _issue(issues, "error",
+                       f"{planet}'s {name} amount must be between 0 and "
+                       f"{CONDENSER_PPU_MAX} PPU.", rel)
 
     if "catalog" in editors:
         for rel in editors.get("catalog") or []:
@@ -2834,10 +2860,11 @@ PRINTER_INGREDIENT_SKIP = ("ItemCatalogData", "ResearchSubjectDefinition")
 # Helper commands that only read, so the same question has the same answer
 # until one of the files behind it changes.
 HELPER_READS = frozenset((
-    "audit-assets", "catalog", "catalog-scan", "category-scan",
-    "display-names", "dump", "generators", "imports", "item-scan", "plants",
-    "power-scan", "printer", "recipe", "recipe-batch", "research-scan",
-    "scan-bools", "scrap-table", "sections", "soil-table", "station-outputs"))
+    "atmosphere-get", "audit-assets", "catalog", "catalog-scan",
+    "category-scan", "display-names", "dump", "generators", "imports",
+    "item-scan", "plants", "power-scan", "printer", "recipe", "recipe-batch",
+    "research-scan", "scan-bools", "scrap-table", "sections", "soil-table",
+    "station-outputs"))
 HELPER_MEMORY_LIMIT = 600       # Remembered answers kept per game version.
 _helper_locks: dict[str, threading.Lock] = {}
 _helper_guard = threading.Lock()
@@ -6114,6 +6141,33 @@ STATION_OUTPUT_LISTS = {
 }
 SOIL_CONVERSION_TABLE = "Astro/Content/Globals/SoilConversionTable.uasset"
 GAS_CANISTER_ITEMS = "Astro/Content/Items/Canisters/GasCanister_ItemTypes.uasset"
+# Each planet's air is its own blueprint. Density in the file is PPU / 100;
+# 0 means the Atmospheric Condenser makes none of that gas there.
+CONDENSER_PLANETS = (
+    ("Sylva", "Astro/Content/Planets/PlanetAssets/T2_Planet_Terran.uasset"),
+    ("Desolo",
+     "Astro/Content/Planets/PlanetAssets/T2_Planet_TerranMoon.uasset"),
+    ("Calidor", "Astro/Content/Planets/PlanetAssets/T2_Planet_Arid.uasset"),
+    ("Vesania",
+     "Astro/Content/Planets/PlanetAssets/T2_Planet_Exotic.uasset"),
+    ("Novus",
+     "Astro/Content/Planets/PlanetAssets/T2_Planet_ExoticMoon.uasset"),
+    ("Glacio",
+     "Astro/Content/Planets/PlanetAssets/T2_Planet_Tundra.uasset"),
+    ("Atrox",
+     "Astro/Content/Planets/PlanetAssets/T2_Planet_Radiated.uasset"),
+    ("Aeoluz",
+     "Astro/Content/U32_Expansion/Planets/GlitchPlanet/"
+     "T2_Planet_U32_Expansion.uasset"),
+)
+CONDENSER_PLANET_ASSETS = dict(CONDENSER_PLANETS)
+CONDENSER_PLANET_RELS = frozenset(CONDENSER_PLANET_ASSETS.values())
+CONDENSER_PPU_MAX = 1000
+# The Orbital Platform has no air file of its own; the game uses the planet
+# it is orbiting. It is listed in the editor so the planet list is complete.
+ORBITAL_PLATFORM_NOTE = (
+    "The Orbital Platform has no air of its own. Its Atmospheric Condenser "
+    "uses the planet it is orbiting, so change that planet's amounts.")
 
 
 def _staged_or_game(workspace_path, rel: str,
@@ -6686,6 +6740,107 @@ def set_condenser_gases(workspace_path, gas_paths,
                               payload_file)
     finally:
         payload_file.unlink(missing_ok=True)
+
+
+def _planet_gases_from_helper(data: dict) -> list[dict]:
+    """Turn AOYTrade's atmosphere-get answer into gas rows for the editor."""
+    gases = []
+    for item in data.get("resources") or []:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("item_path") or "")
+        leaf = path.rstrip("/").rsplit("/", 1)[-1]
+        name = leaf or str(item.get("item_name") or "")
+        if not name:
+            continue
+        try:
+            density = float(item.get("density") or 0.0)
+        except (TypeError, ValueError):
+            density = 0.0
+        gases.append({
+            "name": name,
+            "item_name": str(item.get("item_name") or name),
+            "display_name": pretty_item_name(name),
+            "item_path": path,
+            "ppu": int(round(density * 100.0)),
+            "density": density,
+        })
+    return gases
+
+
+def _read_condenser_planet(workspace_path, name: str, rel: str,
+                           root: str | Path | None = None) -> dict | None:
+    source = _staged_or_game(workspace_path, rel, root)
+    if not source.is_file():
+        return None
+    data = _aoytrade_json("atmosphere-get", source)
+    return {"name": name, "asset_rel": rel,
+            "gases": _planet_gases_from_helper(data)}
+
+
+def list_condenser_planets(workspace_path=None,
+                           root: str | Path | None = None) -> list[dict]:
+    """Return every planet's Atmospheric Condenser gases and amounts (PPU)."""
+    planets = _all_at_once(
+        lambda pair: _read_condenser_planet(
+            workspace_path, pair[0], pair[1], root),
+        CONDENSER_PLANETS)
+    return [planet for planet in planets if planet is not None]
+
+
+def set_condenser_planet(workspace_path, planet: str, values: dict,
+                         root: str | Path | None = None) -> dict:
+    """Set how much of each gas one planet gives the Atmospheric Condenser.
+
+    ``values`` maps a gas name (or item path) to PPU. 0 means the condenser
+    does not make that gas on that planet. Returns the planet's new amounts.
+    """
+    rel = CONDENSER_PLANET_ASSETS.get(planet)
+    if rel is None:
+        raise ValueError(f"Unknown planet: {planet}")
+    if not isinstance(values, dict) or not values:
+        raise ValueError("No gas amounts to change.")
+    current = _read_condenser_planet(workspace_path, planet, rel, root)
+    if current is None or not current["gases"]:
+        raise FileNotFoundError(f"{planet}'s air file was not found.")
+    gases = current["gases"]
+    known: dict[str, dict] = {}
+    for gas in gases:
+        for key in (gas["name"], gas["item_path"],
+                    normalize_item_path(gas["item_path"]),
+                    gas["display_name"]):
+            if key:
+                known.setdefault(str(key).strip().casefold(), gas)
+    amounts = {gas["name"]: int(gas["ppu"]) for gas in gases}
+    for key, raw in values.items():
+        gas = known.get(str(key).strip().casefold())
+        if gas is None:
+            raise ValueError(f"{planet} does not have a {key} gas.")
+        try:
+            ppu = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{gas['name']} on {planet} must be a number of PPU.") from None
+        if not math.isfinite(ppu) or ppu < 0 or ppu > CONDENSER_PPU_MAX:
+            raise ValueError(
+                f"{gas['name']} on {planet} must be between 0 and "
+                f"{CONDENSER_PPU_MAX} PPU.")
+        amounts[gas["name"]] = int(round(ppu))
+    stage_game_asset(workspace_path, rel, root)
+    staged = mod_game_asset(workspace_path, rel, root)
+    rows = [{"path": gas["item_path"],
+             "density": amounts[gas["name"]] / 100.0}
+            for gas in gases]
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(rows, fh)
+        payload_file = Path(fh.name)
+    try:
+        _aoytrade_json("atmosphere-set", staged, payload_file)
+    finally:
+        payload_file.unlink(missing_ok=True)
+    return {"planet": planet, "asset_rel": rel, "gases": amounts}
 
 
 def set_tappable_plant(asset_path: str | Path, payload: dict) -> dict:

@@ -118,6 +118,129 @@ TILE_ICONS = {
 # internal bookkeeping, so keep them out of the generic Files list.
 REGISTRY_ASSET_STEMS = {"MasterItemList", "BaseGameInitialKnownItemList"}
 
+class CondenserPlanetEditor(QWidget):
+    """Pick a planet and say how much of each gas the condenser makes there."""
+    PLANET_ORDER = ("Sylva", "Desolo", "Calidor", "Vesania", "Novus",
+                    "Glacio", "Atrox", "Orbital Platform", "Aeoluz")
+    ORBITAL_PLATFORM = "Orbital Platform"
+
+    def __init__(self, planets: list, parent=None):
+        super().__init__(parent)
+        self._gases: dict[str, list[str]] = {}
+        self._initial: dict[str, dict[str, int]] = {}
+        self._values: dict[str, dict[str, int]] = {}
+        for planet in planets or []:
+            if not isinstance(planet, dict):
+                continue
+            name = str(planet.get("name") or "")
+            if not name:
+                continue
+            gas_names: list[str] = []
+            amounts: dict[str, int] = {}
+            for gas in planet.get("gases") or []:
+                if not isinstance(gas, dict):
+                    continue
+                gas_name = str(gas.get("name") or "")
+                if not gas_name:
+                    continue
+                gas_names.append(gas_name)
+                amounts[gas_name] = int(gas.get("ppu") or 0)
+            self._gases[name] = gas_names
+            self._initial[name] = dict(amounts)
+            self._values[name] = dict(amounts)
+        self._spins: dict[str, QSpinBox] = {}
+        self._row_gases: list[str] = []
+        self._row_planet = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Planet:"))
+        self.planet_combo = QComboBox()
+        self.planet_combo.setMinimumWidth(180)
+        self.planet_combo.addItems(self.PLANET_ORDER)
+        top.addWidget(self.planet_combo)
+        top.addWidget(QLabel(
+            "PPU is how much gas it makes there. 0 means it doesn't "
+            "make that gas on that planet."))
+        top.addStretch(1)
+        layout.addLayout(top)
+        self.note_label = QLabel(core.ORBITAL_PLATFORM_NOTE)
+        self.note_label.setWordWrap(True)
+        self.note_label.setObjectName("detailHint")
+        self.note_label.hide()
+        layout.addWidget(self.note_label)
+        self.amount_table = QTableWidget(0, 2)
+        self.amount_table.setHorizontalHeaderLabels(["Gas", "Amount"])
+        self.amount_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch)
+        self.amount_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Fixed)
+        self.amount_table.setColumnWidth(1, 180)
+        self.amount_table.verticalHeader().setVisible(False)
+        layout.addWidget(self.amount_table, 1)
+        self.planet_combo.currentTextChanged.connect(self._show_planet)
+        self._show_planet(self.planet_combo.currentText())
+
+    def _show_planet(self, name: str) -> None:
+        self._spins = {}
+        self._row_planet = name
+        self._row_gases = []
+        if name == self.ORBITAL_PLATFORM:
+            self.note_label.show()
+            self.amount_table.hide()
+            return
+        self.note_label.hide()
+        self.amount_table.show()
+        names = list(self._gases.get(name, []))
+        values = self._values.get(name) or {}
+        table = self.amount_table
+        # Rows are made once and reused: swapping cell widgets in and out
+        # while the window is open can crash Qt.
+        while table.rowCount() < len(names):
+            row = table.rowCount()
+            table.insertRow(row)
+            cell = QTableWidgetItem("")
+            cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+            table.setItem(row, 0, cell)
+            spin = QSpinBox()
+            spin.setRange(0, core.CONDENSER_PPU_MAX)
+            spin.setSuffix(" PPU")
+            spin.setSpecialValueText("Doesn't produce")
+            spin.valueChanged.connect(
+                lambda value, row=row: self._row_changed(row, value))
+            table.setCellWidget(row, 1, spin)
+        for row in range(table.rowCount()):
+            if row >= len(names):
+                table.setRowHidden(row, True)
+                continue
+            table.setRowHidden(row, False)
+            gas_name = names[row]
+            table.item(row, 0).setText(core.pretty_item_name(gas_name))
+            spin = table.cellWidget(row, 1)
+            spin.blockSignals(True)
+            spin.setValue(int(values.get(gas_name, 0)))
+            spin.blockSignals(False)
+            self._spins[gas_name] = spin
+        self._row_gases = names
+
+    def _row_changed(self, row: int, value: int) -> None:
+        if 0 <= row < len(self._row_gases):
+            planet = self._row_planet
+            self._values.setdefault(planet, {})[self._row_gases[row]] = int(value)
+
+    def set_planet(self, name: str) -> None:
+        self.planet_combo.setCurrentText(name)
+
+    def amount_spins(self) -> dict:
+        return dict(self._spins)
+
+    def dirty_planets(self) -> dict:
+        return {name: dict(values)
+                for name, values in self._values.items()
+                if values != self._initial.get(name)}
+
+
 class CompatTile(QPushButton):
     """Module tile: icon, name and a compatibility dot."""
 
@@ -420,7 +543,10 @@ out of it.</p>
       <b>Ratio</b>. Use <b>+ Add Output</b> or the <b>✕</b> button to add and
       remove outputs.</li>
   <li>For the <b>Atmospheric Condenser</b>, tick the gases the condenser is
-      allowed to produce, then click <b>Save</b>.</li>
+      allowed to produce. Under <b>How much gas each planet gives</b>, pick a
+      planet and set each gas's <b>Amount</b> in PPU (set it to
+      <b>Doesn't produce</b> to stop that gas on that planet). The Orbital
+      Platform uses the planet it is orbiting. Then click <b>Save</b>.</li>
   <li>Click <b>Save</b>. Every station you changed in the window is saved, not
       just the one that is selected.</li>
 </ol>
@@ -6098,6 +6224,7 @@ class AOYWindow(QMainWindow):
             "output": None,
             "soil_dirty": False,
             "gas_dirty": False,
+            "planet_editor": None,
         }
         choice_cache: dict = {"items": None}
         usage_cache: dict = {"index": None}
@@ -6581,6 +6708,16 @@ class AOYWindow(QMainWindow):
                 chosen = {core.normalize_item_path(path) for path in paths}
                 state["gas_dirty"] = chosen != initial_gas
 
+            try:
+                planets = core.list_condenser_planets(self.active_mod)
+            except (ValueError, OSError) as exc:
+                planets = []
+                host_layout.addWidget(QLabel(str(exc)))
+            host_layout.addWidget(QLabel(
+                "How much gas each planet gives:"))
+            planet_editor = CondenserPlanetEditor(planets)
+            host_layout.addWidget(planet_editor, 1)
+            state["planet_editor"] = planet_editor
             state["commit"] = commit_gas
 
         def rebuild(*_args) -> None:
@@ -6642,6 +6779,15 @@ class AOYWindow(QMainWindow):
                         owned.add(core.GAS_CANISTER_ITEMS)
                     except (ValueError, OSError) as exc:
                         errors.append(f"Atmospheric Condenser: {exc}")
+                planet_editor = state.get("planet_editor")
+                if planet_editor is not None:
+                    for planet_name, amounts in planet_editor.dirty_planets().items():
+                        try:
+                            core.set_condenser_planet(
+                                self.active_mod, planet_name, amounts)
+                            owned.add(core.CONDENSER_PLANET_ASSETS[planet_name])
+                        except (ValueError, OSError) as exc:
+                            errors.append(f"{planet_name} gas amounts: {exc}")
             finally:
                 QApplication.restoreOverrideCursor()
             if errors:
