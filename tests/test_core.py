@@ -1044,6 +1044,24 @@ class KitBuildTests(WorkspaceCase):
         self.assertNotIn("AOY Item", core._kit_item_script(
             "/Game/Mods/AOY/Mod", "Lamp", spec, "result.json"))
 
+    def test_an_item_without_a_size_keeps_its_own_and_skips_game_slots(self):
+        def script(size):
+            return core._kit_item_script(
+                "/Game/Mods/AOY/Mod", "Lamp", core._kit_spec_from_changes(
+                    {"size": size, "blocked_slots": ["twin"]}, "Lamp"),
+                "result.json")
+        none = script(core.NO_SIZE)
+        self.assertIn("'IsUnslottable', True", none)
+        self.assertIn("'ToolMoveTier', 1", none)
+        self.assertIn(core.OWN_SLOTS_TAG, none)
+        self.assertIn(core.slot_block_tag("twin"), none)
+        for word in ("IsUnslottable", core.OWN_SLOTS_TAG):
+            self.assertNotIn(word, script(1))
+        fit = core.fit_model((0, 0, 10), (350, 175, 100), core.NO_SIZE)
+        self.assertEqual((fit["scale"], fit["offset"]), (1.0, [0, 0, 90]))
+        self.assertEqual(core.catalog_spot({"size": core.NO_SIZE}),
+                         core.catalog_spot({"size": 1}))
+
     def test_slots_an_item_should_not_fit_are_marked_on_it(self):
         plain = core._kit_spec_from_changes({}, "Lamp")
         self.assertEqual(plain["blocked_slots"], [])

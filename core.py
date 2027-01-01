@@ -4786,7 +4786,11 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
 
 # How big an item of each size is (width and height in game units), and the base
 # the game puts under items of that size so they stand and fit into slots.
+# No size: the model stays as big as it is made, and only the mod's own slots
+# can take the item.
+NO_SIZE = -1
 ITEM_SIZES = {
+    NO_SIZE: (0.0, 0.0, "/Game/Slots/ResourceSlotBody"),
     0: (55.0, 70.0, "/Game/Slots/ResourceSlotBody"),
     1: (100.0, 120.0, "/Game/Slots/ResourceSlotBody"),
     2: (275.0, 330.0, "/Game/Slots/ChassisSlots/Chassis_BodySlot"),
@@ -4797,7 +4801,7 @@ ITEM_BASE = "BodySlot"
 
 
 def _item_size(value) -> int:
-    """The chosen size (T0 to T4). Items from before the choice are T1."""
+    """The chosen size (T0 to T4, or NO_SIZE). Items from before the choice are T1."""
     try:
         size = int(value)
     except (TypeError, ValueError):
@@ -4813,7 +4817,7 @@ def fit_model(origin, extent, size) -> dict:
     """
     width, height, _base = ITEM_SIZES[_item_size(size)]
     x, y, z = (max(abs(float(v)), 1e-3) for v in extent)
-    scale = min(width / (2 * max(x, y)), height / (2 * z))
+    scale = min(width / (2 * max(x, y)), height / (2 * z)) if width else 1.0
     middle = [float(v) * scale for v in origin]
     return {"scale": scale, "half": [x * scale, y * scale, z * scale],
             "offset": [-middle[0], -middle[1], z * scale - middle[2]]}
@@ -4875,7 +4879,7 @@ def catalog_spot(item: dict) -> dict:
         return {"category": item["category"],
                 "category_sequence": item.get("category_sequence") or 0,
                 "variation_sequence": item.get("variation_sequence") or 0}
-    page = f"ItemCategory_{CATALOG_PAGES[_item_size(item.get('size'))]}"
+    page = f"ItemCategory_{CATALOG_PAGES[max(0, _item_size(item.get('size')))]}"
     return {"category": f"/Game/Items/ItemTypes/CatalogCategories/{page}/{page}",
             "category_sequence": CATALOG_END, "variation_sequence": 0}
 
@@ -5257,6 +5261,11 @@ def _custom_slot_asset_name(slot_id: str) -> str:
     return "AOYSlot_" + (safe or "Slot")
 
 
+# On an item without a size, so the mod's own slots know it from the game's
+# items that can't go in slots.
+OWN_SLOTS_TAG = "AOYOwnSlots"
+
+
 def slot_block_tag(slot_id: str) -> str:
     """The mark on an item that keeps it out of a custom slot type."""
     return "AOYNoFit_" + _custom_slot_asset_name(slot_id)
@@ -5269,7 +5278,9 @@ def slot_accepts_size(entry: dict, size) -> bool | None:
     can't be kept out of it.
     """
     plan = slot_fit_plan(entry)
-    return None if plan is None else max(1, _item_size(size)) in plan["allowed"]
+    if plan is None:
+        return False if _item_size(size) == NO_SIZE else None
+    return max(1, _item_size(size)) in plan["allowed"]
 
 
 def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
@@ -7979,9 +7990,13 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         f"    cdo.set_editor_property('IsMovable', "
         f"{spec.get('movable') is not False})",
     ]
-    if spec.get("blocked_slots"):
-        tags = ", ".join(f"unreal.Name({slot_block_tag(slot_id)!r})"
-                         for slot_id in spec["blocked_slots"])
+    marks = [slot_block_tag(slot_id)
+             for slot_id in spec.get("blocked_slots") or []]
+    if _item_size(spec.get("size")) == NO_SIZE:
+        marks.append(OWN_SLOTS_TAG)
+        lines.append("    cdo.set_editor_property('IsUnslottable', True)")
+    if marks:
+        tags = ", ".join(f"unreal.Name({mark!r})" for mark in marks)
         lines.append(f"    cdo.set_editor_property('tags', [{tags}])")
     # What the item is made of is a plain box around the model that nobody
     # sees. The game's models come in any size and some are solid as a ball,
@@ -8226,6 +8241,7 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
         ask("bp-slot-tree", {"slot_tier": plan["slot_tier"],
                              "allowed": plan["allowed"],
                              "blocked_tag": slot_block_tag(entry.get("id")),
+                             "own_tag": OWN_SLOTS_TAG,
                              "tree": plan["tree"]})
     try:
         fill_mesh_materials(workspace_path, mesh_path, root=root)

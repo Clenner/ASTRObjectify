@@ -704,7 +704,9 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
       (<b>.png</b>). The preview on the right follows along.</li>
   <li><b>How big is it?</b> resizes the model and decides which slots the item
-      fits into, from <b>T1</b> (small) to <b>T4</b> (extra large). If you
+      fits into, from <b>T1</b> (small) to <b>T4</b> (extra large). Pick
+      <b>None</b> to leave the model as big as it is made and keep the item out
+      of the game's own slots. If you
       made your own slots, each one has a checkbox: untick it to keep the item
       out of that slot. <b>Edit Slot</b> and <b>Delete Slot</b> are next to it.
       After changing a slot, use <b>Edit &rarr; Rebuild All</b>. Turn off <b>Can be picked up</b> if nobody should be able

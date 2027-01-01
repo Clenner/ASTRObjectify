@@ -404,6 +404,13 @@ class SlotTreeTests(unittest.TestCase):
         self.assertIn("ActorHasTag", text)
         self.assertIn("Not_PreBool", text)
         self.assertIn(core.slot_block_tag("twin"), text)
+        # Items without a size are let in, but not the game's own ones.
+        self.assertIn("IsUnslottable", text)
+        self.assertIn(core.OWN_SLOTS_TAG, text)
+        defaults = {row["prop"]["name"]: str(row["prop"].get("value"))
+                    for row in core._aoytrade_json("dump", bp)["rows"]
+                    if str(row.get("table", "")).startswith("Default__")}
+        self.assertEqual(defaults.get("CanAcceptUnslottableItems"), "True")
         debug = core._aoytrade_json("func-debug", bp, "AcceptsItem")
         self.assertEqual(
             debug["flags"],

@@ -8167,9 +8167,32 @@ if (command == "bp-slot-tree")
             var tierPointer = OwnerPtr("/Script/Astro/PhysicalItem", "Class",
                 "ToolMoveTier");
             UAssetAPI.Kismet.Bytecode.KismetExpression TierRead()
+                => ItemRead(tierPointer);
+            UAssetAPI.Kismet.Bytecode.KismetExpression ItemRead(
+                KismetPropertyPointer pointer)
+                => OnItem(new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_InstanceVariable { Variable = pointer }, pointer);
+            UAssetAPI.Kismet.Bytecode.KismetExpression HasTag(string tag)
             {
-                var read = new UAssetAPI.Kismet.Bytecode.Expressions
-                    .EX_InstanceVariable { Variable = tierPointer };
+                asset.AddNameReference(new FString(tag));
+                int function = EnsureFunctionImport("/Script/Engine", "Actor",
+                    "ActorHasTag");
+                return OnItem(new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(function),
+                    Parameters = new UAssetAPI.Kismet.Bytecode
+                        .KismetExpression[]
+                    {
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+                            { Value = new FName(asset, tag) },
+                    },
+                }, Ptr(function, "ReturnValue"));
+            }
+            UAssetAPI.Kismet.Bytecode.KismetExpression OnItem(
+                UAssetAPI.Kismet.Bytecode.KismetExpression read,
+                KismetPropertyPointer result)
+            {
                 return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
                 {
                     ObjectExpression = new UAssetAPI.Kismet.Bytecode
@@ -8178,7 +8201,7 @@ if (command == "bp-slot-tree")
                         Variable = Ptr(acceptIndex, "Item"),
                     },
                     Offset = (uint)SizeOf(asset, read),
-                    RValuePointer = tierPointer,
+                    RValuePointer = result,
                     ContextExpression = read,
                 };
             }
@@ -8196,33 +8219,26 @@ if (command == "bp-slot-tree")
                 && tagEl.GetString() is string blockedTag
                 && blockedTag.Length > 0)
             {
-                asset.AddNameReference(new FString(blockedTag));
-                int hasTag = EnsureFunctionImport("/Script/Engine", "Actor",
-                    "ActorHasTag");
-                var ask = new UAssetAPI.Kismet.Bytecode.Expressions
-                    .EX_FinalFunction
-                {
-                    StackNode = new FPackageIndex(hasTag),
-                    Parameters = new UAssetAPI.Kismet.Bytecode
-                        .KismetExpression[]
-                    {
-                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
-                            { Value = new FName(asset, blockedTag) },
-                    },
-                };
                 acceptExpr = MathCall("BooleanAND", acceptExpr,
-                    MathCall("Not_PreBool",
-                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
-                        {
-                            ObjectExpression = new UAssetAPI.Kismet.Bytecode
-                                .Expressions.EX_LocalVariable
-                            {
-                                Variable = Ptr(acceptIndex, "Item"),
-                            },
-                            Offset = (uint)SizeOf(asset, ask),
-                            RValuePointer = Ptr(hasTag, "ReturnValue"),
-                            ContextExpression = ask,
-                        }));
+                    MathCall("Not_PreBool", HasTag(blockedTag)));
+            }
+            // An item without a size can't go in the game's slots, but it can
+            // go in this one. The game's own items like that still can't.
+            if (spec.TryGetProperty("own_tag", out var ownEl)
+                && ownEl.GetString() is string ownTag && ownTag.Length > 0)
+            {
+                acceptExpr = MathCall("BooleanAND", acceptExpr,
+                    MathCall("BooleanOR",
+                        MathCall("Not_PreBool", ItemRead(OwnerPtr(
+                            "/Script/Astro/PhysicalItem", "Class",
+                            "IsUnslottable"))),
+                        HasTag(ownTag)));
+                asset.AddNameReference(
+                    new FString("CanAcceptUnslottableItems"));
+                if (cdo != null && cdo.Data.All(p => p.Name.ToString()
+                        != "CanAcceptUnslottableItems"))
+                    cdo.Data.Add(new BoolPropertyData(new FName(asset,
+                        "CanAcceptUnslottableItems")) { Value = true });
             }
         }
         var returnOut =

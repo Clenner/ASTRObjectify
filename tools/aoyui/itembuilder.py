@@ -467,15 +467,19 @@ class ItemBuilder(QDialog):
 
         heading("How big is it?")
         self.size_box = QComboBox()
+        self.size_box.addItem("None  -  doesn't fit the game's slots",
+                              core.NO_SIZE)
         for number, words in enumerate(SIZES, 1):
             self.size_box.addItem(f"T{number}  -  {words}", number)
         self.size_box.setSizeAdjustPolicy(
             QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.size_box.setMinimumContentsLength(12)
+        self.size_box.setCurrentIndex(self.size_box.findData(1))
         self.size_box.currentIndexChanged.connect(
             lambda _index: self._show_slots())
         self.size_box.setToolTip("The model is resized to this, and the item fits "
-                             "into slots of this size.")
+                             "into slots of this size. None leaves the model "
+                                 "as big as it is made.")
         form.addWidget(self.size_box)
         self.tiny = QCheckBox("Tiny (T0), not ready yet")
         self.tiny.setToolTip("This will come in a later version of AOY.")
@@ -684,8 +688,8 @@ class ItemBuilder(QDialog):
                               or entry.get("display_name") or ""))
         self.subtitle.setText(str(entry.get("tooltip_subtitle") or ""))
         # T0 is not a choice any more, so those items open as the smallest.
-        self.size_box.setCurrentIndex(
-            max(1, core._item_size(entry.get("size"))) - 1)
+        self.size_box.setCurrentIndex(self.size_box.findData(
+            core._item_size(entry.get("size")) or 1))
         self._blocked = set(core._blocked_slots(entry.get("blocked_slots")))
         self._show_slots()
         self.movable.setChecked(entry.get("movable") is not False)

@@ -17,6 +17,7 @@ from PySide6.QtGui import QAction, QColor, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit,  # noqa: E402
                                QListWidget, QMessageBox, QProgressBar, QWidget)
+import core  # noqa: E402
 import interface  # noqa: E402
 import itembuilder  # noqa: E402
 import loading  # noqa: E402
@@ -272,8 +273,8 @@ class BuilderTests(unittest.TestCase):
                           first["tooltip_subtitle"]), (1, True, ""))
         self.assertEqual([window.size_box.itemText(n)[:2]
                           for n in range(window.size_box.count())],
-                         ["T1", "T2", "T3", "T4"])
-        window.size_box.setCurrentIndex(2)
+                         ["No", "T1", "T2", "T3", "T4"])
+        window.size_box.setCurrentIndex(3)
         window.movable.setChecked(False)
         window.subtitle.setText(" Shiny ")
         changed = window.changes()
@@ -313,6 +314,21 @@ class BuilderTests(unittest.TestCase):
                       for picture in pictures]
             self.assertLess(bright[1], bright[0] - 40)
 
+    def test_none_is_a_size_that_only_your_own_slots_can_take(self):
+        window = self.make(slot_types=self.SLOTS)
+        window.size_box.setCurrentIndex(0)
+        self.assertTrue(window.size_box.currentText().startswith("None"))
+        boxes = window.slot_checks
+        self.assertTrue(boxes["socket"].isEnabled())
+        self.assertFalse(boxes["twin"].isEnabled())
+        # A plain game slot refuses it, whatever its size.
+        self.assertFalse(boxes["old"].isChecked())
+        size = window.changes()["size"]
+        self.assertEqual(size, core.NO_SIZE)
+        again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                           "size": size}, {"name_text": "Lamp"})
+        self.assertEqual(again.changes()["size"], core.NO_SIZE)
+
     SLOTS = [
         {"id": "socket", "name": "Socket", "strokes": [], "slotlets": [[1, 1]],
          "fits": {"t1": [[[1, 1]]], "t2": [], "t3": [], "t4": []}},
@@ -337,11 +353,11 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(window.changes()["blocked_slots"], [])
         boxes["socket"].setChecked(False)
         self.assertEqual(window.changes()["blocked_slots"], ["socket"])
-        window.size_box.setCurrentIndex(1)
+        window.size_box.setCurrentIndex(2)
         self.assertFalse(boxes["socket"].isEnabled())
         self.assertTrue(boxes["twin"].isChecked())
         boxes["twin"].setChecked(False)
-        window.size_box.setCurrentIndex(0)
+        window.size_box.setCurrentIndex(1)
         self.assertFalse(boxes["socket"].isChecked())
         self.assertEqual(window.changes()["blocked_slots"], ["socket", "twin"])
         again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
