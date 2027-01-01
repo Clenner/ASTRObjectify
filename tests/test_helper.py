@@ -344,6 +344,7 @@ class SlotTreeTests(unittest.TestCase):
 
     def build(self, fits, slotlets):
         entry = core._clean_slot_shape({"slotlets": slotlets, "fits": fits})
+        entry["id"] = "twin"
         with mock.patch.object(core, "fill_mesh_materials"):
             core._add_slot_visual(self.folder,
                                   self.folder / "Any_Slot.uasset",
@@ -399,6 +400,10 @@ class SlotTreeTests(unittest.TestCase):
         text = json.dumps(script)
         self.assertIn("ToolMoveTier", text)
         self.assertIn("EqualEqual_IntInt", text)
+        # Items with this slot unticked carry a mark the slot looks for.
+        self.assertIn("ActorHasTag", text)
+        self.assertIn("Not_PreBool", text)
+        self.assertIn(core.slot_block_tag("twin"), text)
         debug = core._aoytrade_json("func-debug", bp, "AcceptsItem")
         self.assertEqual(
             debug["flags"],

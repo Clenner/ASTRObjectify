@@ -196,7 +196,7 @@ class Picker(QDialog):
             else str(item.data(Qt.UserRole))
 
 
-SIZES = ("Tiny", "Small, like a beacon", "Medium, like a medium battery",
+SIZES = ("Small, like a beacon", "Medium, like a medium battery",
          "Large, like a large battery", "Extra large, like an XL canister")
 
 
@@ -306,9 +306,14 @@ class ItemBuilder(QDialog):
 
     def __init__(self, data: dict, build, taken=(), entry: dict | None = None,
                  item: dict | None = None, remove=None, show_help=None,
-                 parent=None, slot_types=()):
+                 parent=None, slot_types=(), edit_slot=None,
+                 delete_slot=None):
+        """``edit_slot`` and ``delete_slot`` get a slot's id and this window,
+        and give back the slots there are afterwards."""
         super().__init__(parent)
         self._slot_types = list(slot_types or ())
+        self._edit_slot, self._delete_slot = edit_slot, delete_slot
+        self._blocked: set[str] = set()
         self._items = [
             {"name": _item_name(item), "value": str(item.get("item_path") or "")}
             for item in data.get("items") or []
@@ -392,12 +397,13 @@ class ItemBuilder(QDialog):
         form.setContentsMargins(0, 0, 8, 0)
         form.setSpacing(8)
 
-        def heading(text: str) -> None:
+        def heading(text: str) -> QLabel:
             if form.count():
                 form.addSpacing(8)
             label = QLabel(text)
             label.setObjectName("section")
             form.addWidget(label)
+            return label
 
         heading("What is it called?")
         self.name = QLineEdit()
@@ -461,20 +467,31 @@ class ItemBuilder(QDialog):
 
         heading("How big is it?")
         self.size_box = QComboBox()
-        for number, words in enumerate(SIZES):
+        for number, words in enumerate(SIZES, 1):
             self.size_box.addItem(f"T{number}  -  {words}", number)
         self.size_box.setSizeAdjustPolicy(
             QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.size_box.setMinimumContentsLength(12)
-        self.size_box.setCurrentIndex(1)
+        self.size_box.currentIndexChanged.connect(
+            lambda _index: self._show_slots())
         self.size_box.setToolTip("The model is resized to this, and the item fits "
                              "into slots of this size.")
         form.addWidget(self.size_box)
+        self.tiny = QCheckBox("Tiny (T0), not ready yet")
+        self.tiny.setToolTip("This will come in a later version of AOY.")
+        self.tiny.setEnabled(False)
+        form.addWidget(self.tiny)
         self.movable = QCheckBox("Can be picked up")
         self.movable.setToolTip("Turn this off for an item that can't be "
                                 "grabbed with the cursor.")
         self.movable.setChecked(True)
         form.addWidget(self.movable)
+
+        self.slots_heading = heading("Which of your slots does it fit in?")
+        self.slots_form = QVBoxLayout()
+        self.slots_form.setSpacing(6)
+        form.addLayout(self.slots_form)
+        self._make_slots()
 
         heading("What does it do?")
         self.feature_button = QPushButton("Paint, Power and Logic...")
@@ -531,6 +548,65 @@ class ItemBuilder(QDialog):
         form.addWidget(extra)
         form.addStretch(1)
         return page
+
+    def _make_slots(self) -> None:
+        """A checkbox and two buttons for each slot this mod made."""
+        while self.slots_form.count():
+            row = self.slots_form.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+        self.slot_checks: dict[str, QCheckBox] = {}
+        self.slot_buttons: dict[str, tuple] = {}
+        for slot in self._slot_types:
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            check = QCheckBox(slot["name"])
+            # A long name is cut off instead of widening the form.
+            check.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            check.toggled.connect(
+                lambda on, i=slot["id"]:
+                    self._blocked.discard(i) if on else self._blocked.add(i))
+            line.addWidget(check, 1)
+            self.slot_checks[slot["id"]] = check
+            buttons = []
+            for text, change in (("Edit Slot", self._edit_slot),
+                                 ("Delete Slot", self._delete_slot)):
+                if change is None:
+                    continue
+                button = QPushButton(text)
+                button.clicked.connect(
+                    lambda _checked=False, c=change, i=slot["id"]:
+                        self._change_slot(c, i))
+                line.addWidget(button)
+                buttons.append(button)
+            self.slot_buttons[slot["id"]] = tuple(buttons)
+            self.slots_form.addWidget(row)
+        self.slots_heading.setVisible(bool(self._slot_types))
+        self._show_slots()
+
+    def _change_slot(self, change, slot_id: str) -> None:
+        self._slot_types = list(change(slot_id, self))
+        self._make_slots()
+
+    def _show_slots(self) -> None:
+        """Tick the slots this item fits in at its size."""
+        for slot in self._slot_types:
+            check = self.slot_checks.get(slot["id"])
+            if check is None:
+                continue
+            fits = core.slot_accepts_size(slot, self.size_box.currentData())
+            check.blockSignals(True)
+            check.setEnabled(bool(fits))
+            check.setChecked(fits is None or (
+                fits and slot["id"] not in self._blocked))
+            check.blockSignals(False)
+            check.setToolTip(
+                f"{slot['name']} takes every item until you choose sizes for "
+                "it with Edit Slot." if fits is None else
+                f"Untick to keep this item out of {slot['name']}." if fits else
+                f"{slot['name']} has no spot for this size. Edit Slot can add "
+                "one.")
 
     def _make_preview(self) -> QVBoxLayout:
         side = QVBoxLayout()
@@ -607,7 +683,11 @@ class ItemBuilder(QDialog):
         self.name.setText(str(item.get("name_text")
                               or entry.get("display_name") or ""))
         self.subtitle.setText(str(entry.get("tooltip_subtitle") or ""))
-        self.size_box.setCurrentIndex(core._item_size(entry.get("size")))
+        # T0 is not a choice any more, so those items open as the smallest.
+        self.size_box.setCurrentIndex(
+            max(1, core._item_size(entry.get("size"))) - 1)
+        self._blocked = set(core._blocked_slots(entry.get("blocked_slots")))
+        self._show_slots()
         self.movable.setChecked(entry.get("movable") is not False)
         self.internal.setText(str(entry.get("class_name")
                                   or entry.get("id") or ""))
@@ -839,6 +919,7 @@ class ItemBuilder(QDialog):
             "tooltip_subtitle": self.subtitle.text().strip(),
             "size": self.size_box.currentData(),
             "movable": self.movable.isChecked(),
+            "blocked_slots": sorted(self._blocked & set(self.slot_checks)),
             "icon": self.icon,
             "icon_source": self.icon_file,
             "square_icon_background": bool(self.icon_background),

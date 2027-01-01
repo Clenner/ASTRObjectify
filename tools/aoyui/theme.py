@@ -261,7 +261,10 @@ QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid $line;
     border-radius: 5px; background-color: $field; }
 QCheckBox::indicator:checked { background-color: $accent;
     border-color: $accent_edge; image: url("$check"); }
-QCheckBox::indicator:disabled { border-color: $edge; }
+QCheckBox:disabled { color: $off; }
+QCheckBox::indicator:disabled { border-color: $edge;
+    background-color: $off_fill; }
+QCheckBox::indicator:checked:disabled { background-color: $off; }
 QLabel#subtitle { font-size: 15px; color: $sky_soft; }
 QLabel#sync { padding: 3px 10px; font-weight: 600; background: $button;
     color: $on_button;

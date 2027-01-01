@@ -1789,6 +1789,19 @@ class WindowTests(unittest.TestCase):
                          "Socket")
         self.assertIn("Socket", [tile.heading for tile in self.window.tiles])
 
+    def test_deleting_a_slot_from_an_item_asks_first(self):
+        self.window.open_mod_workspace(self.workspace)
+        core.save_slot_type(self.workspace, {"name": "Twin",
+                                             "slotlets": [[1, 1]]})
+        with mock.patch.object(interface.QMessageBox, "question",
+                               return_value=interface.QMessageBox.No):
+            left = self.window.delete_slot_type("twin")
+        self.assertEqual([slot["id"] for slot in left], ["twin"])
+        with mock.patch.object(interface.QMessageBox, "question",
+                               return_value=interface.QMessageBox.Yes):
+            self.assertEqual(self.window.delete_slot_type("twin"), [])
+        self.assertEqual(core.list_slot_types(self.workspace), [])
+
     def test_dots_only_show_who_needs_the_mod(self):
         self.window.open_mod_workspace(self.workspace)
         self.assertEqual(self.window.mod_sync(), "none")

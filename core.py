@@ -4824,6 +4824,11 @@ def fit_model(origin, extent, size) -> dict:
 _SIZE_CODE = inspect.getsource(_item_size) + inspect.getsource(fit_model)
 
 
+def _blocked_slots(value) -> list[str]:
+    """The custom slot types an item was told not to fit in."""
+    return sorted({str(slot_id).strip() for slot_id in value or []} - {""})
+
+
 def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     """Normalise UI create/edit changes into a kit build spec."""
     recipe = changes.get("recipe")
@@ -4836,6 +4841,7 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "tooltip_subtitle": str(changes.get("tooltip_subtitle") or "").strip(),
         "size": _item_size(changes.get("size")),
         "movable": changes.get("movable") is not False,
+        "blocked_slots": _blocked_slots(changes.get("blocked_slots")),
         "icon_source": str(changes.get("icon_source") or "").strip(),
         "surface_source": str(changes.get("surface_source") or "").strip(),
         "surface_low_color": changes.get("surface_low_color"),
@@ -5249,6 +5255,21 @@ def delete_slot_type(workspace_path, slot_id, root=None) -> bool:
 def _custom_slot_asset_name(slot_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9]+", "_", str(slot_id or "")).strip("_")
     return "AOYSlot_" + (safe or "Slot")
+
+
+def slot_block_tag(slot_id: str) -> str:
+    """The mark on an item that keeps it out of a custom slot type."""
+    return "AOYNoFit_" + _custom_slot_asset_name(slot_id)
+
+
+def slot_accepts_size(entry: dict, size) -> bool | None:
+    """Whether a custom slot type takes items of a size.
+
+    None when the slot has no sizes chosen: the game decides, so an item
+    can't be kept out of it.
+    """
+    plan = slot_fit_plan(entry)
+    return None if plan is None else max(1, _item_size(size)) in plan["allowed"]
 
 
 def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
@@ -5805,6 +5826,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "tooltip_subtitle": spec["tooltip_subtitle"],
         "size": spec["size"],
         "movable": spec["movable"],
+        "blocked_slots": spec["blocked_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -5842,7 +5864,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "description": changes.get("description", entry.get("description")),
         **{key: changes.get(key, entry.get(key))
            for key in ("tooltip_subtitle", "size", "movable", "icon_color",
-                       "icon_background")},
+                       "icon_background", "blocked_slots")},
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
         "surface_source": changes.get("surface_source", entry.get("surface_source")),
@@ -5912,6 +5934,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "tooltip_subtitle": spec["tooltip_subtitle"],
         "size": spec["size"],
         "movable": spec["movable"],
+        "blocked_slots": spec["blocked_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -7956,6 +7979,10 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         f"    cdo.set_editor_property('IsMovable', "
         f"{spec.get('movable') is not False})",
     ]
+    if spec.get("blocked_slots"):
+        tags = ", ".join(f"unreal.Name({slot_block_tag(slot_id)!r})"
+                         for slot_id in spec["blocked_slots"])
+        lines.append(f"    cdo.set_editor_property('tags', [{tags}])")
     # What the item is made of is a plain box around the model that nobody
     # sees. The game's models come in any size and some are solid as a ball,
     # so an item made of one would roll over.
@@ -8198,6 +8225,7 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
     if plan is not None:
         ask("bp-slot-tree", {"slot_tier": plan["slot_tier"],
                              "allowed": plan["allowed"],
+                             "blocked_tag": slot_block_tag(entry.get("id")),
                              "tree": plan["tree"]})
     try:
         fill_mesh_materials(workspace_path, mesh_path, root=root)

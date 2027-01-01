@@ -8191,6 +8191,39 @@ if (command == "bp-slot-tree")
                     : MathCall("BooleanOR", wanted, same);
             }
             acceptExpr = MathCall("BooleanAND", notNull, wanted!);
+            // An item that was told not to fit this slot carries its mark.
+            if (spec.TryGetProperty("blocked_tag", out var tagEl)
+                && tagEl.GetString() is string blockedTag
+                && blockedTag.Length > 0)
+            {
+                asset.AddNameReference(new FString(blockedTag));
+                int hasTag = EnsureFunctionImport("/Script/Engine", "Actor",
+                    "ActorHasTag");
+                var ask = new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_FinalFunction
+                {
+                    StackNode = new FPackageIndex(hasTag),
+                    Parameters = new UAssetAPI.Kismet.Bytecode
+                        .KismetExpression[]
+                    {
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_NameConst
+                            { Value = new FName(asset, blockedTag) },
+                    },
+                };
+                acceptExpr = MathCall("BooleanAND", acceptExpr,
+                    MathCall("Not_PreBool",
+                        new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+                        {
+                            ObjectExpression = new UAssetAPI.Kismet.Bytecode
+                                .Expressions.EX_LocalVariable
+                            {
+                                Variable = Ptr(acceptIndex, "Item"),
+                            },
+                            Offset = (uint)SizeOf(asset, ask),
+                            RValuePointer = Ptr(hasTag, "ReturnValue"),
+                            ContextExpression = ask,
+                        }));
+            }
         }
         var returnOut =
             new UAssetAPI.Kismet.Bytecode.Expressions.EX_LocalOutVariable

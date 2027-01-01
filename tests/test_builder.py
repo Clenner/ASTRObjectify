@@ -112,12 +112,12 @@ class LoadingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
-    def make(self, entry=None, item=None, taken=()):
+    def make(self, entry=None, item=None, taken=(), **more):
         self.built = []
         with mock.patch.object(itembuilder.ItemBuilder, "show_model"):
             window = itembuilder.ItemBuilder(
                 DATA, lambda *call: self.built.append(call), taken=taken,
-                entry=entry, item=item)
+                entry=entry, item=item, **more)
         window.show_model = lambda: None
         self.addCleanup(window.close)
         return window
@@ -272,8 +272,8 @@ class BuilderTests(unittest.TestCase):
                           first["tooltip_subtitle"]), (1, True, ""))
         self.assertEqual([window.size_box.itemText(n)[:2]
                           for n in range(window.size_box.count())],
-                         ["T0", "T1", "T2", "T3", "T4"])
-        window.size_box.setCurrentIndex(3)
+                         ["T1", "T2", "T3", "T4"])
+        window.size_box.setCurrentIndex(2)
         window.movable.setChecked(False)
         window.subtitle.setText(" Shiny ")
         changed = window.changes()
@@ -284,6 +284,97 @@ class BuilderTests(unittest.TestCase):
         again = self.make(entry, {"name_text": "Lamp"}).changes()
         self.assertEqual((again["size"], again["movable"],
                           again["tooltip_subtitle"]), (4, False, "Glowy"))
+
+    def test_t0_is_a_grayed_out_checkbox(self):
+        window = self.make()
+        self.assertIn("T0", window.tiny.text())
+        self.assertFalse(window.tiny.isEnabled())
+        self.assertFalse(window.tiny.isChecked())
+        # An item from when T0 was a size opens as the smallest size left.
+        old = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                         "size": 0}, {"name_text": "Lamp"})
+        self.assertEqual(old.changes()["size"], 1)
+
+    def test_a_checkbox_that_cant_be_used_looks_gray(self):
+        self.addCleanup(APP.setStyleSheet, APP.styleSheet())
+        theme.apply(theme.Look())
+        box = itembuilder.QCheckBox("Tiny")
+        for checked in (False, True):
+            pictures = []
+            for enabled in (True, False):
+                box.setChecked(checked)
+                box.setEnabled(enabled)
+                box.ensurePolished()
+                box.resize(box.sizeHint())
+                pictures.append(box.grab().toImage())
+            bright = [max(picture.pixelColor(x, y).value()
+                          for x in range(0 if checked else 22, picture.width())
+                          for y in range(picture.height()))
+                      for picture in pictures]
+            self.assertLess(bright[1], bright[0] - 40)
+
+    SLOTS = [
+        {"id": "socket", "name": "Socket", "strokes": [], "slotlets": [[1, 1]],
+         "fits": {"t1": [[[1, 1]]], "t2": [], "t3": [], "t4": []}},
+        {"id": "twin", "name": "Twin", "strokes": [],
+         "slotlets": [[1, 1], [7, 1]],
+         "fits": {"t1": [], "t2": [[[1, 1], [7, 1]]], "t3": [], "t4": []}},
+        {"id": "old", "name": "Old", "strokes": [], "slotlets": [[1, 1]]}]
+
+    def test_each_custom_slot_has_a_checkbox_for_whether_the_item_fits(self):
+        window = self.make(slot_types=self.SLOTS)
+        boxes = window.slot_checks
+        self.assertEqual([box.text() for box in boxes.values()],
+                         ["Socket", "Twin", "Old"])
+        self.assertTrue(boxes["socket"].isEnabled())
+        self.assertTrue(boxes["socket"].isChecked())
+        # Nothing of this size fits there, so there is nothing to choose.
+        self.assertFalse(boxes["twin"].isEnabled())
+        self.assertFalse(boxes["twin"].isChecked())
+        # A slot with no sizes chosen takes everything.
+        self.assertFalse(boxes["old"].isEnabled())
+        self.assertTrue(boxes["old"].isChecked())
+        self.assertEqual(window.changes()["blocked_slots"], [])
+        boxes["socket"].setChecked(False)
+        self.assertEqual(window.changes()["blocked_slots"], ["socket"])
+        window.size_box.setCurrentIndex(1)
+        self.assertFalse(boxes["socket"].isEnabled())
+        self.assertTrue(boxes["twin"].isChecked())
+        boxes["twin"].setChecked(False)
+        window.size_box.setCurrentIndex(0)
+        self.assertFalse(boxes["socket"].isChecked())
+        self.assertEqual(window.changes()["blocked_slots"], ["socket", "twin"])
+        again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                           "blocked_slots": ["socket"]},
+                          {"name_text": "Lamp"}, slot_types=self.SLOTS)
+        self.assertFalse(again.slot_checks["socket"].isChecked())
+        self.assertTrue(self.make().slots_heading.isHidden())
+
+    def test_slots_can_be_edited_and_deleted_from_the_item(self):
+        done = []
+        left = list(self.SLOTS)
+
+        def edit(slot_id, _parent):
+            done.append(("edit", slot_id))
+            left[0] = {**left[0], "name": "Renamed"}
+            return left
+
+        def delete(slot_id, _parent):
+            done.append(("delete", slot_id))
+            return [slot for slot in left if slot["id"] != slot_id]
+
+        window = self.make(slot_types=self.SLOTS, edit_slot=edit,
+                           delete_slot=delete)
+        window.slot_checks["socket"].setChecked(False)
+        edits = [b for b in window.findChildren(itembuilder.QPushButton)
+                 if b.text() == "Edit Slot"]
+        self.assertEqual(len(edits), 3)
+        edits[0].click()
+        self.assertEqual(window.slot_checks["socket"].text(), "Renamed")
+        self.assertFalse(window.slot_checks["socket"].isChecked())
+        window.slot_buttons["twin"][1].click()
+        self.assertEqual(list(window.slot_checks), ["socket", "old"])
+        self.assertEqual(done, [("edit", "socket"), ("delete", "twin")])
 
     def test_the_form_is_never_wider_than_its_side_of_the_window(self):
         window = self.make()

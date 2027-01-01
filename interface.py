@@ -704,8 +704,10 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
       (<b>.png</b>). The preview on the right follows along.</li>
   <li><b>How big is it?</b> resizes the model and decides which slots the item
-      fits into, from <b>T0</b> (tiny, goes into small slots) to <b>T4</b>
-      (extra large). Turn off <b>Can be picked up</b> if nobody should be able
+      fits into, from <b>T1</b> (small) to <b>T4</b> (extra large). If you
+      made your own slots, each one has a checkbox: untick it to keep the item
+      out of that slot. <b>Edit Slot</b> and <b>Delete Slot</b> are next to it.
+      After changing a slot, use <b>Edit &rarr; Rebuild All</b>. Turn off <b>Can be picked up</b> if nobody should be able
       to grab it with the cursor. The small text under the name in the game is
       yours to write as well.</li>
   <li><b>Copy a Game Item...</b> fills everything in from an item in the game.
@@ -5735,9 +5737,28 @@ class AOYWindow(QMainWindow):
             return
         self.edit_slot_type(None)
 
-    def edit_slot_type(self, slot_id: str | None) -> None:
+    def delete_slot_type(self, slot_id: str, parent=None) -> list[dict]:
+        """Ask, then delete a slot type. Gives back the ones left."""
+        slots = core.list_slot_types(self.active_mod)
+        slot = next((s for s in slots if s["id"] == slot_id), None)
+        if slot is None or QMessageBox.question(
+                parent or self, "Delete Slot?",
+                f'Delete "{slot["name"]}"? This can\'t be undone.\n\n'
+                "Items that have this slot on them get a cable plug there "
+                "instead the next time you save them.") != QMessageBox.Yes:
+            return slots
+        core.delete_slot_type(self.active_mod, slot_id)
+        self._refresh_workspace()
+        return core.list_slot_types(self.active_mod)
+
+    def edit_slot_type(self, slot_id: str | None, parent=None) -> list[dict]:
+        """Open the slot designer. Gives back the slots there are after it."""
         if self.active_mod is None:
-            return
+            return []
+        self._design_slot(slot_id, parent or self)
+        return core.list_slot_types(self.active_mod)
+
+    def _design_slot(self, slot_id: str | None, parent) -> None:
         slot = None
         if slot_id is not None:
             slot = next(
@@ -5746,7 +5767,7 @@ class AOYWindow(QMainWindow):
             if slot is None:
                 return
         dialog = slotdesigner.SlotDesignerDialog(
-            slot, self, slot_types=core.list_slot_types(self.active_mod))
+            slot, parent, slot_types=core.list_slot_types(self.active_mod))
         result = dialog.exec()
         if result == 2 and dialog.deleted:
             if slot is not None:
@@ -5984,7 +6005,8 @@ class AOYWindow(QMainWindow):
         builder = itembuilder.ItemBuilder(
             data, build, [str(e.get("id")) for e in made], entry, item,
             remove, self.show_help, self,
-            slot_types=core.list_slot_types(self.active_mod))
+            slot_types=core.list_slot_types(self.active_mod),
+            edit_slot=self.edit_slot_type, delete_slot=self.delete_slot_type)
         if builder.exec() != QDialog.Accepted:
             return
         self._refresh_workspace()

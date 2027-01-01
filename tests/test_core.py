@@ -1044,6 +1044,18 @@ class KitBuildTests(WorkspaceCase):
         self.assertNotIn("AOY Item", core._kit_item_script(
             "/Game/Mods/AOY/Mod", "Lamp", spec, "result.json"))
 
+    def test_slots_an_item_should_not_fit_are_marked_on_it(self):
+        plain = core._kit_spec_from_changes({}, "Lamp")
+        self.assertEqual(plain["blocked_slots"], [])
+        self.assertNotIn("'tags'", core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp", plain, "result.json"))
+        script = core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp", core._kit_spec_from_changes(
+                {"blocked_slots": ["twin", "twin", ""]}, "Lamp"),
+            "result.json")
+        self.assertIn(f"'tags', [unreal.Name({core.slot_block_tag('twin')!r})]",
+                      script)
+
     def test_the_invisible_box_has_no_walking_path_data(self):
         script = core._kit_item_script(
             "/Game/Mods/AOY/Mod", "Lamp",
@@ -1054,7 +1066,7 @@ class KitBuildTests(WorkspaceCase):
     def test_size_pickup_and_subtitle_are_remembered(self):
         workspace = core.create_mod_workspace("Sizes", self.root)
         chosen = {"name": "Lamp", "size": 2, "movable": False,
-                  "tooltip_subtitle": "Glowy"}
+                  "tooltip_subtitle": "Glowy", "blocked_slots": ["twin"]}
 
         def build(ws, name, spec, *_args):
             self.spec = spec
@@ -1068,6 +1080,7 @@ class KitBuildTests(WorkspaceCase):
         for where in (self.spec, entry):
             self.assertEqual((where["size"], where["movable"],
                               where["tooltip_subtitle"]), (2, False, "Glowy"))
+            self.assertEqual(where["blocked_slots"], ["twin"])
 
     def test_the_users_own_files_are_left_to_unreal(self):
         asked = self.looked({"icon_source": "C:/i.png",
