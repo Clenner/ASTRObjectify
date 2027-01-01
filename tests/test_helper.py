@@ -33,6 +33,45 @@ class BuiltItemTests(unittest.TestCase):
         self.assertEqual(audit["failures"], [])
         self.assertEqual(audit["value_issues"], [])
 
+    def test_an_item_without_a_size_gets_the_hidden_platform_base(self):
+        lamp = self.folder / "Lamp_BP.uasset"
+        core._add_item_body(
+            lamp, "/Game/Mods/AOY/M", "Lamp",
+            {"mesh_source": "C:/lamp.obj", "size": core.NO_SIZE,
+             "mesh_bounds": [[0, 0, 0], [300, 300, 50]], "connectors": []})
+        parts, links, _exports = core._read_parts(lamp)
+        base = parts["BodySlot_GEN_VARIABLE"]
+        self.assertIn("Platform_BodySlot",
+                      links[str(base["ChildSlotClass"])])
+        self.assertEqual((base["SlotVisible"], base["bVisible"]),
+                         ("False", "False"))
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+
+    def test_a_lock_node_switches_whether_the_item_can_be_moved(self):
+        names = self.finish({
+            "nodes": [{"id": 1, "kind": "event", "event": "use"},
+                      {"id": 2, "kind": "lock"}],
+            "edges": [{"from": [1, "exec"], "to": [2, "exec"]}]})
+        self.assertIn(b"IsMovable", names)
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+
+    def test_an_own_items_recipe_changes_in_its_file_and_in_the_plan(self):
+        lamp = self.folder / "Lamp_IT.uasset"
+        plan = {"items": [{"id": "Lamp", "asset_rel": "Lamp_IT.uasset"}]}
+        with mock.patch.object(core, "_resolve_workspace"), \
+                mock.patch.object(core, "read_item_plan", return_value=plan), \
+                mock.patch.object(core, "write_item_plan") as write, \
+                mock.patch.object(core, "mod_game_asset", return_value=lamp):
+            core.set_custom_item_recipe("mod", "Lamp_IT.uasset", [{
+                "item_path": "/Game/Items/ItemTypes/Minables/Resin/Resin",
+                "count": 3}])
+        saved = write.call_args.args[1]["items"][0]["recipe"]
+        self.assertEqual([(part["item_path"], float(part["count"]))
+                          for part in saved],
+                         [("/Game/Items/ItemTypes/Minables/Resin", 3.0)])
+
     def test_saving_everything_saves_what_a_file_uses_first(self):
         # Inside the files the lamp is called AOY_LookTest.
         folder = self.folder / "Content/Mods/AOY/AOYLookTest"

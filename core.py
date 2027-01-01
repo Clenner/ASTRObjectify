@@ -4253,6 +4253,21 @@ def custom_item_outputs(workspace_path,
     return result
 
 
+def set_custom_item_recipe(workspace_path, asset_rel: str, desired: list,
+                           root: str | Path | None = None) -> None:
+    """Change what one of the mod's own items costs, without rebuilding it."""
+    workspace = _resolve_workspace(workspace_path, root)
+    plan = read_item_plan(workspace, root)
+    entry = next((item for item in plan["items"]
+                  if item.get("asset_rel") == asset_rel), None)
+    if entry is None:
+        raise ValueError("That item is no longer in this mod.")
+    set_recipe_ingredients(mod_game_asset(workspace, asset_rel, root), "*",
+                           desired)
+    entry["recipe"] = _saved_recipe(workspace, entry, root)
+    write_item_plan(workspace, plan, root)
+
+
 def set_custom_item_printers(workspace_path, printers: dict,
                              root: str | Path | None = None) -> None:
     """Choose which printers make this mod's items: {printer: [refs]}.
@@ -4801,7 +4816,8 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
 # can take the item.
 NO_SIZE = -1
 ITEM_SIZES = {
-    NO_SIZE: (0.0, 0.0, "/Game/Slots/ResourceSlotBody"),
+    # The base of the game's platforms: it settles on the ground.
+    NO_SIZE: (0.0, 0.0, "/Game/Slots/ChassisSlots/Platform_BodySlot"),
     0: (55.0, 70.0, "/Game/Slots/ResourceSlotBody"),
     1: (100.0, 120.0, "/Game/Slots/ResourceSlotBody"),
     2: (275.0, 330.0, "/Game/Slots/ChassisSlots/Chassis_BodySlot"),
@@ -4844,6 +4860,16 @@ def _blocked_slots(value) -> list[str]:
     return sorted({str(slot_id).strip() for slot_id in value or []} - {""})
 
 
+def _uses_on_use(logic) -> bool:
+    """Whether anything is plugged into the logic's On Use node."""
+    logic = logic if isinstance(logic, dict) else {}
+    ids = {node.get("id") for node in logic.get("nodes") or []
+           if node.get("kind") == "event"
+           and (node.get("event") or "use") == "use"}
+    return any(edge["from"][0] in ids or edge["to"][0] in ids
+               for edge in logic.get("edges") or [])
+
+
 def _kit_spec_from_changes(changes: dict, name: str) -> dict:
     """Normalise UI create/edit changes into a kit build spec."""
     recipe = changes.get("recipe")
@@ -4856,6 +4882,7 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "tooltip_subtitle": str(changes.get("tooltip_subtitle") or "").strip(),
         "size": _item_size(changes.get("size")),
         "movable": changes.get("movable") is not False,
+        "usable": _uses_on_use(changes.get("logic")),
         "blocked_slots": _blocked_slots(changes.get("blocked_slots")),
         "icon_source": str(changes.get("icon_source") or "").strip(),
         "surface_source": str(changes.get("surface_source") or "").strip(),
@@ -8357,7 +8384,8 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    item_comp.set_editor_property('ItemType', itgen)",
         "    try:",
         "        click = cdo.get_editor_property('ClickableComponent')",
-        "        click.set_editor_property('has_use_interaction_by_default', True)",
+        "        click.set_editor_property('has_use_interaction_by_default', "
+        f"{spec.get('usable') is not False})",
         "        click.set_editor_property('show_primary_indicator', True)",
         "        click.set_editor_property('use_action_requries_hold', False)",
         "        click.set_editor_property('default_use_context', "
@@ -8855,7 +8883,7 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
 
     slots = [{"name": ITEM_BASE, "slot_class": ITEM_SIZES[size][2],
               "location": [0, 0, 0], "rotation": [0, 0, 180],
-              "variable": True}]
+              "variable": True, "hidden": size == NO_SIZE}]
     slot_types = spec.get("slot_types") or []
     for index, (point, rotation, io_id, io_type) in enumerate(
             _connector_slot_specs(
@@ -8993,6 +9021,7 @@ NODE_TITLES = {
     "if": "If",
     "destroy": "Destroy Item",
     "toggle": "Toggle",
+    "lock": "Lock",
     "call": "Call",
     "constant": "Value",
     "int": "Value",
@@ -9413,7 +9442,7 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
                     "'Power available' pin, and the power generated, "
                     "consumed and stored on its other number pins.")
             return {"io_input": io_id, "type": NUMBER_TYPE}
-        if kind == "toggle":
+        if kind in ("toggle", "lock"):
             return {"toggled": f"AOYToggle{node_id}", "type": "bool"}
         if kind == "getvar":
             prop, var_type, _name = variable_info(node)
@@ -9617,6 +9646,11 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             return [{"destroy": True}], False
         if kind == "toggle":
             return [{"toggle": f"AOYToggle{node_id}"}], False
+        if kind == "lock":
+            locked = {"toggled": f"AOYToggle{node_id}", "type": "bool"}
+            return [{"toggle": f"AOYToggle{node_id}"},
+                    {"movable": {"bool": "not", "a": locked,
+                                 "type": "bool"}}], False
         if kind == "setvar":
             prop, var_type, name = variable_info(node)
             value = input_value(node_id, "value")

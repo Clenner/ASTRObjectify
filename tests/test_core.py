@@ -1104,6 +1104,26 @@ class KitBuildTests(WorkspaceCase):
         self.assertNotIn("AOY Item", core._kit_item_script(
             "/Game/Mods/AOY/Mod", "Lamp", spec, "result.json"))
 
+    def test_the_use_button_is_only_there_when_it_does_something(self):
+        def script(logic):
+            return core._kit_item_script(
+                "/Game/Mods/AOY/Mod", "Lamp",
+                core._kit_spec_from_changes({"logic": logic}, "Lamp"),
+                "result.json")
+        use = {"id": 1, "kind": "event", "event": "use"}
+        wired = {"nodes": [use, {"id": 2, "kind": "lock"}],
+                 "edges": [{"from": [1, "exec"], "to": [2, "exec"]}]}
+        setting = "'has_use_interaction_by_default', "
+        self.assertIn(setting + "True", script(wired))
+        for logic in (None, {}, {"nodes": [use], "edges": []}):
+            self.assertIn(setting + "False", script(logic))
+
+    def test_an_item_without_a_size_settles_on_the_ground(self):
+        # The game's platforms and solar arrays use this base; the one for
+        # small resources lets an item roll around.
+        self.assertEqual(core.ITEM_SIZES[core.NO_SIZE][2],
+                         "/Game/Slots/ChassisSlots/Platform_BodySlot")
+
     def test_an_item_without_a_size_keeps_its_own_and_skips_game_slots(self):
         def script(size):
             return core._kit_item_script(
@@ -1445,6 +1465,28 @@ class LogicGraphTests(unittest.TestCase):
                  node(5, "constant", const_type="key", const_value="H")],
                 [wire(1, "exec", 2, "exec"), wire(3, "value", 2, "cond"),
                  wire(4, "value", 3, "a"), wire(5, "value", 3, "b")])
+
+    def test_a_lock_node_holds_the_item_in_place_and_remembers_it(self):
+        body = self.compile(
+            [node(2, "lock"), node(3, "destroy")],
+            [wire(1, "exec", 2, "exec"), wire(2, "exec", 3, "exec")])
+        locked = {"toggled": "AOYToggle2", "type": "bool"}
+        self.assertEqual(body["ops"], [
+            {"toggle": "AOYToggle2"},
+            {"movable": {"bool": "not", "a": locked, "type": "bool"}},
+            {"destroy": True}])
+        # Whether it is locked is saved, and it never starts out locked.
+        self.assertEqual((body["switches_on"], body["switches_unsaved"]),
+                         ([], []))
+        text = self.compile(
+            [node(2, "lock"), node(4, "if"),
+             node(5, "constant", const_type="str", const_value="Unlock"),
+             node(6, "constant", const_type="str", const_value="Lock")],
+            [wire(1, "exec", 2, "exec"), wire(2, "value", 4, "cond"),
+             wire(5, "value", 4, "true"), wire(6, "value", 4, "false"),
+             wire(4, "any", 1, "text")])
+        self.assertIn(locked, core._find_in(text["tick_ops"], "b")
+                      + core._find_in(text["tick_ops"], "a"))
 
     def test_a_toggle_flips_on_use_and_can_be_read_on_tick(self):
         body = self.compile(

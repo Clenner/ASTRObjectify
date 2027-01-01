@@ -90,7 +90,8 @@
   frame; its **dt** pin is the seconds since the last frame) and/or **Timer** (runs
   the nodes after it every few seconds; type the seconds in its box). Friendly nodes:
   **IO** (pick a cable plug to give, take or read power; plug the amount in), **Toggle** (an on/off
-  switch that flips each time it runs and can start either way), **Set Variable**
+  switch that flips each time it runs and can start either way), **Lock** (holds the
+  item in place, and lets go the next time), **Set Variable**
   and **Get Variable** (remember a number or true/false under a name you type
   and read it back anywhere in the logic), **Change Attribute** (swap the item's
   title, description or subtitle for words you type while the game is running), **If** (passes

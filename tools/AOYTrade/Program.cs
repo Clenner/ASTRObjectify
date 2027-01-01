@@ -5815,6 +5815,16 @@ if (command == "bp-add-child-slots")
                 MakeRotatorStruct(asset, "RelativeRotation", rot[0], rot[1], rot[2]),
             },
         };
+        // Like under the game's platforms, where the base isn't seen.
+        if (slotEl.TryGetProperty("hidden", out var hiddenEl)
+            && hiddenEl.GetBoolean())
+            foreach (var shown in new[] { "SlotVisible", "bVisible" })
+            {
+                asset.AddNameReference(new FString(shown));
+                asset.AddNameReference(new FString("BoolProperty"));
+                template.Data.Add(new BoolPropertyData(
+                    new FName(asset, shown)) { Value = false });
+            }
         asset.Exports.Add(template);
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
@@ -7255,6 +7265,20 @@ if (command == "bp-add-function")
                     VariableExpression = Switch(name),
                     AssignmentExpression = MathCall("Not_PreBool",
                         Switch(name)),
+                });
+            }
+            else if (op.TryGetProperty("movable", out var movable))
+            {
+                // The game's own switch for whether it can be picked up.
+                body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+                {
+                    VariableExpression = new UAssetAPI.Kismet.Bytecode
+                        .Expressions.EX_InstanceVariable
+                    {
+                        Variable = OwnerPointer("/Script/Astro/PhysicalItem",
+                            "Class", "IsMovable"),
+                    },
+                    AssignmentExpression = BuildExpr(movable),
                 });
             }
             else if (op.TryGetProperty("set", out var setName))

@@ -48,9 +48,9 @@ class FeatureEditorTests(unittest.TestCase):
     def test_palette_stays_small_with_one_logic_node(self):
         entries = [e for _group, group in nodegraph.CATALOG for e in group]
         kinds = [e["kind"] for e in entries]
-        self.assertEqual(len(entries), 16)
+        self.assertEqual(len(entries), 17)
         self.assertEqual([len(group) for _title, group in nodegraph.CATALOG],
-                         [3, 6, 7])
+                         [3, 7, 7])
         self.assertEqual(kinds.count("bool"), 1)
         self.assertEqual(kinds.count("setvar"), 1)
         self.assertEqual(kinds.count("getvar"), 1)
@@ -1096,6 +1096,16 @@ class LogicEditorTests(unittest.TestCase):
             edge(4, "value", 2, "true"), edge(4, "value", 3, "true"),
             edge(2, "any", 3, "false"), edge(3, "any", 1, "text")])
 
+    def test_a_lock_node_can_be_added_wired_and_opened_again(self):
+        editor = self.make()
+        lock = editor.add_node_at("lock", QPointF(0, 0))
+        use = next(n for n in editor._nodes.values() if n.kind == "event")
+        self.assertTrue(nodegraph.connect(use.port("exec", False),
+                                          lock.port("exec", True)))
+        again = self.make(editor.to_graph())
+        self.assertIn("lock", [n.kind for n in again._nodes.values()])
+        self.assertIsNotNone(lock.port("value", False))
+
     def test_a_toggle_starts_off_unless_you_pick_on(self):
         editor = self.make()
         switch = editor.add_node_at("toggle", QPointF(0, 0))
@@ -1699,6 +1709,17 @@ class WindowTests(unittest.TestCase):
             if self.window._safe_wait is not None:
                 self.window._safe_wait.join(5)
         return steps
+
+    def test_scrolling_past_a_dropdown_does_not_change_it(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QComboBox
+        class Scroll(QEvent):
+            def __init__(self):
+                super().__init__(QEvent.Wheel)
+        box, event = QComboBox(), Scroll()
+        watcher = interface.effects._Watcher()
+        self.assertTrue(watcher.eventFilter(box, event))
+        self.assertFalse(event.isAccepted())
 
     def test_safe_launch_does_every_step_in_order(self):
         self.assertIn("Safe Launch...", self.labels(self.window.file_menu))

@@ -775,6 +775,8 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       switch the word on <b>On Use</b> while playing.
       <b>Toggle</b> is a switch: it flips between on and off each time it
       runs, and an <b>If</b> can check it. Its box says how it starts.
+      <b>Lock</b> holds the item in place so nobody can pick it up, and lets
+      go the next time it runs.
       <b>If</b>, <b>Compare</b>, <b>Math</b>, <b>Logic</b>, <b>Value</b> and
       <b>Destroy Item</b> are the other friendly nodes. The arrow keys move
       around, and the mouse wheel or <b>-</b> and <b>=</b> zoom.</li>
@@ -3763,17 +3765,14 @@ class AOYWindow(QMainWindow):
                 return
             recipe_file = item.get("recipe_file") or ""
             export = item.get("recipe_export") or ""
-            if item.get("custom"):
-                QMessageBox.information(
-                    dialog, "Your Item",
-                    "This is one of your own items. To change its recipe, "
-                    "open the item from the workspace and press Save Item.")
-                return
             if not recipe_file or not export:
                 QMessageBox.information(dialog, "No Recipe",
                                         "This item has no construction recipe.")
                 return
-            recipe_path = extracted / Path(recipe_file)
+            # Your own items only exist in the mod, not in the game.
+            recipe_path = (core.mod_game_asset(self.active_mod, recipe_file)
+                           if item.get("custom")
+                           else extracted / Path(recipe_file))
             try:
                 available = core.read_recipe_imports(recipe_path)
             except (ValueError, OSError) as exc:
@@ -3913,7 +3912,18 @@ class AOYWindow(QMainWindow):
                         return
 
             for ingredient in current:
-                ref = ingredient.get("item_ref", 0)
+                ref = ingredient.get("item_ref")
+                path = str(ingredient.get("item_path") or "")
+                if ref is None and path:
+                    leaf = path.rsplit("/", 1)[-1]
+                    if not path.endswith(f"/{leaf}/{leaf}"):
+                        path = f"{path}/{leaf}"
+                    ref = next((number for number, known
+                                in import_paths.items() if known == path), None)
+                    add_ingredient_row(display_for_path(path), ref,
+                                       ingredient.get("count", 1), path)
+                    continue
+                ref = ref or 0
                 add_ingredient_row(display_for_ref(ref), ref,
                                    ingredient.get("count", 1),
                                    import_paths.get(ref, ""))
@@ -4193,6 +4203,9 @@ class AOYWindow(QMainWindow):
             errors: list[str] = []
             compatible: list[str] = []
 
+            own_files = {entry["asset_rel"] for entry
+                         in core.custom_item_outputs(self.active_mod)}
+
             def staged_path(game_rel: str) -> Path:
                 if game_rel not in staged:
                     core.stage_game_asset(self.active_mod, game_rel)
@@ -4203,6 +4216,10 @@ class AOYWindow(QMainWindow):
             try:
                 for (game_rel, export), desired in recipe_edits.items():
                     try:
+                        if game_rel in own_files:
+                            core.set_custom_item_recipe(
+                                self.active_mod, game_rel, desired)
+                            continue
                         path = staged_path(game_rel)
                         apply_recipe_diff(path, export, desired)
                     except (ValueError, OSError) as exc:
@@ -4271,7 +4288,9 @@ class AOYWindow(QMainWindow):
             own_moved = any(
                 set(custom_picks[name]) != custom_refs & set(initial_refs[name])
                 for name in printers)
-            if (compatible or own_moved or state["moved"]) and not owned:
+            if (compatible or own_moved or state["moved"]
+                    or any(rel in own_files for rel, _ in recipe_edits)) \
+                    and not owned:
                 owned.add(PRINTER_METADATA_MARKER)
             try:
                 core.mark_workspace_editor(self.active_mod, "printers", owned)

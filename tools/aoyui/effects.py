@@ -12,8 +12,8 @@ import numpy as np
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation,
                             Qt, QUrl, QVariantAnimation)
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QAbstractButton, QDialog, QMessageBox,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDialog,
+                               QMessageBox, QWidget)
 
 try:
     from PySide6.QtMultimedia import QSoundEffect
@@ -154,6 +154,10 @@ class _Watcher(QObject):
 
     def eventFilter(self, target, event):
         kind = event.type()
+        if kind == QEvent.Wheel and isinstance(target, QComboBox):
+            # Scrolling past a dropdown must not change what is chosen in it.
+            event.ignore()
+            return True                 # What it sits on scrolls instead.
         if kind == QEvent.Enter:
             if isinstance(target, QAbstractButton) and target.isEnabled():
                 play("hover")

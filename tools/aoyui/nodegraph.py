@@ -47,6 +47,8 @@ CATALOG = (
         {"kind": "destroy", "label": "Destroy Item — make this item disappear"},
         {"kind": "toggle",
          "label": "Toggle — a switch that flips on and off"},
+        {"kind": "lock",
+         "label": "Lock — hold this item in place, or let go again"},
         {"kind": "io",
          "label": "IO — give or take power, or move items in a slot"},
         {"kind": "setvar",
@@ -107,6 +109,7 @@ KINDS = {
     "if": ("If", ["cond", "true", "false"], ["any"], "#3d6fa8"),
     "destroy": ("Destroy Item", ["exec"], [], "#a94442"),
     "toggle": ("Toggle", ["exec"], ["exec", "value"], "#9b59b6"),
+    "lock": ("Lock", ["exec"], ["exec", "value"], "#a94442"),
     "call": ("Call", ["exec"], [], "#a94442"),
     "constant": ("Value", [], ["value"], "#1f8a70"),
     "int": ("Value", [], ["value"], "#1f8a70"),
@@ -141,6 +144,9 @@ PORT_LAYOUT = {
     "destroy": ([("exec", "", "exec")], []),
     "toggle": ([("exec", "", "exec")],
                [("exec", "", "exec"), ("value", "Is on (true/false)", "bool")]),
+    "lock": ([("exec", "", "exec")],
+             [("exec", "", "exec"),
+              ("value", "Is locked (true/false)", "bool")]),
     "call": ([("exec", "", "exec")], []),
     "constant": ([], [("value", "Value", "dynamic")]),
     "int": ([], [("value", "Value", "number")]),
@@ -230,6 +236,12 @@ HELP = {
         "the white arrow reaches it, it flips. Plug 'Is on' into an If to do something only "
         "while it's on. With Save state, it is remembered when the game is "
         "saved, along with the power your IOs were moving."),
+    "lock": (
+        "Lock",
+        "Holds this item in place so nobody can pick it up. The next time the "
+        "white arrow reaches it, it lets go again. Plug 'Is locked' into an If "
+        "to show Unlock or Lock on the On Use button. It is remembered when "
+        "the game is saved."),
     "io": (
         "IO",
         "Uses the IO you pick. A cable plug can both give and take power: "
