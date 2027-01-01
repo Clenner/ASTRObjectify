@@ -1659,6 +1659,24 @@ class WindowTests(unittest.TestCase):
     def labels(self, menu):
         return [action.text() for action in menu.actions()]
 
+    def test_a_slots_own_files_are_not_a_tile_of_their_own(self):
+        slot = core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
+        name = core._custom_slot_asset_name(slot["id"])
+        package = self.workspace / core.read_mod_metafile(
+            self.workspace)["package_folder"]
+        folder = package / "Astro/Content/Mods/AOY/Dots"
+        folder.mkdir(parents=True)
+        for made in (name, name + "Mesh"):
+            for suffix in (".uasset", ".uexp"):
+                (folder / (made + suffix)).write_bytes(b"x")
+        self.window.open_mod_workspace(self.workspace)
+        self.assertEqual([tile.heading for tile in self.window.tiles],
+                         ["Slot 1"])
+        # Files nobody else owns still get their tile.
+        (folder / "Something.uasset").write_bytes(b"x")
+        self.window._refresh_workspace()
+        self.assertIn("Files", [tile.heading for tile in self.window.tiles])
+
     def test_fetus_mode_hides_the_explanations_when_off(self):
         import theme
         self.addCleanup(theme.explain, True)

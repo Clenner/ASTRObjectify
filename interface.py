@@ -1667,6 +1667,11 @@ class AOYWindow(QMainWindow):
         # A changed game slot has its own tile, so it isn't a loose file too.
         slot_bases = {core.asset_base(Path(rel).stem)
                       for rel in editors.get("slots", [])}
+        # The same goes for what was built from this mod's own slots.
+        for entry in slot_types:
+            made = core._custom_slot_asset_name(entry["id"])
+            slot_bases |= {core.asset_base(made),
+                           core.asset_base(made + "Mesh")}
         printer_owned = {
             core.asset_base(Path(rel).stem)
             for rel in editors.get("printers", [])
