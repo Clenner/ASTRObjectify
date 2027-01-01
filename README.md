@@ -73,9 +73,10 @@
   ModdingKit, cooks them and stages them in the mod. Items are never clones of
   a vanilla item. A name is all it needs. From there, pick a model and an icon
   by picture from the game, or use your own FBX/OBJ and PNG, and copy the
-  details of a game item as a starting point. **How big is it?** (T1 to T4)
-  resizes the model and gives the item the matching base, so it stands up and
-  fits into slots of that size (or **None**, for only your own slots); each of your own slot types gets a checkbox for
+  details of a game item as a starting point. **Which slot size does it
+  fit?** (T1 to T4, or **None** for only your own slots) gives the item the
+  matching base, and **How big does it look?** sets the size of the model on
+  its own; each of your own slot types gets a checkbox for
   whether the item fits there; **Can be picked up** decides if the cursor can
   grab it. Each custom item gets its own workspace tile, and
   it is added to the game's item lists through the mod loader's integrator.

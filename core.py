@@ -4810,10 +4810,11 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     _write_json(path, data)
 
 
-# How big an item of each size is (width and height in game units), and the base
-# the game puts under items of that size so they stand and fit into slots.
-# No size: the model stays as big as it is made, and only the mod's own slots
-# can take the item.
+# An item has two of these. Its "size" is the slot size it fits in and decides
+# the base (the last value) the game puts under items like that. Its
+# "model_size" is how big it looks (width and height in game units).
+# No size: only the mod's own slots take the item. No model size: the model is
+# as big as it is made.
 NO_SIZE = -1
 ITEM_SIZES = {
     # The base of the game's platforms: it settles on the ground.
@@ -4836,8 +4837,23 @@ def _item_size(value) -> int:
     return size if size in ITEM_SIZES else 1
 
 
+def model_size(item: dict) -> int:
+    """How big an item looks, whatever slots it fits in."""
+    if item.get("model_size") is not None:
+        return _item_size(item["model_size"])
+    # Items from before this choice: their slot size also sized the model.
+    size = _item_size(item.get("size"))
+    if size != NO_SIZE:
+        return size
+    # Models made for the catalog's pictures are huge; their name says the
+    # size of the real thing.
+    mesh = str(item.get("catalog_mesh") or item.get("mesh_object") or "")
+    named = re.search(r"/catalog_icon[^/]*_T([1-4])$", mesh, re.IGNORECASE)
+    return int(named[1]) if named and not item.get("mesh_source") else NO_SIZE
+
+
 def fit_model(origin, extent, size) -> dict:
-    """How to shrink or grow a model to its size and stand it on the ground.
+    """How to shrink or grow a model to its model size and put it on the ground.
 
     ``origin`` and ``extent`` are the middle and half size of the model. A point
     p of the model ends up at p * scale + offset.
@@ -4881,6 +4897,7 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "description": str(changes.get("description") or ""),
         "tooltip_subtitle": str(changes.get("tooltip_subtitle") or "").strip(),
         "size": _item_size(changes.get("size")),
+        "model_size": model_size(changes),
         "movable": changes.get("movable") is not False,
         "usable": _uses_on_use(changes.get("logic")),
         "blocked_slots": _blocked_slots(changes.get("blocked_slots")),
@@ -6080,6 +6097,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "description": spec["description"],
         "tooltip_subtitle": spec["tooltip_subtitle"],
         "size": spec["size"],
+        "model_size": spec["model_size"],
         "movable": spec["movable"],
         "blocked_slots": spec["blocked_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
@@ -6121,6 +6139,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         **{key: changes.get(key, entry.get(key))
            for key in ("tooltip_subtitle", "size", "movable", "icon_color",
                        "icon_background", "blocked_slots")},
+        "model_size": changes.get("model_size", model_size(entry)),
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
         "surface_source": changes.get("surface_source", entry.get("surface_source")),
@@ -6191,6 +6210,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "description": spec["description"],
         "tooltip_subtitle": spec["tooltip_subtitle"],
         "size": spec["size"],
+        "model_size": spec["model_size"],
         "movable": spec["movable"],
         "blocked_slots": spec["blocked_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
@@ -8334,7 +8354,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "        around = mesh.get_bounds()",
             "        o, e = around.origin, around.box_extent",
             "        bounds = [[o.x, o.y, o.z], [e.x, e.y, e.z]]",
-            f"    x, y, z = fit_model(*bounds, {_item_size(spec.get('size'))})"
+            f"    x, y, z = fit_model(*bounds, {model_size(spec)})"
             "['half']",
             f"    box = os.path.join(os.path.dirname({q(result_path)}), "
             f"{q(class_name + 'Body.obj')})",
@@ -8863,7 +8883,8 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
     if mesh:
         model = (blueprint.with_name(f"{class_name}Mesh.uasset") if own
                  else _game_model_file(mesh, root))
-        fit = fit_model(*(spec.get("mesh_bounds") or _mesh_bounds(model)), size)
+        fit = fit_model(*(spec.get("mesh_bounds") or _mesh_bounds(model)),
+                        model_size(spec))
         scale, offset = fit["scale"], fit["offset"]
         props = [
             {"name": "StaticMesh", "type": "object", "class": "StaticMesh",

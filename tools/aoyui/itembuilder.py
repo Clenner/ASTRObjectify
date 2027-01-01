@@ -470,7 +470,7 @@ class ItemBuilder(QDialog):
         badge.addWidget(self.back_button, 1)
         form.addLayout(badge)
 
-        heading("How big is it?")
+        heading("Which slot size does it fit?")
         self.size_box = QComboBox()
         self.size_box.addItem("None  -  doesn't fit the game's slots",
                               core.NO_SIZE)
@@ -482,14 +482,26 @@ class ItemBuilder(QDialog):
         self.size_box.setCurrentIndex(self.size_box.findData(1))
         self.size_box.currentIndexChanged.connect(
             lambda _index: self._show_slots())
-        self.size_box.setToolTip("The model is resized to this, and the item fits "
-                             "into slots of this size. None leaves the model "
-                                 "as big as it is made.")
+        self.size_box.setToolTip("The item fits into slots of this size. It "
+                                 "doesn't change how big the item looks.")
         form.addWidget(self.size_box)
         self.tiny = QCheckBox("Tiny (T0), not ready yet")
         self.tiny.setToolTip("This will come in a later version of AOY.")
         self.tiny.setEnabled(False)
         form.addWidget(self.tiny)
+
+        heading("How big does it look?")
+        self.model_box = QComboBox()
+        self.model_box.addItem("As big as the model is made", core.NO_SIZE)
+        for number, words in enumerate(SIZES, 1):
+            self.model_box.addItem(words, number)
+        self.model_box.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.model_box.setMinimumContentsLength(12)
+        self.model_box.setCurrentIndex(self.model_box.findData(1))
+        self.model_box.setToolTip("How big the item is in the game. It doesn't "
+                                  "change which slots it fits in.")
+        form.addWidget(self.model_box)
         self.movable = QCheckBox("Can be picked up")
         self.movable.setToolTip("Turn this off for an item that can't be "
                                 "grabbed with the cursor.")
@@ -689,6 +701,8 @@ class ItemBuilder(QDialog):
         # T0 is not a choice any more, so those items open as the smallest.
         self.size_box.setCurrentIndex(self.size_box.findData(
             core._item_size(entry.get("size")) or 1))
+        self.model_box.setCurrentIndex(self.model_box.findData(
+            core.model_size(entry) or 1))
         self._blocked = set(core._blocked_slots(entry.get("blocked_slots")))
         self._show_slots()
         self.movable.setChecked(entry.get("movable") is not False)
@@ -801,8 +815,11 @@ class ItemBuilder(QDialog):
         self.mesh = found["mesh"]
         self.connectors = [list(point) for point in found["connectors"]]
         self._brought = [list(point) for point in self.connectors]
-        self._size_before = self.size_box.currentIndex()
+        self._size_before = (self.size_box.currentIndex(),
+                             self.model_box.currentIndex())
         self.size_box.setCurrentIndex(self.size_box.findData(found["size"]))
+        # The slots only line up while the model is as big as it is made.
+        self.model_box.setCurrentIndex(self.model_box.findData(core.NO_SIZE))
         self.show_model()
 
     def _forget_slots(self) -> None:
@@ -810,7 +827,8 @@ class ItemBuilder(QDialog):
         if self._brought and self.connectors == self._brought \
                 and not self.paint:
             self.connectors = []
-            self.size_box.setCurrentIndex(self._size_before)
+            self.size_box.setCurrentIndex(self._size_before[0])
+            self.model_box.setCurrentIndex(self._size_before[1])
         self._brought = []
 
     def use_model_file(self, path: str) -> None:
@@ -963,7 +981,7 @@ class ItemBuilder(QDialog):
         editor = features.FeaturesDialog(
             self.mesh_file or self.mesh, self.logic, self,
             connectors=self.connectors, paint=self.paint,
-            size=self.size_box.currentData(), slot_types=self._slot_types,
+            size=self.model_box.currentData(), slot_types=self._slot_types,
             items=self._items)
         if editor.exec() == QDialog.Accepted:
             self.logic = getattr(editor, "graph", None)
@@ -980,6 +998,7 @@ class ItemBuilder(QDialog):
             "description": self.description.toPlainText().strip(),
             "tooltip_subtitle": self.subtitle.text().strip(),
             "size": self.size_box.currentData(),
+            "model_size": self.model_box.currentData(),
             "movable": self.movable.isChecked(),
             "blocked_slots": sorted(self._blocked & set(self.slot_checks)),
             "icon": self.icon,

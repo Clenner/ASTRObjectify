@@ -203,6 +203,8 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(changes["catalog_mesh"], "/Game/Models/P/P")
         self.assertEqual(changes["connectors"], self.PLATFORM["connectors"])
         self.assertEqual(changes["size"], core.NO_SIZE)
+        # Its slots only line up while the model is as big as it is made.
+        self.assertEqual(changes["model_size"], core.NO_SIZE)
         self.assertIn("1 IO", window.feature_text.text())
         # It is still called what was picked, and never by its path.
         self.assertIn("Beacon", list(self.words(window)))
@@ -212,6 +214,7 @@ class BuilderTests(unittest.TestCase):
         ask.assert_not_called()
         self.assertEqual(window.changes()["connectors"], [])
         self.assertEqual(window.changes()["size"], 1)
+        self.assertEqual(window.changes()["model_size"], 1)
 
     def test_a_model_without_slots_stays_as_picked(self):
         window = self.make()
@@ -373,6 +376,18 @@ class BuilderTests(unittest.TestCase):
                           for y in range(picture.height()))
                       for picture in pictures]
             self.assertLess(bright[1], bright[0] - 40)
+
+    def test_size_and_model_size_are_separate_choices(self):
+        window = self.make()
+        self.assertEqual(window.changes()["model_size"], 1)
+        window.size_box.setCurrentIndex(window.size_box.findData(3))
+        self.assertEqual(window.changes()["model_size"], 1)
+        window.model_box.setCurrentIndex(window.model_box.findData(4))
+        changes = window.changes()
+        self.assertEqual((changes["size"], changes["model_size"]), (3, 4))
+        again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                           "size": 3, "model_size": 4}, {"name_text": "Lamp"})
+        self.assertEqual(again.changes()["model_size"], 4)
 
     def test_none_is_a_size_that_only_your_own_slots_can_take(self):
         window = self.make(slot_types=self.SLOTS)

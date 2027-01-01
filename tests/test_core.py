@@ -1142,6 +1142,41 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual(core.catalog_spot({"size": core.NO_SIZE}),
                          core.catalog_spot({"size": 1}))
 
+    def test_size_picks_the_slot_and_never_changes_the_model(self):
+        bounds = [[0, 0, 0], [350, 175, 100]]
+        looks, bases = [], []
+        for size in (core.NO_SIZE, 1, 2, 3, 4):
+            asked = self.bodied({**self.LOOK, "mesh_bounds": bounds,
+                                 "size": size, "model_size": 1})
+            part, = asked["bp-add-components"]["components"]
+            looks.append(next(p["value"] for p in part["props"]
+                              if p["name"] == "RelativeScale3D"))
+            bases.append(asked["bp-add-child-slots"]["slots"][0]["slot_class"])
+        self.assertEqual(looks, [looks[0]] * 5)
+        self.assertAlmostEqual(looks[0][0], 1 / 7)
+        self.assertEqual(bases, [core.ITEM_SIZES[n][2]
+                                 for n in (core.NO_SIZE, 1, 2, 3, 4)])
+        # The solid box around it follows the model, not the slot.
+        script = core._kit_item_script(
+            "/Game/Mods/AOY/Mod", "Lamp",
+            {**core._kit_spec_from_changes(
+                {"size": core.NO_SIZE, "model_size": 2,
+                 "catalog_mesh": "/Game/M/M"}, "Lamp"),
+             "mesh_bounds": bounds}, "result.json")
+        self.assertIn("fit_model(*bounds, 2)", script)
+        self.assertIn("'IsUnslottable', True", script)
+
+    def test_items_from_before_model_size_keep_a_sensible_one(self):
+        self.assertEqual(core.model_size({"size": 3}), 3)
+        self.assertEqual(core.model_size({"size": core.NO_SIZE}), core.NO_SIZE)
+        self.assertEqual(core.model_size({}), 1)
+        # The pictures' models are made huge; their name says the real size.
+        huge = "/Game/T/catalog_icon_button_T1/catalog_icon_button_T1"
+        self.assertEqual(core.model_size(
+            {"size": core.NO_SIZE, "catalog_mesh": huge}), 1)
+        self.assertEqual(core.model_size(
+            {"size": 1, "model_size": core.NO_SIZE}), core.NO_SIZE)
+
     def test_slots_an_item_should_not_fit_are_marked_on_it(self):
         plain = core._kit_spec_from_changes({}, "Lamp")
         self.assertEqual(plain["blocked_slots"], [])

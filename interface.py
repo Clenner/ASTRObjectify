@@ -705,10 +705,10 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
       (<b>.png</b>). The preview on the right follows along. Models with
       slots, like the platforms, bring their slots along.</li>
-  <li><b>How big is it?</b> resizes the model and decides which slots the item
-      fits into, from <b>T1</b> (small) to <b>T4</b> (extra large). Pick
-      <b>None</b> to leave the model as big as it is made and keep the item out
-      of the game's own slots. If you
+  <li><b>Which slot size does it fit?</b> goes from <b>T1</b> (small) to
+      <b>T4</b> (extra large). Pick <b>None</b> to keep the item out of the
+      game's own slots. <b>How big does it look?</b> is separate, and is how
+      big the item is in the game. If you
       made your own slots, each one has a checkbox: untick it to keep the item
       out of that slot. <b>Edit Slot</b> is next to it, and in the
       <b>Advanced</b> menu. There it can also change the game's own Medium,
