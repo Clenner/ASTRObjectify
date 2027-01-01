@@ -418,8 +418,10 @@ class SlotDesignerTests(unittest.TestCase):
         canvas.resize(420, 420)
         dialog.paste_menu.aboutToShow.emit()
         labels = [a.text().strip() for a in dialog.paste_menu.actions()]
-        self.assertEqual(labels[:4], ["Small (T1)", "Medium (T2)",
-                                      "Large (T3)", "Extra Large (T4)"])
+        # Small (T1) is just a single slotlet, so it isn't on the paste menu.
+        self.assertEqual(labels[:3], ["Medium (T2)", "Large (T3)",
+                                      "Extra Large (T4)"])
+        self.assertNotIn("Small (T1)", labels)
         xl_action = next(a for a in dialog.paste_menu.actions()
                          if "Extra Large (T4)" in a.text())
         xl_action.trigger()
@@ -444,14 +446,14 @@ class SlotDesignerTests(unittest.TestCase):
         self.assertTrue(dialog.fits_defined)
         # A second click stamps a second Extra Large shape beside the first.
         QTest.mouseClick(canvas, Qt.LeftButton,
-                         pos=canvas._at([60, 0]).toPoint())
+                         pos=canvas._at([52, 0]).toPoint())
         self.assertEqual(len(canvas.slotlets), 16)
         self.assertEqual(len(canvas.fits[4]), 2)
         self.assertEqual(len(canvas.fits[3]), 4)
         self.assertEqual(len(canvas.fits[2]), 8)
         self.assertEqual(len(canvas.fits[1]), 16)
         data = dialog.slot_data()
-        self.assertEqual(len(data["strokes"]), 2)
+        self.assertEqual(len(data["strokes"]), 8)
         self.assertEqual(len(data["fits"]["t4"]), 2)
         self.assertNotIn("fits", dialog.canvas.shape_data())
         # Still pasting: right-click stops pasting and changes nothing.
@@ -512,11 +514,15 @@ class SlotDesignerTests(unittest.TestCase):
             {"id": "xxl", "name": "XXL", **two})
         self.assertFalse(pixmap.isNull())
         image = pixmap.toImage()
-        stroke = QColor("#9fe8ff")
-        painted = sum(1 for y in range(image.height())
-                      for x in range(image.width())
-                      if image.pixelColor(x, y) == stroke)
-        self.assertGreater(painted, 3)
+        # The pad border is around the edge; the pasted drawing is inside.
+        painted = 0
+        for y in range(18, 46):
+            for x in range(4, 60):
+                color = image.pixelColor(x, y)
+                if (color.blue() > 150 and color.green() > 110
+                        and color.red() < 200):
+                    painted += 1
+        self.assertGreater(painted, 10)
         preview = slotdesigner.SlotPreview()
         preview.resize(260, 160)
         preview.set_shape(two["strokes"], two["slotlets"])

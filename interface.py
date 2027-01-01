@@ -688,7 +688,7 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       dead end to add a slotlet, and the preview shows how it repeats). The
       slot designer grid has no edge: scroll to zoom out and drag with the
       middle mouse button to move around. <b>Paste Shape</b> stamps a
-      ready-made slot (Small, Medium, Large, Extra Large or one of your own
+      ready-made slot (Medium, Large, Extra Large or one of your own
       slot types) onto the grid, so you can click twice to put two Extra Large
       shapes side by side for an XXL slot. In the
       slot designer, <b>Choose where (slot name) fits</b> opens a dropdown

@@ -5007,15 +5007,20 @@ def _clean_slot_shape(data) -> dict:
 
 
 def _builtin_slot_shapes() -> list[dict]:
-    """The game's four slot sizes, laid out like the real game slots.
+    """The slot shapes that can be pasted, laid out like the real game.
 
-    Medium is two slotlets tall, Large is four in a column and Extra Large
-    is two columns of four (the game's XLChassisSlot layout, rounded to
-    whole design squares).  Each one says where every smaller size fits
-    inside it, the same nested way the game's own slot trees are built.
+    Small (T1) isn't here because it's just a single slotlet drawn with a
+    right-click.  Medium is two slotlets side by side, Large is a 2 x 2
+    block of four, and Extra Large is two Large blocks side by side.  Each
+    one says where every smaller size fits inside it, the same nested way
+    the game's own slot trees are built.
     """
     def outline(right, bottom):
-        return [[0, 0], [right, 0], [right, bottom], [0, bottom], [0, 0]]
+        # Four separate straight edges, because a stroke with more than two
+        # points is drawn as a smooth curve by the designer.
+        corners = [(0, 0), (right, 0), (right, bottom), (0, bottom)]
+        return [[list(corners[index]), list(corners[(index + 1) % 4])]
+                for index in range(4)]
 
     def make(shape_id, name, strokes, slotlets, fits):
         return {"id": shape_id, "name": name, "builtin": True,
@@ -5023,30 +5028,32 @@ def _builtin_slot_shapes() -> list[dict]:
                                      "slotlets": slotlets, "fits": fits})}
 
     shapes = []
-    # Small (T1): one slotlet in a small pad.
-    t1 = [[2, 2]]
-    shapes.append(make("t1", "Small (T1)", [outline(4, 4)], t1,
-                       {"t1": [[point] for point in t1]}))
-    # Medium (T2): two slotlets in a column, ~145 game units apart.
-    t2 = [[2, 1], [2, 18]]
-    shapes.append(make("t2", "Medium (T2)", [outline(4, 19)], t2, {
+    # Small (T1) is just one slotlet, so it isn't a paste shape.
+    # Medium (T2): two slotlets side by side (16 grid squares apart).
+    t2 = [[2, 2], [18, 2]]
+    shapes.append(make("t2", "Medium (T2)", outline(20, 4), t2, {
         "t1": [[point] for point in t2], "t2": [t2]}))
-    # Large (T3): four slotlets in a column, paired top two / bottom two.
-    t3 = [[2, 1], [2, 18], [2, 34], [2, 51]]
-    shapes.append(make("t3", "Large (T3)", [outline(4, 52)], t3, {
+    # Large (T3): four slotlets in a 2 x 2 block; the top and bottom pairs
+    # are Medium spots.
+    top = [[2, 2], [18, 2]]
+    bottom = [[2, 18], [18, 18]]
+    t3 = top + bottom
+    shapes.append(make("t3", "Large (T3)", outline(20, 20), t3, {
         "t1": [[point] for point in t3],
-        "t2": [[t3[0], t3[1]], [t3[2], t3[3]]],
+        "t2": [top, bottom],
         "t3": [t3]}))
-    # Extra Large (T4): two columns of four; each column is a T3, the top
-    # and bottom row pairs of each column are T2s, each slotlet is a T1.
-    left = [[3, 3], [3, 20], [3, 36], [3, 53]]
-    right = [[51, 3], [51, 20], [51, 36], [51, 53]]
-    t4 = left + right
-    shapes.append(make("t4", "Extra Large (T4)", [outline(54, 56)], t4, {
+    # Extra Large (T4): two Large blocks side by side, each made of two
+    # Medium pairs.
+    block1_top = [[2, 2], [18, 2]]
+    block1_bottom = [[2, 18], [18, 18]]
+    block2_top = [[28, 2], [44, 2]]
+    block2_bottom = [[28, 18], [44, 18]]
+    t4 = block1_top + block1_bottom + block2_top + block2_bottom
+    shapes.append(make("t4", "Extra Large (T4)", outline(46, 20), t4, {
         "t1": [[point] for point in t4],
-        "t2": [[left[0], left[1]], [left[2], left[3]],
-               [right[0], right[1]], [right[2], right[3]]],
-        "t3": [left, right],
+        "t2": [block1_top, block1_bottom,
+               block2_top, block2_bottom],
+        "t3": [block1_top + block1_bottom, block2_top + block2_bottom],
         "t4": [t4]}))
     return shapes
 
@@ -5054,7 +5061,8 @@ def _builtin_slot_shapes() -> list[dict]:
 def slot_shapes(slot_types=None) -> list[dict]:
     """Slot shapes that can be pasted into a slot design.
 
-    Starts with the four built-in sizes and adds the mod's own saved slot
+    Starts with the three built-in pastable sizes (Medium, Large and Extra
+    Large; Small is just a single slotlet) and adds the mod's own saved slot
     types (``slot_types`` as returned by list_slot_types).
     """
     shapes = _builtin_slot_shapes()
