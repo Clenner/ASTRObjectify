@@ -340,7 +340,7 @@ class ItemBuilder(QDialog):
         self.picked = ""
         self.finding = False
         self._brought: list = []
-        self._board = None              # The number of the Board it brought.
+        self._board = None              # The number of the Link node it brought.
         self._size_before = None
         # How big the model looks. Worked out, as the game's catalog models
         # are far bigger than the real things.
@@ -838,7 +838,7 @@ class ItemBuilder(QDialog):
         self.show_model()
 
     def _bring_board(self, powered: list) -> None:
-        """Link what the game links on this model, with a Board to change it."""
+        """Link what the game links on this model, with a Link node to change it."""
         if len(powered) < core.BOARD_SMALLEST:
             return
         graph = self.logic or {"nodes": [], "edges": []}
@@ -853,7 +853,7 @@ class ItemBuilder(QDialog):
             "board_type": "power", "ios": list(powered)}]}
 
     def _forget_board(self) -> None:
-        """Take the Board away again with the slots it links."""
+        """Take the Link node away again with the slots it links."""
         if self._board is not None and self.logic:
             nodes = [node for node in self.logic["nodes"]
                      if (node["id"], node["kind"]) != (self._board, "board")]

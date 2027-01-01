@@ -1526,7 +1526,7 @@ def wire(source, port, target, target_port):
 
 
 class BoardTests(unittest.TestCase):
-    """A Board links IOs; everything it doesn't link has no power."""
+    """A Link node links IOs; everything it doesn't link has no power."""
     IOS = [{"id": "1", "type": "cable_plug"}, {"id": "2", "type": "t2"},
            {"id": "3", "type": "cable_plug"}, {"id": "4", "type": "9"}]
 
@@ -1556,7 +1556,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.links(["1", "2"], ["2", "3"]), {"1", "2", "3"})
 
     def test_an_item_only_has_one_group_of_power(self):
-        with self.assertRaisesRegex(ValueError, "one Power Board"):
+        with self.assertRaisesRegex(ValueError, "one Link node"):
             self.links(["1", "2"], ["3", "4"])
         with self.assertRaisesRegex(ValueError, "IO 1 .*IO node"):
             self.links(["2", "3"], nodes=[

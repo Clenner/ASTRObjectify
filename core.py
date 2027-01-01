@@ -9181,7 +9181,7 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
 def _item_slots(package: str, spec: dict) -> list[dict]:
     """The slot files an item's base and IOs are made of, the base first.
 
-    ``game`` is the slot that carries power. Everything that no Board links
+    ``game`` is the slot that carries power. Everything that no Link node links
     uses a version without.
     """
     linked = spec.get("power_links") or ()
@@ -9421,7 +9421,7 @@ NODE_TITLES = {
     "setattr": "Change Attribute",
     "list_count": "Count Items",
     "list_item": "Item in List",
-    "board": "Board",
+    "board": "Link",
 }
 
 CHANGE_ATTRIBUTES = ("title", "description", "subtitle")
@@ -9574,7 +9574,7 @@ def _prompt_switch(choices: list) -> list:
     return ops
 
 
-# What a Board calls the slot its own item is sitting on.
+# What a Link node calls the slot its own item is sitting on.
 POWER_BASE = "base"
 BOARD_SMALLEST = 2
 
@@ -9598,7 +9598,7 @@ def _item_ios(connectors) -> list[dict]:
 
 
 def power_links(graph: dict | None, ios) -> set[str]:
-    """The IOs that carry power: what the Boards link, and IO nodes' plugs.
+    """The IOs that carry power: what the Link nodes link, and IO nodes' plugs.
 
     Everything else on an item is disconnected. An item is one point on the
     game's power network, so all that is linked on it is one group.
@@ -9614,20 +9614,20 @@ def power_links(graph: dict | None, ios) -> set[str]:
         if node.get("kind") != "board":
             continue
         if str(node.get("board_type") or "power") != "power":
-            raise ValueError("Storage Boards don't work yet. Set the Board "
+            raise ValueError("Storage Links don't work yet. Set the Link node "
                              "to Power.")
         picks = [str(io_id or "").strip() for io_id in node.get("ios") or []]
         if "" in picks:
-            raise ValueError("A Board has an empty box. Pick an IO in it, or "
+            raise ValueError("A Link node has an empty box. Pick an IO in it, or "
                              "press - to remove it.")
         if len(picks) < BOARD_SMALLEST:
-            raise ValueError("A Board needs at least two IOs to link.")
+            raise ValueError("A Link node needs at least two IOs to link.")
         for io_id in picks:
             if picks.count(io_id) > 1:
-                raise ValueError("A Board has the same IO picked twice.")
+                raise ValueError("A Link node has the same IO picked twice.")
             if io_id != POWER_BASE and io_id not in types:
                 raise ValueError(
-                    f"A Board is set to IO {io_id}, but this item has no IO "
+                    f"A Link node is set to IO {io_id}, but this item has no IO "
                     "with that ID. Add one in the Model tab or pick a "
                     "different IO.")
         group = set(picks)
@@ -9638,13 +9638,13 @@ def power_links(graph: dict | None, ios) -> set[str]:
     if len(groups) > 1:
         raise ValueError(
             "An item can only have one group of linked power, so all of it "
-            "has to be on one Power Board.")
+            "has to be on one Link node.")
     linked = groups[0] if groups else set()
     alone = sorted(used - linked)
     if linked and alone:
         raise ValueError(
             f"IO {alone[0]} is used by an IO node, so it shares this item's "
-            "power with the Board. Pick it on the Board too.")
+            "power with the Link node. Pick it on the Link node too.")
     return linked | used
 
 
@@ -10197,7 +10197,7 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
         power_links(graph, [{"id": io_id, "type": io_type}
                             for io_id, io_type in known_ios.items()])
     if nodes and all(node.get("kind") == "board" for node in nodes.values()):
-        # A Board is built into the item and has nothing to run.
+        # A Link node is built into the item and has nothing to run.
         return {"ops": [], "tick_ops": [], "prompt": None,
                 "switches_unsaved": [], "switches_on": []}
 

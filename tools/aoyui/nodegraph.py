@@ -52,7 +52,7 @@ CATALOG = (
         {"kind": "io",
          "label": "IO — give or take power, or move items in a slot"},
         {"kind": "board",
-         "label": "Board — link IOs together, so power flows between them"},
+         "label": "Link — link IOs together, so power flows between them"},
         {"kind": "setvar",
          "label": "Set Variable — remember something for later"},
         {"kind": "setattr",
@@ -120,7 +120,7 @@ KINDS = {
     "cmp": ("Compare", ["a", "b"], ["value"], "#b9770e"),
     "io": ("IO", ["exec", "amount", "item", "number"],
            ["exec", "value", "list"], "#c76b1a"),
-    "board": ("Board", [], [], "#c76b1a"),
+    "board": ("Link", [], [], "#c76b1a"),
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
@@ -259,12 +259,12 @@ HELP = {
         "adds, removes, modifies or replaces the items on it and gives the "
         "List of items on it."),
     "board": (
-        "Board",
+        "Link",
         "Links IOs together, so power flows between all of them. Nothing on "
-        "an item is linked until a Board does it. Pick one IO in each box, "
+        "an item is linked until a Link node does it. Pick one IO in each box, "
         "and press + or - for more or fewer boxes. 'What it sits on' is the "
         "slot this item is placed on. It needs no wires. An item has one "
-        "power network, so put everything you want linked on one Board, "
+        "power network, so put everything you want linked on one Link node, "
         "together with any cable plug an IO node uses."),
     "constant": (
         "Value",
@@ -820,7 +820,7 @@ class NodeItem(QGraphicsObject):
             self.board_type_combo.addItem("Power", "power")
             self.board_type_combo.addItem("Storage (not yet)", "storage")
             self.board_type_combo.model().item(1).setEnabled(False)
-            self.board_type_combo.setToolTip("What this Board links.")
+            self.board_type_combo.setToolTip("What this node links.")
             self._add_control(scene, self.board_type_combo, 10,
                               self._row_y(0), w)
             self.fewer_button = QPushButton("−")
@@ -905,7 +905,7 @@ class NodeItem(QGraphicsObject):
                 widget.clicked.connect(self._edited)
 
     def _board_choices(self):
-        """Everything a Board can link: ([label, id], ...)."""
+        """Everything a Link node can link: ([label, id], ...)."""
         found = []
         for io in self.ios:
             io_id = str(io.get("id") or "").strip()
@@ -916,7 +916,7 @@ class NodeItem(QGraphicsObject):
         return [*found, ("What it sits on", core.POWER_BASE)]
 
     def _resize_board(self, count):
-        """Give a Board this many boxes, with the + and - below them."""
+        """Give a Link node this many boxes, with the + and - below them."""
         most = max(core.BOARD_SMALLEST, len(self._board_choices()),
                    len(self.board_picks))
         count = min(max(count, core.BOARD_SMALLEST), most)

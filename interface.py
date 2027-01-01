@@ -769,7 +769,7 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
   <li>Click the <b>Model</b> or <b>Icon</b> card to pick one from the game, or
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
       (<b>.png</b>). The preview on the right follows along. Models with
-      slots, like the platforms, bring their slots along, and a <b>Board</b>
+      slots, like the platforms, bring their slots along, and a <b>Link</b> node
       in the logic that links their power like in the game.</li>
   <li><b>Which slot size does it fit?</b> goes from <b>T1</b> (small) to
       <b>T4</b> (extra large). Pick <b>None</b> to keep the item out of the

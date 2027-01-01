@@ -925,7 +925,7 @@ class LogicEditorTests(unittest.TestCase):
         for ids in ((), ("1", "2")):
             editor, _board = self.board(ids)
             editor.try_accept()
-            self.assertIn("Board", editor.status.text())
+            self.assertIn("Link", editor.status.text())
 
     def test_box_selecting_nodes_with_the_mouse(self):
         editor = self.make()
