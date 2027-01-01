@@ -644,6 +644,25 @@ def add_mod_note(workspace_path, source_path, root=None,
             "path": str(target)}
 
 
+def write_mod_note(workspace_path, name: str, text: str, root=None,
+                   overwrite: bool = False) -> dict:
+    """Save a note typed in AOY. A name without an ending becomes .txt."""
+    name = str(name or "").strip()
+    if Path(name).suffix.casefold() not in NOTE_EXTENSIONS:
+        name = f"{name}.txt" if name else ""
+    filename = _note_name(name)
+    if any(mark in filename for mark in '<>:"|?*'):
+        raise ValueError('A note\'s name can\'t have any of these: < > : " | ? *')
+    folder = _mod_notes_dir(workspace_path, root)
+    target = folder / filename
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"A note named {filename} is already in the mod.")
+    folder.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return {"name": filename, "rel": f"{NOTE_FOLDER}/{filename}",
+            "path": str(target)}
+
+
 def remove_mod_note(workspace_path, name: str, root=None) -> bool:
     """Remove a note from the mod; True when a file was removed."""
     filename = _note_name(name)

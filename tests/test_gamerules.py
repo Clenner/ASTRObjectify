@@ -116,6 +116,80 @@ class RuleWritingTests(unittest.TestCase):
                 self.assertIsNotNone(
                     gamerules.read_gamerule(self.workspace, entry["id"]))
 
+    def read_with(self, staged, game, call):
+        """Run ``call`` with one value in the mod and another in the game."""
+        written = {}
+
+        def helper(command, path, prop, *value):
+            if command == "set":
+                written[str(path)] = value[0]
+                return {}
+            source = game if "game" in Path(path).parts else staged
+            found = source[prop] if isinstance(source, dict) else source
+            return {"node": {"value": str(found)}}
+
+        mod, real = self.root / "mod", self.root / "game"
+        for entry in gamerules.GAMERULES:
+            for rel, _prop in entry["targets"]:
+                for top in (mod, real):
+                    (top / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (top / rel).write_bytes(b"x")
+        with mock.patch.object(core, "stage_game_asset"), \
+                mock.patch.object(core, "mod_game_asset",
+                                  side_effect=lambda _w, rel: mod / rel), \
+                mock.patch.object(core, "get_extracted_game_path",
+                                  return_value=real), \
+                mock.patch.object(core, "_aoytrade_json", helper):
+            return call(), written
+
+    def test_a_switch_that_is_off_in_the_file_reads_as_off(self):
+        for text, wanted in (("False", False), ("True", True)):
+            value, _ = self.read_with(text, "False", lambda: (
+                gamerules.read_gamerule(self.workspace, "PrintWithoutPower")))
+            self.assertIs(value, wanted)
+
+    def test_amounts_are_shown_next_to_the_games_normal(self):
+        cases = (("TetherPostRange", "2500", "2500", "Normal"),
+                 ("TetherPostRange", "5000", "2500", "2x normal"),
+                 ("TetherPostRange", "1250", "2500", "0.5x normal"),
+                 ("RoverTrainCap", "4", "4", "4 (normal)"),
+                 ("RoverTrainCap", "9", "4", "9"),
+                 ("PrintWithoutPower", "False", "False", "Off (normal)"),
+                 ("PrintWithoutPower", "True", "False", "On"))
+        for rule_id, staged, game, wanted in cases:
+            with self.subTest(rule_id, staged=staged):
+                shown, _ = self.read_with(staged, game, lambda: (
+                    gamerules.describe(self.workspace, rule_id)))
+                self.assertEqual(shown, wanted)
+
+    def test_times_normal_changes_every_machine_from_its_own_normal(self):
+        # One asset name per shredder; the game gives them different times.
+        normal = {"ItemConverter_GEN_VARIABLE.MinPowerUnitProductionTime": 30}
+        touched, written = self.read_with(normal, normal, lambda: (
+            gamerules.set_gamerule_times(
+                self.workspace, "ShredderPowerTime", 2.0)))
+        self.assertEqual(len(touched), 4)
+        self.assertEqual(set(written.values()), {"60.0"})
+
+    def test_back_to_normal_writes_the_games_own_value(self):
+        touched, written = self.read_with("9", "4", lambda: (
+            gamerules.reset_gamerule(self.workspace, "RoverTrainCap")))
+        self.assertEqual(len(touched), 5)
+        self.assertEqual(set(written.values()), {"4"})
+        with mock.patch.object(core, "apply_mission_gamerules",
+                               return_value=[]):
+            gamerules.set_gamerule(self.workspace, "MissionsEnabled", False)
+            gamerules.reset_gamerule(self.workspace, "MissionsEnabled")
+        self.assertTrue(gamerules.read_gamerule(self.workspace,
+                                                "MissionsEnabled"))
+
+    def test_rules_are_explained_without_jargon(self):
+        for entry in gamerules.GAMERULES:
+            with self.subTest(entry["id"]):
+                for word in ("vanilla", "byte", "radius", "threshold"):
+                    self.assertNotIn(
+                        word, (entry["label"] + entry["help"]).casefold())
+
     def test_mission_switches_start_like_vanilla_and_are_remembered(self):
         self.assertTrue(gamerules.read_gamerule(self.workspace,
                                                 "MissionsEnabled"))
@@ -239,7 +313,7 @@ class RuleEditorTests(unittest.TestCase):
         self.assertNotIn("Printers & Research", labels)
 
     def test_boolean_rules_get_a_checkbox(self):
-        form = self.open_rule("Rover Trains")
+        form = self.open_rule(gamerules.rule("RoverTrains")["label"])
         self.assertIsNotNone(form)
         self.assertEqual(len(form.findChildren(QCheckBox)), 1)
         self.assertEqual(len(form.findChildren(QSpinBox)), 0)
@@ -252,19 +326,24 @@ class RuleEditorTests(unittest.TestCase):
         self.assertEqual((box.minimum(), box.maximum()),
                          (entry["min"], entry["max"]))
 
-    def test_float_rules_get_a_decimal_box_with_their_limits(self):
+    def test_float_rules_are_set_as_times_normal(self):
         entry = gamerules.rule("TetherPostRange")
         form = self.open_rule(entry["label"])
         box = form.findChild(QDoubleSpinBox)
         self.assertIsNotNone(box)
-        self.assertEqual((box.minimum(), box.maximum()),
-                         (float(entry["min"]), float(entry["max"])))
+        self.assertEqual((box.minimum(), box.maximum(), box.value()),
+                         (0.01, 100.0, 1.0))
+        self.assertEqual(box.suffix(), "x normal")
+        self.assertIn("Back to Normal", [
+            button.text() for button in form.findChildren(QPushButton)])
 
     def test_saving_a_boolean_rule_marks_the_mod(self):
         def run(dialog):
             if dialog.windowTitle() == "Gamerule Editor":
                 button = next(b for b in dialog.findChildren(QPushButton)
-                              if b.text().startswith("Print Without Power\n"))
+                              if b.text().startswith(
+                                  gamerules.rule("PrintWithoutPower")["label"]
+                                  + "\n"))
                 button.click()
             else:
                 dialog.findChild(QCheckBox).setChecked(True)

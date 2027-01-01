@@ -116,11 +116,9 @@
   Advanced &rarr; Render All Previews gets every catalog picture and model ready
   ahead of time (AOY also prepares them as you browse).
 - **Gamerules** &mdash; Registry &rarr; Gamerule Editor changes how the game
-  plays: printer and research power, oxygen tank capacity, tether range and
-  leash, safe zone size, rover and rail train limits, rover trains and tow
-  boost, shredder speed and launch force, wind power threshold, and switches
-  for missions on and off (missions in creative are off by default, like
-  vanilla).
+  plays: printers, research, oxygen, tethers, rovers and trains, shredders,
+  wind power and missions. Amounts are shown next to the game's normal, like
+  "2x normal", and every rule has a Back to Normal button.
 - **Slot types** &mdash; IOs can be cable plugs or T1–T4 item slots. Advanced
   &rarr; Add Slot Type... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat

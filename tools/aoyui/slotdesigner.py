@@ -716,6 +716,12 @@ class SlotCanvas(QWidget):
                                color="#ffd166")
         painter.setPen(QPen(QColor("#8ea2c6")))
         painter.setFont(QFont("Segoe UI", 8))
+        painter.drawText(QRectF(4, self.height() - 18, self.width() - 8, 16),
+                         Qt.AlignHCenter, self.help_words())
+        painter.end()
+
+    def help_words(self) -> str:
+        """What to do next, shown at the bottom of the grid."""
         if self.fits_mode is not None:
             tier = self.fits_mode
             size = core.SLOT_FIT_SLOTLETS[tier]
@@ -733,11 +739,12 @@ class SlotCanvas(QWidget):
         elif self.tool == "delete":
             words = "Click a line to delete it."
         else:
-            words = ("Right-click a dead end for a slotlet, or a line to "
-                     "delete it. Scroll to zoom.")
-        painter.drawText(QRectF(4, self.height() - 18, self.width() - 8, 16),
-                         Qt.AlignHCenter, words)
-        painter.end()
+            words = ("Drag to draw a line, or press Paste Shape to start "
+                     "with a ready-made slot."
+                     if not self.strokes and not self.slotlets else
+                     "Right-click the end of a line to add a slotlet. "
+                     "Scroll to zoom, hold the wheel to move.")
+        return words
 
 
 class SlotPreview(QWidget):
@@ -813,15 +820,14 @@ class SlotDesignerDialog(QDialog):
         self.name_edit.setPlaceholderText("Name, like Socket or Twin Port")
         name_row.addWidget(self.name_edit, 1)
         layout.addLayout(name_row)
-        hint = QLabel(
-            "Left-drag to draw a straight line or a curved line. Right-click "
-            "a dead end to add or remove a slotlet, or a line to delete it. "
-            "Scroll to zoom out, and "
-            "drag with the middle mouse button to move around. Paste Shape "
-            "stamps a ready-made slot onto the grid.")
-        hint.setObjectName("detailHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.steps_label = QLabel(
+            "1. Drag on the grid to draw lines, or use Paste Shape.   "
+            "2. Right-click the end of a line to put a slotlet there. Items "
+            "snap onto slotlets.   "
+            "3. Press the Choose where button to say which item sizes fit.")
+        self.steps_label.setObjectName("detailHint")
+        self.steps_label.setWordWrap(True)
+        layout.addWidget(self.steps_label)
 
         tools = QHBoxLayout()
         self.line_btn = QPushButton("Straight Line")
@@ -896,7 +902,7 @@ class SlotDesignerDialog(QDialog):
         view_row = QHBoxLayout()
         self.zoom_out_btn = QPushButton("Zoom Out")
         self.zoom_in_btn = QPushButton("Zoom In")
-        self.fit_btn = QPushButton("Fit View")
+        self.fit_btn = QPushButton("Show All")
         self.zoom_out_btn.setToolTip("Zoom out to draw bigger slots")
         self.fit_btn.setToolTip("Zoom and move to show everything drawn")
         view_row.addWidget(self.zoom_out_btn)
@@ -1102,6 +1108,11 @@ class SlotDesignerDialog(QDialog):
         self._rebuild_fits_menu()
 
     def _delete(self) -> None:
+        if QMessageBox.question(
+                self, "Delete Slot Type?",
+                f'Delete "{self._slot_name()}"? This can\'t be undone.') \
+                != QMessageBox.Yes:
+            return
         self.deleted = True
         self.done(2)
 

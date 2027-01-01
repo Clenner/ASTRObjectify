@@ -22,8 +22,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGraphicsItem,
     QGraphicsObject, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene,
     QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QPushButton, QVBoxLayout, QWidget,
-)
+    QListWidgetItem, QMenu, QPushButton, QVBoxLayout, QWidget, QMessageBox)
 
 NODE_W = 236.0
 PORT_R = 6.5
@@ -37,36 +36,36 @@ NODE_Z = 3
 CATALOG = (
     ("Events — when should this run?", (
         {"kind": "event", "event": "use",
-         "label": "On Use — when the player presses USE on this item"},
+         "label": "On Use — when a player uses this item"},
         {"kind": "event", "event": "tick",
-         "label": "On Tick — every frame (gives dt, seconds since last frame)"},
+         "label": "On Tick — all the time, many times a second"},
         {"kind": "timer",
-         "label": "Timer — run something every few seconds"},
+         "label": "Timer — again and again, every few seconds"},
     )),
     ("Actions — things the item does", (
-        {"kind": "if", "label": "If — pick one of two things with a true/false"},
-        {"kind": "destroy", "label": "Destroy Item — remove this item from the world"},
+        {"kind": "if", "label": "If — do one thing or another"},
+        {"kind": "destroy", "label": "Destroy Item — make this item disappear"},
         {"kind": "toggle",
-         "label": "Toggle — switch between on and off each time it runs"},
+         "label": "Toggle — a switch that flips on and off"},
         {"kind": "io",
-         "label": "IO — use one of this item's IOs, such as a cable plug"},
+         "label": "IO — give or take power, or move items in a slot"},
         {"kind": "setvar",
-         "label": "Set Variable — remember a number or true/false"},
+         "label": "Set Variable — remember something for later"},
         {"kind": "setattr",
-         "label": "Change Attribute — change the item's title, description or subtitle"},
+         "label": "Change Attribute — change this item's name or words"},
     )),
     ("Values — numbers, text, keys and true/false", (
         {"kind": "constant",
-         "label": "Value — a number, text, key, true/false or item"},
+         "label": "Value — a number, words, key, item or true/false"},
         {"kind": "math", "label": "Math — add, subtract, multiply, divide"},
-        {"kind": "cmp", "label": "Compare — bigger / smaller / equal?"},
-        {"kind": "bool", "label": "Logic — AND / OR / XOR / NOT"},
+        {"kind": "cmp", "label": "Compare — is it bigger, smaller or the same?"},
+        {"kind": "bool", "label": "Logic — are both true? is one of them true?"},
         {"kind": "getvar",
-         "label": "Get Variable — read a saved number or true/false"},
+         "label": "Get Variable — get what you remembered"},
         {"kind": "list_count",
-         "label": "Count Items — how many items are in a List"},
+         "label": "Count Items — how many items are in a slot"},
         {"kind": "list_item",
-         "label": "Item in List — the item at a position (0 is first)"},
+         "label": "Item in List — pick one item from a slot"},
     )),
 )
 
@@ -310,10 +309,20 @@ HELP = {
         "Item, or Compare to check what the item is."),
 }
 
+CONTROLS_HELP = (
+    "<b>Add a node:</b> right-click empty space.<br>"
+    "<b>Remove a wire:</b> right-click it.<br>"
+    "<b>Move around:</b> arrow keys.<br>"
+    "<b>Zoom:</b> mouse wheel, or - and =.<br>"
+    "<b>Pick several nodes:</b> drag on empty space.<br>"
+    "<b>Undo / redo:</b> Ctrl+Z / Ctrl+Y.<br><br>"
+    "<b>White arrows</b> say what happens next.<br>"
+    "<b>Colored dots</b> carry something: green = number, red = true/false, "
+    "pink = text, yellow = key, orange = item, blue = list of items. Dots "
+    "of the same color go together. <b>Any</b> takes everything.")
+
 DEFAULT_HELP = (
-    "Select or hover over a node to see what it does. "
-    "Drag from a pin on the right side of a node to a pin on the left side "
-    "of another node to connect them.")
+    "Click a node, or point at it, to see what it does here.")
 
 
 def node_ports(kind, event="use"):
@@ -1625,20 +1634,18 @@ class NodeGraphDialog(QDialog):
         self.items = list(items or [])
         layout = QVBoxLayout(self)
 
-        hint = QLabel(
-            "Drag from a <b>right-side pin</b> to a <b>left-side pin</b> to "
-            "connect nodes. <b>White arrow pins</b> are the order things "
-            "happen in; <b>coloured round pins</b> are values (green = "
-            "number, red = true/false, pink = text, yellow = key, blue = "
-            "list, orange = item); <b>Any</b> takes either. Right-click to add a node. <b>To remove a "
-            "wire</b>, right-click it or drag it off its left-side pin. "
-            "<b>Arrow keys</b> "
-            "move around; the <b>mouse wheel</b> or <b>-</b> and <b>=</b> "
-            "zoom. Drag on empty space to box select nodes. <b>Ctrl+Z</b> "
-            "undoes and <b>Ctrl+Y</b> redoes.")
-        hint.setWordWrap(True)
-        hint.setObjectName("detailHint")
-        layout.addWidget(hint)
+        top = QHBoxLayout()
+        self.hint = QLabel(
+            "Right-click to add a node. Drag from a dot on its right side to "
+            "a dot on the left side of the next one.")
+        self.hint.setWordWrap(True)
+        self.hint.setObjectName("detailHint")
+        top.addWidget(self.hint, 1)
+        self.controls_btn = QPushButton("Controls and Colors")
+        self.controls_btn.clicked.connect(lambda: QMessageBox.information(
+            self, "Controls and Colors", CONTROLS_HELP))
+        top.addWidget(self.controls_btn)
+        layout.addLayout(top)
 
         bar = QHBoxLayout()
         self.kind_combo = QComboBox()
@@ -1649,6 +1656,7 @@ class NodeGraphDialog(QDialog):
             for entry in entries:
                 self.kind_combo.addItem("   " + entry["label"], entry)
                 self._combo_entries.append(entry)
+        self.kind_combo.setCurrentIndex(1)      # The first is a heading.
         self.kind_combo.setMinimumWidth(360)
         add_button = QPushButton("Add Node")
         add_button.clicked.connect(self.add_node)

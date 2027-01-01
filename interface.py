@@ -690,7 +690,7 @@ editable.</p>
 <p><b>Advanced &rarr; Render All Previews</b> gets every game picture and
 model ready ahead of time, so the model and icon pickers show their pictures
 right away. AOY also gets them ready as you browse, so this is optional.</p>
-<p><b>Edit &rarr; Add Note...</b> puts a <b>.txt</b> or <b>.md</b> file in the
+<p><b>Edit &rarr; Add Note...</b> keeps a note in the
 mod for whoever opens it later &mdash; a readme, credits or a few words about
 how it works. Notes sit beside the game's files, so they never change how the
 mod works in game. The <b>Notes</b> tile lists them: double-click to open one,
@@ -3076,7 +3076,8 @@ class AOYWindow(QMainWindow):
         title = QLabel("Gamerule Editor")
         title.setObjectName("title")
         layout.addWidget(title)
-        hint = QLabel("Pick a gamerule to edit. Values are written into the mod.")
+        hint = QLabel(
+            "Click a rule to change it. Normal means the game's own setting.")
         hint.setObjectName("detailHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -3094,12 +3095,13 @@ class AOYWindow(QMainWindow):
                 if item.widget() is not None:
                     item.widget().deleteLater()
             columns = 3
-            for index, entry in enumerate(gamerules.GAMERULES):
-                value = gamerules.read_gamerule(self.active_mod, entry["id"])
-                shown = "—" if value is None else str(value)
+            values = gamerules.describe_all(self.active_mod)
+            for index, (entry, shown) in enumerate(
+                    zip(gamerules.GAMERULES, values)):
                 button = QPushButton(f'{entry["label"]}\n{shown}')
                 button.setObjectName("module")
                 button.setMinimumSize(150, 90)
+                button.setToolTip(entry["help"])
                 button.clicked.connect(
                     lambda _checked=False, e=entry: edit_rule(e))
                 grid.addWidget(button, index // columns, index % columns)
@@ -3116,42 +3118,50 @@ class AOYWindow(QMainWindow):
             info.setWordWrap(True)
             form_layout.addWidget(info)
             row = QHBoxLayout()
-            row.addWidget(QLabel("Value:"))
-            current = gamerules.read_gamerule(self.active_mod, entry["id"])
-            if entry["kind"] == "bool":
-                control = QCheckBox("On")
-                control.setChecked(bool(current))
-            elif entry["kind"] == "float":
+            if entry["kind"] == "float":
                 control = QDoubleSpinBox()
-                control.setRange(float(entry.get("min", -1e9)),
-                                 float(entry.get("max", 1e9)))
-                control.setDecimals(3)
-                control.setValue(float(current if current is not None
-                                       else entry.get("min", 0.0)))
+                control.setRange(0.01, 100.0)
+                control.setDecimals(2)
+                control.setSingleStep(0.25)
+                control.setSuffix("x normal")
+                control.setValue(
+                    gamerules.times_normal(self.active_mod, entry["id"]))
+            elif entry["kind"] == "bool":
+                control = QCheckBox("On")
+                control.setChecked(bool(
+                    gamerules.read_gamerule(self.active_mod, entry["id"])))
             else:
                 control = QSpinBox()
-                control.setRange(int(entry.get("min", -(2 ** 31))),
-                                 int(entry.get("max", 2 ** 31 - 1)))
+                control.setRange(int(entry["min"]), int(entry["max"]))
+                current = gamerules.read_gamerule(self.active_mod, entry["id"])
                 control.setValue(int(current if current is not None
-                                     else entry.get("min", 0)))
+                                     else entry["min"]))
             row.addWidget(control, 1)
+            normal_button = QPushButton("Back to Normal")
+            row.addWidget(normal_button)
             form_layout.addLayout(row)
             buttons = QDialogButtonBox(
                 QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             form_layout.addWidget(buttons)
             buttons.accepted.connect(form.accept)
             buttons.rejected.connect(form.reject)
+            reset = []
+            normal_button.clicked.connect(
+                lambda: (reset.append(True), form.accept()))
             if form.exec() != QDialog.Accepted:
                 return
-            if entry["kind"] == "bool":
-                value = control.isChecked()
-            elif entry["kind"] == "float":
-                value = control.value()
-            else:
-                value = control.value()
             try:
-                touched = gamerules.set_gamerule(
-                    self.active_mod, entry["id"], value)
+                if reset:
+                    touched = gamerules.reset_gamerule(
+                        self.active_mod, entry["id"])
+                elif entry["kind"] == "float":
+                    touched = gamerules.set_gamerule_times(
+                        self.active_mod, entry["id"], control.value())
+                else:
+                    touched = gamerules.set_gamerule(
+                        self.active_mod, entry["id"],
+                        control.isChecked() if entry["kind"] == "bool"
+                        else control.value())
                 core.mark_workspace_editor(self.active_mod, "gamerules", touched)
             except (ValueError, OSError) as exc:
                 QMessageBox.critical(form, "Could not save gamerule", str(exc))
@@ -5753,30 +5763,95 @@ class AOYWindow(QMainWindow):
         self._refresh_workspace()
 
     def add_note(self) -> None:
-        """Copy a .txt or .md note into the mod so it travels in the pak."""
+        """Write a note, or use a file, to keep inside the mod."""
+        self.edit_note("")
+
+    def edit_note(self, name: str) -> None:
         if self.active_mod is None:
             return
+        text = ""
+        if name:
+            path = next((Path(note["path"])
+                         for note in core.list_mod_notes(self.active_mod)
+                         if note["name"] == name), None)
+            if path is None:
+                return
+            try:
+                text = path.read_bytes().decode("utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                # Not plain text AOY can save again, so leave it to Windows.
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+                return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit Note" if name else "Add Note")
+        dialog.setMinimumSize(460, 340)
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("People who open your mod can read this. "
+                      "It doesn't change the game.")
+        hint.setObjectName("detailHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        name_edit = QLineEdit(name)
+        name_edit.setPlaceholderText("Name, like Read Me or Credits")
+        layout.addWidget(name_edit)
+        box = QPlainTextEdit(text)
+        box.setPlaceholderText("Type your note here")
+        layout.addWidget(box, 1)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        if not name:
+            file_button = buttons.addButton(
+                "Use a File...", QDialogButtonBox.ActionRole)
+            file_button.clicked.connect(
+                lambda: dialog.reject() if self._add_note_file() else None)
+        while dialog.exec() == QDialog.Accepted:
+            new = name_edit.text().strip() or "Note"
+            try:
+                try:
+                    saved = core.write_mod_note(
+                        self.active_mod, new, box.toPlainText(),
+                        overwrite=bool(name) and new == name)
+                except FileExistsError:
+                    if not self._replace_note(new):
+                        return
+                    saved = core.write_mod_note(
+                        self.active_mod, new, box.toPlainText(),
+                        overwrite=True)
+            except (ValueError, OSError) as exc:
+                QMessageBox.critical(self, "Could Not Save Note", str(exc))
+                continue
+            if name and saved["name"].casefold() != name.casefold():
+                core.remove_mod_note(self.active_mod, name)
+            self._refresh_workspace()
+            return
+
+    def _replace_note(self, name: str) -> bool:
+        return QMessageBox.question(
+            self, "Replace Note?",
+            f"A note named {name} is already in this mod.\n\n"
+            "Replace it?") == QMessageBox.Yes
+
+    def _add_note_file(self) -> bool:
+        """Copy a .txt or .md file into the mod; True when it is there."""
         path, _selected = QFileDialog.getOpenFileName(
             self, "Pick a Note", "", "Notes (*.txt *.md)")
         if not path:
-            return
+            return False
         try:
-            core.add_mod_note(self.active_mod, path)
-        except FileExistsError:
-            if QMessageBox.question(
-                    self, "Replace Note?",
-                    f"A note named {Path(path).name} is already in this mod.\n\n"
-                    "Replace it?") != QMessageBox.Yes:
-                return
             try:
+                core.add_mod_note(self.active_mod, path)
+            except FileExistsError:
+                if not self._replace_note(Path(path).name):
+                    return False
                 core.add_mod_note(self.active_mod, path, overwrite=True)
-            except (ValueError, OSError) as exc:
-                QMessageBox.critical(self, "Could Not Add Note", str(exc))
-                return
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Add Note", str(exc))
-            return
+            return False
         self._refresh_workspace()
+        return True
 
     def show_notes(self) -> None:
         """List the notes inside the mod; open, add or remove them."""
@@ -5829,11 +5904,9 @@ class AOYWindow(QMainWindow):
             return item.text() if item is not None else ""
 
         def open_selected() -> None:
-            name = selected()
-            for note in core.list_mod_notes(self.active_mod):
-                if note["name"] == name:
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(note["path"]))
-                    return
+            if selected():
+                self.edit_note(selected())
+                refresh()
 
         def remove_selected() -> None:
             name = selected()

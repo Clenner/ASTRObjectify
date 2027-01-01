@@ -225,6 +225,43 @@ class CondenserPlanetEditorTests(unittest.TestCase):
         self.assertEqual(editor.dirty_planets(), {})
 
 
+class SimpleWordsTests(unittest.TestCase):
+    def test_the_slot_designer_says_what_to_do_in_three_steps(self):
+        dialog = slotdesigner.SlotDesignerDialog()
+        self.addCleanup(dialog.deleteLater)
+        words = dialog.steps_label.text()
+        for step in ("1.", "2.", "3."):
+            self.assertIn(step, words)
+        self.assertLess(len(words), 260)
+        self.assertIn("Paste Shape", dialog.canvas.help_words())
+        dialog.canvas.strokes = [[[1, 1], [7, 1]]]
+        self.assertNotIn("Paste Shape", dialog.canvas.help_words())
+
+    def test_deleting_a_slot_type_asks_first(self):
+        dialog = slotdesigner.SlotDesignerDialog({"id": "a", "name": "A"})
+        self.addCleanup(dialog.deleteLater)
+        box = slotdesigner.QMessageBox
+        with mock.patch.object(box, "question", return_value=box.No):
+            dialog._delete()
+        self.assertFalse(dialog.deleted)
+        with mock.patch.object(box, "question", return_value=box.Yes):
+            dialog._delete()
+        self.assertTrue(dialog.deleted)
+
+    def test_the_logic_editor_keeps_its_long_help_behind_a_button(self):
+        dialog = nodegraph.NodeGraphDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.assertLess(len(dialog.hint.text()), 200)
+        with mock.patch.object(nodegraph.QMessageBox, "information") as told:
+            dialog.controls_btn.click()
+        for word in ("Ctrl+Z", "zoom", "green", "right-click"):
+            self.assertIn(word.casefold(), told.call_args.args[2].casefold())
+        for _group, entries in nodegraph.CATALOG:
+            for entry in entries:
+                for jargon in ("dt", "frame", "XOR", "0 is first"):
+                    self.assertNotIn(jargon, entry["label"])
+
+
 class SlotDesignerTests(unittest.TestCase):
     def test_drawing_lines_curves_and_slotlets_on_the_grid(self):
         canvas = slotdesigner.SlotCanvas()
@@ -1632,14 +1669,63 @@ class WindowTests(unittest.TestCase):
         source.write_text("# Notes", encoding="utf-8")
         action = next(a for a in self.window.edit_menu.actions()
                       if a.text() == "Add Note...")
+
+        def use_file(dialog):
+            next(b for b in dialog.findChildren(QAbstractButton)
+                 if b.text() == "Use a File...").click()
+            return dialog.result()
+
         with mock.patch.object(interface.QFileDialog, "getOpenFileName",
-                               return_value=(str(source), "")):
+                               return_value=(str(source), "")), \
+                mock.patch.object(QDialog, "exec", use_file):
             action.trigger()
         package = (self.workspace / core.read_mod_metafile(
             self.workspace)["package_folder"])
         self.assertEqual((package / "notes" / "hello.md").read_text(
             encoding="utf-8"), "# Notes")
         self.assertIn("Notes", [tile.heading for tile in self.window.tiles])
+
+    def test_a_note_can_be_written_and_changed_right_in_aoy(self):
+        self.window.open_mod_workspace(self.workspace)
+
+        def write(name, text):
+            def run(dialog):
+                dialog.findChild(interface.QLineEdit).setText(name)
+                box = dialog.findChild(interface.QPlainTextEdit)
+                seen.append(box.toPlainText())
+                box.setPlainText(text)
+                dialog.accept()
+                return dialog.result()
+            return run
+
+        seen = []
+        with mock.patch.object(QDialog, "exec", write("Read me", "hi")):
+            self.window.add_note()
+        with mock.patch.object(QDialog, "exec", write("Credits", "by me")):
+            self.window.edit_note("Read me.txt")
+        self.assertEqual(seen, ["", "hi"])
+        notes = core.list_mod_notes(self.workspace)
+        self.assertEqual([note["name"] for note in notes], ["Credits.txt"])
+        self.assertEqual(Path(notes[0]["path"]).read_text(encoding="utf-8"),
+                         "by me")
+
+    def test_writing_a_note_over_another_one_asks_first(self):
+        self.window.open_mod_workspace(self.workspace)
+        core.write_mod_note(self.workspace, "a", "old")
+
+        def run(dialog):
+            dialog.findChild(interface.QLineEdit).setText("a")
+            dialog.findChild(interface.QPlainTextEdit).setPlainText("new")
+            dialog.accept()
+            return dialog.result()
+
+        with mock.patch.object(QDialog, "exec", run), \
+                mock.patch.object(interface.QMessageBox, "question",
+                                  return_value=interface.QMessageBox.No) as ask:
+            self.window.add_note()
+        ask.assert_called_once()
+        note = core.list_mod_notes(self.workspace)[0]
+        self.assertEqual(Path(note["path"]).read_text(encoding="utf-8"), "old")
 
     def test_the_notes_tile_lists_and_removes_notes(self):
         self.window.open_mod_workspace(self.workspace)
