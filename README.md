@@ -193,6 +193,12 @@ use **File &rarr; Locate Game Folder...** or **Locate Unreal Engine...** (on the
 home screen they are under **Settings**). Sound effects and animations can be
 turned off under **View**.
 
+**File &rarr; Safe Launch...** checks, rebuilds, checks again and exports your
+mod, then starts Astroneer with only that mod on. Your other mods are set aside
+untouched and come back when the game closes. Play in a new world: worlds that
+use other mods can lose things from them. Needs Windows, Steam and
+AstroModLoader Classic.
+
 **View &rarr; Fetus Mode** shows extra lines that explain things. It starts on;
 turn it off once you know your stuff. Warnings always stay.
 

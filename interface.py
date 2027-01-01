@@ -3,6 +3,7 @@ try:
     import json
     import shutil
     import tempfile
+    import threading
     from pathlib import Path
 
     import core
@@ -827,7 +828,10 @@ safe cleanup first and shows a list of what it deleted &mdash; temp files,
 empty folders, orphaned <b>.uexp</b>/<b>.ubulk</b> files and the old Undo
 folder. Your actual mod content is never deleted. When it finishes, click
 <b>Install to Game</b> to copy it into the Astroneer mods folder, or close the
-window and copy the file yourself. Reordering a printer can make the pak a
+window and copy the file yourself. <b>File &rarr; Safe Launch...</b> does it
+all for you: it checks, rebuilds and exports your mod, then starts the game with
+only this mod on. Your other mods come back when you close the game.
+Reordering a printer can make the pak a
 little larger because the edited item files travel with it.</p>
 
 <h3>Warnings and mod conflicts</h3>
@@ -914,6 +918,7 @@ class AOYWindow(QMainWindow):
         self.setMinimumSize(620, 440)
         self.resize(900, 600)
         self.active_mod = None
+        self._safe_wait = None
         self.settings = QSettings("AOY", "ASTRObjectify")
         self.recent_button: QPushButton | None = None
         app = QApplication.instance()
@@ -963,6 +968,8 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_DialogApplyButton)
         add_action(self.file_menu, "Export...", self.export_mod,
                    QStyle.SP_DialogSaveButton)
+        add_action(self.file_menu, "Safe Launch...", self.safe_launch,
+                   QStyle.SP_MediaPlay)
         self.file_menu.addSeparator()
         add_action(self.file_menu, "Locate Game Folder...",
                    self.locate_game_folder, QStyle.SP_DirOpenIcon)
@@ -7432,6 +7439,118 @@ class AOYWindow(QMainWindow):
         layout.addWidget(buttons)
         dialog.exec()
 
+    def _confirm_safe_launch(self) -> bool:
+        if not self._setting_on("safeLaunchNotice"):
+            return True
+        box = QMessageBox(
+            QMessageBox.Warning, "Safe Launch",
+            "This checks, rebuilds and exports your mod, then starts "
+            "Astroneer with only this mod on.\n\nPlay in a new world. Worlds "
+            "that use your other mods can lose the things from those mods.",
+            QMessageBox.Cancel, self)
+        box.setInformativeText(
+            "Your other mods come back when you close the game. Keep AOY open "
+            "until then.")
+        go = box.addButton("Safe Launch", QMessageBox.AcceptRole)
+        box.setDefaultButton(go)
+        quiet = QCheckBox("Don't tell me again")
+        box.setCheckBox(quiet)
+        box.exec()
+        if box.clickedButton() is not go:
+            return False
+        if quiet.isChecked():
+            self.settings.setValue("safeLaunchNotice", False)
+        return True
+
+    def safe_launch(self) -> None:
+        """Check, rebuild, check, export, then play with only this mod on."""
+        if self.active_mod is None:
+            return
+        mod = self.active_mod
+        if not sys.platform.startswith("win"):
+            QMessageBox.information(self, "Safe Launch",
+                                    "Safe Launch only works on Windows.")
+            return
+        waiting = self._safe_wait is not None and self._safe_wait.is_alive()
+        try:
+            if waiting or core.game_running():
+                QMessageBox.information(
+                    self, "Safe Launch", "Close Astroneer first, then try "
+                    "again. If it is still starting, give it a moment.")
+                return
+            items = core.read_item_plan(mod).get("items") or []
+        except Exception as exc:
+            QMessageBox.critical(self, "Safe Launch", str(exc))
+            return
+        if items and not core.kit_available() and not self._locate_kit_project():
+            return
+        if not self._confirm_safe_launch():
+            return
+        self._backup_before_save("Safe Launch")
+
+        def work(say):
+            """Returns what went wrong: its kind and the details."""
+            def check(step):
+                say(f"Step {step} of 5: Checking your mod...")
+                report = core.validate_mod(mod, fix=True)
+                return report if any(
+                    issue.get("severity") == "error"
+                    for issue in report.get("issues") or []) else None
+
+            report = check(1)
+            if report:
+                return "report", report
+            failed = core.rebuild_all_assets(
+                mod, lambda text: say(f"Step 2 of 5: {text}"))
+            if failed:
+                return "failed", failed
+            report = check(3)
+            if report:
+                return "report", report
+            say("Step 4 of 5: Exporting your mod...")
+            for clean in (core.cleanup_workspace, core.prune_workspace_editors):
+                try:
+                    clean(mod)
+                except (ValueError, OSError):
+                    pass
+            pak = self._build_mod_pak()
+            say("Step 5 of 5: Starting Astroneer with only this mod...")
+            core.start_safe_mods(pak)
+            try:
+                core.launch_game()
+            except OSError:
+                core.end_safe_mods()
+                raise
+            return None
+
+        try:
+            problem = loading.run(self, "Getting your mod ready...", work,
+                                  talks=True)
+        except Exception as exc:
+            self._refresh_workspace()
+            QMessageBox.critical(self, "Safe Launch Stopped", str(exc))
+            return
+        self._refresh_workspace()
+        if problem is None:
+            self._watch_safe_launch()
+        elif problem[0] == "report":
+            self._show_validation_report(problem[1])
+        else:
+            QMessageBox.warning(self, "Safe Launch Stopped",
+                                "Some things couldn't be rebuilt:\n\n"
+                                + "\n\n".join(problem[1]))
+
+    def _watch_safe_launch(self, start_within: float = 300) -> None:
+        """Put the other mods back once the game closes."""
+        self._safe_wait = threading.Thread(target=core.wait_for_game,
+                                           args=(start_within,), daemon=True)
+        self._safe_wait.start()
+
+    def _finish_safe_launch(self) -> None:
+        """AOY was closed during a Safe Launch: finish it now."""
+        if core.safe_mods_active():
+            self._watch_safe_launch(0)
+
     def export_mod(self):
         if self.active_mod is None:
             return
@@ -7526,6 +7645,7 @@ def main():
     app = QApplication.instance() or QApplication(sys.argv)
     window = AOYWindow()
     window.show()
+    window._finish_safe_launch()
     core.start_warm_up()
     app.exec()
 

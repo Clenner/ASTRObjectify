@@ -11216,6 +11216,166 @@ def install_mod_to_game(pak_path: str | Path,
     return destination
 
 
+# Safe Launch: the game only loads the mods in Saved/Paks. That whole folder is
+# set aside untouched while a temporary one holds just this mod, and is put
+# back afterwards. The mod loader's own list and its Mods folder stay as is.
+SAFE_KEPT = "Paks (your mods, kept by AOY)"
+SAFE_NEW = "Paks (AOY is getting ready)"
+SAFE_EXTRA = "Paks (left over from Safe Launch)"
+SAFE_MARK = "AOY Safe Launch.txt"
+INTEGRATOR_PAK = "999-AstroModIntegrator_P.pak"
+_safe_lock = threading.RLock()
+
+
+def _game_paks_dir() -> Path:
+    mods = game_mods_dir()
+    if mods is None or not mods.is_dir():
+        raise OSError("AOY can't find your mods. Open AstroModLoader Classic "
+                      "once, then try again.")
+    return mods.parent / "Paks"
+
+
+def game_running() -> bool:
+    """Whether Astroneer is open right now."""
+    found = subprocess.run(
+        ["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
+        errors="replace", timeout=30, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return any(line.lower().startswith(('"astro-', '"astro.exe"'))
+               for line in found.stdout.splitlines())
+
+
+def _integrate_mods(folder: Path) -> None:
+    """Let the mod loader's own helper tell the game about these mods."""
+    tool = (Path(os.environ.get("LOCALAPPDATA") or "") / "AstroModLoader"
+            / "ModIntegrator.exe")
+    game = find_game_pak()
+    if not tool.is_file():
+        raise OSError("Safe Launch needs AstroModLoader Classic. Open it once, "
+                      "then try again.")
+    if game is None:
+        raise OSError("AOY can't find Astroneer. Use File > Locate Game "
+                      "Folder first.")
+    done = _run([str(tool), "-i", str(folder), "-g", str(game.parent),
+                 "--extract_lua"], timeout=300)
+    if done.returncode or not (folder / INTEGRATOR_PAK).is_file():
+        raise OSError("The mod loader couldn't get this mod ready.\n"
+                      + format_process_result(done)[-400:])
+
+
+def safe_mods_active() -> bool:
+    """Whether the user's other mods are set aside right now."""
+    try:
+        return (_game_paks_dir().parent / SAFE_KEPT).is_dir()
+    except OSError:
+        return False
+
+
+def start_safe_mods(pak: str | Path) -> None:
+    """Make this exported mod the only one the game loads."""
+    with _safe_lock:
+        paks = _game_paks_dir()
+        if game_running():
+            raise OSError("Close Astroneer first, then try again.")
+        if safe_mods_active() and not end_safe_mods():
+            raise OSError("Your other mods couldn't be put back yet. Close "
+                          "Astroneer and AstroModLoader, then try again.")
+        kept, new = paks.parent / SAFE_KEPT, paks.parent / SAFE_NEW
+        if new.exists():
+            shutil.rmtree(new)          # Ours, from a start that stopped.
+        new.mkdir()
+        try:
+            shutil.copy2(pak, new)
+            _integrate_mods(new)
+            (new / SAFE_MARK).write_text(
+                "AOY made this folder for Safe Launch. Your own mods are in "
+                f"'{SAFE_KEPT}' and come back when the game closes.\n"
+                + Path(pak).name + "\n",
+                encoding="utf-8")
+            paks.mkdir(exist_ok=True)
+            paks.rename(kept)
+            try:
+                new.rename(paks)
+            except OSError:
+                kept.rename(paks)
+                raise
+        except PermissionError as error:
+            raise OSError("Another program is using your mods. Close "
+                          "AstroModLoader and try again.") from error
+        finally:
+            if new.exists():
+                shutil.rmtree(new, ignore_errors=True)
+
+
+def end_safe_mods() -> bool:
+    """Put the user's own mods back; False if there is nothing to do yet."""
+    with _safe_lock:
+        if not safe_mods_active() or game_running():
+            return False
+        paks = _game_paks_dir()
+        kept = paks.parent / SAFE_KEPT
+        if paks.exists():
+            # Something else may have added files meanwhile. Keep those.
+            known = {file.name for file in game_mods_dir().iterdir()}
+            known |= {INTEGRATOR_PAK, SAFE_MARK, "UE4SS"}
+            try:
+                known.add((paks / SAFE_MARK).read_text(
+                    encoding="utf-8").splitlines()[-1])
+            except (OSError, IndexError):
+                pass
+            extra = [file for file in paks.iterdir()
+                     if file.name not in known]
+            aside = paks.parent / (SAFE_EXTRA if extra else SAFE_NEW)
+            number = 2
+            while aside.exists():
+                aside = paks.parent / f"{SAFE_EXTRA} {number}"
+                number += 1
+            paks.rename(aside)
+            try:
+                kept.rename(paks)
+            except OSError:
+                aside.rename(paks)
+                raise
+            if not extra:
+                shutil.rmtree(aside, ignore_errors=True)
+        else:
+            kept.rename(paks)
+        return True
+
+
+def launch_game() -> None:
+    """Start Astroneer the way Steam does."""
+    os.startfile(f"steam://run/{ASTRONEER_STEAM_ID}")
+
+
+def wait_for_game(start_within: float = 300, every: float = 2) -> bool:
+    """Wait until the game closes, then put the user's mods back.
+
+    Returns whether the game was seen at all. If it never opens, the mods
+    come back after ``start_within`` seconds.
+    """
+    import time
+    end, seen, gone = time.monotonic() + start_within, False, 0
+    while gone < 2:
+        try:
+            running = game_running()
+        except (OSError, subprocess.SubprocessError):
+            running = True                  # Not sure, so leave it all alone.
+        if running:
+            seen, gone = True, 0
+        elif seen or time.monotonic() > end:
+            gone += 1
+        time.sleep(every)
+    for _attempt in range(30):
+        try:
+            if end_safe_mods() or not safe_mods_active():
+                break
+        except OSError:
+            pass                            # A file is still in use.
+        time.sleep(every)
+    return seen
+
+
 def _refuse_crashing_items(package: Path) -> None:
     """Stop before exporting an item that would crash the game."""
     items = package / "Astro/Content/Mods/AOY"

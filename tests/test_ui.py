@@ -1659,6 +1659,62 @@ class WindowTests(unittest.TestCase):
     def labels(self, menu):
         return [action.text() for action in menu.actions()]
 
+    def safe_launch(self, reports=({}, {}), failed=(), answer=True):
+        """Press Safe Launch with every slow or outside step replaced."""
+        steps = []
+
+        def step(name, result=None):
+            def work(*_args, **_more):
+                steps.append(name)
+                return result
+            return work
+
+        checks = iter(reports)
+
+        def check(*_args, **_more):
+            steps.append("check")
+            return next(checks)
+
+        self.window.open_mod_workspace(self.workspace)
+        with mock.patch.object(core, "validate_mod", check), \
+                mock.patch.object(core, "rebuild_all_assets",
+                                  step("rebuild", list(failed))), \
+                mock.patch.object(self.window, "_build_mod_pak",
+                                  step("export", Path("a.pak"))), \
+                mock.patch.object(core, "start_safe_mods",
+                                  step("only this mod")), \
+                mock.patch.object(core, "launch_game", step("launch")), \
+                mock.patch.object(core, "wait_for_game", step("wait", True)), \
+                mock.patch.object(core, "game_running", lambda: False), \
+                mock.patch.object(core, "safe_mods_active", lambda: False), \
+                mock.patch.object(self.window, "_confirm_safe_launch",
+                                  lambda: answer), \
+                mock.patch.object(self.window, "_show_validation_report",
+                                  step("report")), \
+                mock.patch.object(interface.QMessageBox, "warning",
+                                  step("warning")), \
+                mock.patch.object(interface.QMessageBox, "critical",
+                                  step("error")):
+            self.window.safe_launch()
+            if self.window._safe_wait is not None:
+                self.window._safe_wait.join(5)
+        return steps
+
+    def test_safe_launch_does_every_step_in_order(self):
+        self.assertIn("Safe Launch...", self.labels(self.window.file_menu))
+        self.assertEqual(self.safe_launch(), [
+            "check", "rebuild", "check", "export", "only this mod", "launch",
+            "wait"])
+
+    def test_safe_launch_stops_at_the_first_problem(self):
+        bad = {"issues": [{"severity": "error", "message": "Broken"}]}
+        self.assertEqual(self.safe_launch((bad,)), ["check", "report"])
+        self.assertEqual(self.safe_launch(({}, bad)),
+                         ["check", "rebuild", "check", "report"])
+        self.assertEqual(self.safe_launch(failed=["Lamp: no"]),
+                         ["check", "rebuild", "warning"])
+        self.assertEqual(self.safe_launch(answer=False), [])
+
     def test_a_slots_own_files_are_not_a_tile_of_their_own(self):
         slot = core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
         name = core._custom_slot_asset_name(slot["id"])

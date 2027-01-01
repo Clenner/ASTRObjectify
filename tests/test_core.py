@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -1901,6 +1902,112 @@ class LogicGraphTests(unittest.TestCase):
         props = {p["name"]: p["value"] for p in core._power_part(body)["props"]}
         self.assertEqual((props["bIsGenerator"], props["NetPowerOutput"]),
                          (True, 5.0))
+
+
+class SafeLaunchTests(unittest.TestCase):
+    """Only ever on a made-up game folder, never on the real one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name) / "Saved"
+        self.paks = self.saved / "Paks"
+        (self.saved / "Mods").mkdir(parents=True)
+        (self.paks / "UE4SS").mkdir(parents=True)
+        for name in ("001-Other_P.pak", "999-AstroModIntegrator_P.pak",
+                     "UE4SS/mods.txt"):
+            (self.paks / name).write_text("mine " + name)
+        (self.saved / "Mods" / "000-Other_P.pak").write_text("mine")
+        self.before = self.files()
+        self.pak = Path(tmp.name) / "000-Lamp-0.1.0_P.pak"
+        self.pak.write_text("lamp")
+        for patch in (
+                mock.patch.dict(os.environ, {
+                    "AOY_GAME_MODS": str(self.saved / "Mods")}),
+                mock.patch.object(core, "_integrate_mods", self.integrate),
+                mock.patch.object(core, "game_running",
+                                  side_effect=lambda: self.running)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.running = False
+
+    def integrate(self, folder):
+        (folder / "999-AstroModIntegrator_P.pak").write_text("for lamp")
+
+    def files(self):
+        return {str(p.relative_to(self.saved)): p.read_text()
+                for p in self.saved.rglob("*") if p.is_file()}
+
+    def test_only_this_mod_is_on_and_then_all_is_as_before(self):
+        core.start_safe_mods(self.pak)
+        self.assertEqual(sorted(p.name for p in self.paks.rglob("*.pak")),
+                         ["000-Lamp-0.1.0_P.pak",
+                          "999-AstroModIntegrator_P.pak"])
+        self.assertTrue(core.safe_mods_active())
+        self.assertTrue(core.end_safe_mods())
+        self.assertEqual(self.files(), self.before)
+        self.assertFalse(core.safe_mods_active())
+        self.assertFalse(core.end_safe_mods())
+
+    def test_a_failure_changes_nothing(self):
+        with mock.patch.object(core, "_integrate_mods",
+                               side_effect=OSError("no")), \
+                self.assertRaises(OSError):
+            core.start_safe_mods(self.pak)
+        self.assertEqual(self.files(), self.before)
+        real = Path.rename
+
+        def stuck(path, target):        # Putting the new folder in place.
+            if path.name == core.SAFE_NEW:
+                raise PermissionError("in use")
+            return real(path, target)
+
+        with mock.patch.object(Path, "rename", stuck), \
+                self.assertRaises(OSError):
+            core.start_safe_mods(self.pak)
+        self.assertEqual(self.files(), self.before)
+
+    def test_nothing_moves_while_the_game_is_open(self):
+        self.running = True
+        with self.assertRaisesRegex(OSError, "Close Astroneer"):
+            core.start_safe_mods(self.pak)
+        self.running = False
+        core.start_safe_mods(self.pak)
+        self.running = True
+        self.assertFalse(core.end_safe_mods())
+        self.assertTrue(core.safe_mods_active())
+
+    def test_a_second_start_keeps_the_first_set_of_mods(self):
+        core.start_safe_mods(self.pak)
+        core.start_safe_mods(self.pak)
+        core.end_safe_mods()
+        self.assertEqual(self.files(), self.before)
+
+    def test_it_recovers_from_stopping_halfway(self):
+        # AOY closed right after the real folder was set aside.
+        self.paks.rename(self.saved / core.SAFE_KEPT)
+        self.assertTrue(core.end_safe_mods())
+        self.assertEqual(self.files(), self.before)
+
+    def test_files_that_appeared_meanwhile_are_not_deleted(self):
+        core.start_safe_mods(self.pak)
+        (self.paks / "005-New_P.pak").write_text("only here")
+        core.end_safe_mods()
+        after = self.files()
+        self.assertIn("only here", after.values())
+        for name, text in self.before.items():
+            self.assertEqual(after[name], text)
+
+    def test_waiting_ends_when_the_game_closes_or_never_opens(self):
+        for seen, wanted in (([False, True, True, False, False], True),
+                             ([False] * 50, False)):
+            core.start_safe_mods(self.pak)
+            states = iter(seen)
+            with mock.patch.object(core, "game_running",
+                                   side_effect=lambda: next(states, False)):
+                self.assertEqual(
+                    core.wait_for_game(start_within=.05, every=.001), wanted)
+            self.assertEqual(self.files(), self.before)
 
 
 class TurningTests(unittest.TestCase):
