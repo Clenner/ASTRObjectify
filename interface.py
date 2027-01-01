@@ -108,7 +108,10 @@ TILE_ICONS = {
     "research": "Items/ui_icon_item_research",
     "catalog": "Actions/ui_action_research1",
     "power": "Modules-Components/ui_icon_comp_solar_panel",
-    "stations": "Modules-Components/ui_icon_comp_smelter",
+    "smelter": "Modules-Components/ui_icon_comp_smelter",
+    "chemistry": "Actions/ui_action_refine",
+    "centrifuge": "Actions/ui_action_process_filter",
+    "condenser": "Actions/ui_action_condense",
     "files": "Modules-Components/ui_icon_comp_package",
     "notes": "Items/ui_icon_item_data",
     "slottype": "Actions/ui_action_build",
@@ -467,8 +470,9 @@ editing; right-click it for its options.</p>
   <li><b>Canisters</b> &mdash; saved resource canister capacities.</li>
   <li><b>Research</b> &mdash; saved research byte values and times.</li>
   <li><b>Catalog</b> &mdash; saved catalog unlock costs.</li>
-  <li><b>Stations</b> &mdash; saved Smelting Furnace, Chemistry Lab, Soil
-      Centrifuge and Atmospheric Condenser outputs and recipes.</li>
+  <li><b>Smelting Furnace</b>, <b>Chemistry Lab</b>, <b>Soil Centrifuge</b>
+      and <b>Atmospheric Condenser</b> &mdash; each station you changed has its
+      own tile.</li>
   <li><b>Missions</b> &mdash; the custom mission asset and its objectives.</li>
   <li><b>Edit Item</b> &mdash; a category grid of the items this mod has edited,
       plus every item to browse.</li>
@@ -563,8 +567,8 @@ out of it.</p>
 
 <h3>Crafting stations, step by step</h3>
 <ol>
-  <li>Open <b>Registry &rarr; Recipes</b> and pick the station from the buttons
-      at the top.</li>
+  <li>Open <b>Registry &rarr; Recipes</b> and pick the station. Each one has
+      its own window.</li>
   <li>For the <b>Smelting Furnace</b> and <b>Chemistry Lab</b>, the top row is
       the list of items the station can produce.
       <ul>
@@ -589,8 +593,7 @@ out of it.</p>
       <b>Orbital Platform</b>, <b>Sun Room</b> and <b>Unidentified
       Satellite</b> the game has no gas, so untick <b>No gas</b> next to the
       ones you want there.</li>
-  <li>Click <b>Save</b>. Every station you changed in the window is saved, not
-      just the one that is selected.</li>
+  <li>Click <b>Save</b>.</li>
 </ol>
 <p><b>Note on recipes:</b> an item can hold two recipes. When
 <b>bHasAltConstructionRecipe</b> is ticked (for example the Atmospheric
@@ -1005,8 +1008,7 @@ class AOYWindow(QMainWindow):
                    QStyle.SP_ArrowRight)
         add_action(recipes_menu, "Printers", self.edit_printer_recipes,
                    QStyle.SP_ComputerIcon)
-        for station_name in ("Smelting Furnace", "Chemistry Lab",
-                             "Soil Centrifuge", "Atmospheric Condenser"):
+        for station_name in core.STATION_EDITORS:
             add_action(
                 recipes_menu, station_name,
                 lambda _checked=False, s=station_name: self.edit_station_recipes(s),
@@ -1722,7 +1724,8 @@ class AOYWindow(QMainWindow):
         power_bases = [base for base in parts if base in power_owned]
         stations_owned = {
             core.asset_base(Path(rel).stem)
-            for rel in editors.get("stations", [])
+            for editor in core.STATION_EDITORS.values()
+            for rel in editors.get(editor, [])
             if rel
         }
         stations_bases = [base for base in parts if base in stations_owned]
@@ -1839,9 +1842,13 @@ class AOYWindow(QMainWindow):
         if power_bases or editors.get("power"):
             modules.append(("Power", "Solar, wind, RTG & batteries",
                             self.edit_power_devices, "power"))
-        if stations_bases or editors.get("stations"):
-            modules.append(("Stations", "Furnace, chemistry, centrifuge & condenser",
-                            self.edit_station_recipes, "stations"))
+        for station, key in core.STATION_EDITORS.items():
+            if editors.get(key):
+                modules.append((
+                    station, "Gas amounts" if key == "condenser"
+                    else "What it makes",
+                    lambda _checked=False, name=station:
+                        self.edit_station_recipes(name), key))
         for slot in game_slots:
             modules.append((
                 slot["name"], "Changed game slot",
@@ -2084,7 +2091,8 @@ class AOYWindow(QMainWindow):
                  "missions": "mission", "research": "research",
                  "canisters": "canister", "catalog": "catalog",
                  "items": "item", "power": "power",
-                 "stations": "station"}.get(kind, kind)
+                 **{key: name for name, key in
+                    core.STATION_EDITORS.items()}}.get(kind, kind)
         if QMessageBox.question(
                 self, f"Revert {label.title()} Changes",
                 f"Remove the {label} changes this mod saved and go back to the "
@@ -6419,13 +6427,12 @@ class AOYWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
-    def edit_station_recipes(self, station: str | None = None) -> None:
+    def edit_station_recipes(self, station: str) -> None:
+        """Open the window of one crafting station."""
         if self.active_mod is None:
             return
-        stations = ["Smelting Furnace", "Chemistry Lab",
-                    "Soil Centrifuge", "Atmospheric Condenser"]
         state = {
-            "station": station if station in stations else stations[0],
+            "station": station,
             "outputs": {},
             "output_dirty": {},
             "recipe_edits": {},
@@ -6517,17 +6524,9 @@ class AOYWindow(QMainWindow):
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
-        dialog.setWindowTitle("Crafting Stations")
+        dialog.setWindowTitle(station)
         dialog.setMinimumSize(820, 620)
         layout = QVBoxLayout(dialog)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Station:"))
-        picker = QComboBox()
-        picker.addItems(stations)
-        picker.setCurrentText(state["station"])
-        top.addWidget(picker)
-        top.addStretch(1)
-        layout.addLayout(top)
         host = QWidget()
         host_layout = QVBoxLayout(host)
         host_layout.setContentsMargins(0, 0, 0, 0)
@@ -6536,22 +6535,6 @@ class AOYWindow(QMainWindow):
         help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
         help_button.clicked.connect(lambda: self.show_help(dialog))
         layout.addWidget(buttons)
-
-        def clear_host() -> None:
-            while host_layout.count():
-                item = host_layout.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.deleteLater()
-                    continue
-                sub = item.layout()
-                if sub is not None:
-                    while sub.count():
-                        inner = sub.takeAt(0)
-                        inner_widget = inner.widget()
-                        if inner_widget is not None:
-                            inner_widget.deleteLater()
-                    sub.deleteLater()
 
         def _pick_path(combo: QComboBox) -> str:
             path = str(combo.currentData() or "")
@@ -6563,7 +6546,7 @@ class AOYWindow(QMainWindow):
 
         def build_recipe_editor() -> None:
             load_outputs(state["station"])
-            host_layout.addWidget(QLabel("Outputs this station can craft:"))
+            host_layout.addWidget(QLabel(f"What the {station} can make:"))
             output_row = QHBoxLayout()
             output_picker = QComboBox()
             output_picker.setMinimumWidth(280)
@@ -6577,8 +6560,7 @@ class AOYWindow(QMainWindow):
             shared_label.setWordWrap(True)
             shared_label.setObjectName("detailHint")
             host_layout.addWidget(shared_label)
-            host_layout.addWidget(QLabel(
-                "Recipe — the station uses the item's own ConstructionRecipe:"))
+            host_layout.addWidget(QLabel("What it takes to make it:"))
             table = QTableWidget(0, 3)
             table.setHorizontalHeaderLabels(["Ingredient", "Count", ""])
             table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -6724,8 +6706,8 @@ class AOYWindow(QMainWindow):
                 chooser.setMinimumWidth(460)
                 chooser_layout = QVBoxLayout(chooser)
                 chooser_layout.addWidget(QLabel(
-                    "Choose an item. The station will use that item's own "
-                    "ConstructionRecipe."))
+                    "Choose an item. The station will use the recipe that "
+                    "item already has."))
                 combo = make_item_combo("")
                 chooser_layout.addWidget(combo)
                 chooser_buttons = QDialogButtonBox(
@@ -6891,33 +6873,15 @@ class AOYWindow(QMainWindow):
             state["planet_editor"] = planet_editor
             state["commit"] = None
 
-        def rebuild(*_args) -> None:
-            previous_commit = state.get("commit")
-            if callable(previous_commit):
-                try:
-                    previous_commit()
-                except Exception:
-                    pass
-            state["station"] = picker.currentText()
-            clear_host()
-            if state["station"] in ("Smelting Furnace", "Chemistry Lab"):
-                build_recipe_editor()
-            elif state["station"] == "Soil Centrifuge":
-                build_soil_editor()
-            else:
-                build_gas_editor()
-
         def on_save() -> None:
             commit = state.get("commit")
             if callable(commit):
                 commit()
-            self._backup_before_save("Crafting Stations")
+            self._backup_before_save(station)
             owned: set = set()
             errors: list = []
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                # Apply every station the user touched, not just the one that
-                # happens to be selected when Save is pressed.
                 for station_name, dirty in state["output_dirty"].items():
                     if not dirty:
                         continue
@@ -6958,7 +6922,7 @@ class AOYWindow(QMainWindow):
                 if not owned:
                     core.discard_workspace_undo(self.active_mod)
                     self._refresh_undo_action()
-                QMessageBox.critical(dialog, "Could Not Save Station Recipes",
+                QMessageBox.critical(dialog, f"Could Not Save {station}",
                                      "\n".join(errors[:12]))
                 return
             if not owned:
@@ -6967,18 +6931,20 @@ class AOYWindow(QMainWindow):
                 dialog.accept()
                 return
             try:
-                core.mark_workspace_editor(self.active_mod, "stations", owned)
+                core.mark_workspace_editor(
+                    self.active_mod, core.STATION_EDITORS[station], owned)
             except (ValueError, OSError):
                 pass
             self._refresh_workspace()
-            QMessageBox.information(dialog, "Crafting Stations",
-                                    "Station outputs and recipes saved.")
+            QMessageBox.information(dialog, station,
+                                    f"{station} changes saved.")
             dialog.accept()
 
-        picker.currentIndexChanged.connect(rebuild)
         buttons.accepted.connect(on_save)
         buttons.rejected.connect(dialog.reject)
-        rebuild()
+        {"Soil Centrifuge": build_soil_editor,
+         "Atmospheric Condenser": build_gas_editor}.get(
+            station, build_recipe_editor)()
         dialog.exec()
 
     def edit_tappable_plants(self) -> None:

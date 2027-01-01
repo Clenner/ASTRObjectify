@@ -769,8 +769,29 @@ def list_mod_parts(package_dir: str | Path) -> dict[str, list[tuple[str, str]]]:
 WORKSPACE_EDITORS_FILE = ".aoy_editors.json"
 WORKSPACE_EDITORS = (
     "printers", "trade", "plants", "generators", "missions", "research",
-    "power", "stations", "canisters", "catalog", "items", "gamerules",
+    "power", "smelter", "chemistry", "centrifuge", "condenser", "canisters", "catalog", "items", "gamerules",
     "slots")
+
+
+# Each crafting station has a window and a workspace tile of its own.
+STATION_EDITORS = {
+    "Smelting Furnace": "smelter",
+    "Chemistry Lab": "chemistry",
+    "Soil Centrifuge": "centrifuge",
+    "Atmospheric Condenser": "condenser",
+}
+
+
+def _station_of(rel: str) -> str:
+    """Whose file this is, for mods from when the stations were one editor."""
+    if rel == SOIL_CONVERSION_TABLE:
+        return "centrifuge"
+    if rel in CONDENSER_PLANET_RELS:
+        return "condenser"
+    if (rel == STATION_OUTPUT_LISTS["Chemistry Lab"] or "/Composites/" in rel
+            or Path(rel).stem in ("Plastic", "Fuel")):
+        return "chemistry"
+    return "smelter"
 
 
 def _workspace_editors_path(workspace_path: str | Path,
@@ -794,6 +815,12 @@ def read_workspace_editors(workspace_path: str | Path,
         values = data.get(editor)
         if isinstance(values, list):
             result[editor] = [value for value in values if isinstance(value, str)]
+    together = data.get("stations")
+    for rel in together if isinstance(together, list) else ():
+        if isinstance(rel, str):
+            owned = result.setdefault(_station_of(rel), [])
+            if rel not in owned:
+                owned.append(rel)
     return result
 
 
@@ -1744,8 +1771,10 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
                    "These station outputs reuse a recipe that another printer or "
                    f"station also shows, so editing that recipe changes both: {preview}")
 
-    station_lists = set(STATION_OUTPUT_LISTS.values()) | CONDENSER_PLANET_RELS
-    for rel in (editors.get("stations") or []):
+    station_lists = {*STATION_OUTPUT_LISTS.values(), *CONDENSER_PLANET_RELS,
+                     SOIL_CONVERSION_TABLE}
+    for rel in sorted({rel for editor in STATION_EDITORS.values()
+                       for rel in editors.get(editor) or []}):
         text = str(rel).replace("\\", "/")
         if not text.casefold().endswith(".uasset") or text in station_lists:
             continue

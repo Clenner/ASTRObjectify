@@ -1981,6 +1981,33 @@ class LogicGraphTests(unittest.TestCase):
                          (True, 5.0))
 
 
+class StationEditorTests(unittest.TestCase):
+    def test_stations_saved_together_are_split_up(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            types = "Astro/Content/Items/ItemTypes/"
+            files = {
+                "smelter": [core.STATION_OUTPUT_LISTS["Smelting Furnace"],
+                            types + "Intermediates/Copper.uasset"],
+                "chemistry": [core.STATION_OUTPUT_LISTS["Chemistry Lab"],
+                              types + "Composites/Rubber.uasset",
+                              types + "Intermediates/Plastic.uasset"],
+                "centrifuge": [core.SOIL_CONVERSION_TABLE],
+                "condenser": [core.CONDENSER_ASSET]}
+            workspace = core.create_mod_workspace("Mod", folder)
+            path = core._workspace_editors_path(workspace, folder)
+            path.write_text(json.dumps({"stations": [
+                rel for rels in files.values() for rel in rels]}))
+            self.assertEqual(
+                core.read_workspace_editors(workspace, folder), files)
+            # Saving one keeps the others.
+            core.mark_workspace_editor(workspace, "condenser", ["x"], folder)
+            self.assertEqual(
+                {**files, "condenser": [core.CONDENSER_ASSET, "x"]},
+                core.read_workspace_editors(workspace, folder))
+            self.assertNotIn("stations", json.loads(path.read_text()))
+
+
 class SafeLaunchTests(unittest.TestCase):
     """Only ever on a made-up game folder, never on the real one."""
 

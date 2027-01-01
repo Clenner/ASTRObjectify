@@ -1736,6 +1736,48 @@ class WindowTests(unittest.TestCase):
                          ["check", "rebuild", "warning"])
         self.assertEqual(self.safe_launch(answer=False), [])
 
+    def test_every_station_has_a_window_of_its_own(self):
+        self.window.open_mod_workspace(self.workspace)
+        seen = []
+
+        def look(dialog):
+            names = [dialog.windowTitle()]
+            for box in dialog.findChildren(interface.QComboBox):
+                names += [box.itemText(i) for i in range(box.count())]
+            seen.append(names)
+
+        with mock.patch.object(interface.QDialog, "exec", look), \
+                mock.patch.object(core, "list_station_outputs",
+                                  return_value=[]), \
+                mock.patch.object(core, "list_soil_conversions",
+                                  return_value=[]), \
+                mock.patch.object(core, "list_condenser_planets",
+                                  return_value=[]):
+            for station in core.STATION_EDITORS:
+                self.window.edit_station_recipes(station)
+        self.assertEqual([names[0] for names in seen],
+                         list(core.STATION_EDITORS))
+        for names in seen:                  # No way to switch in there.
+            self.assertEqual([name for name in names[1:]
+                              if name in core.STATION_EDITORS], [])
+
+    def test_every_station_has_its_own_picture(self):
+        icons = {interface.TILE_ICONS[key]
+                 for key in core.STATION_EDITORS.values()}
+        self.assertEqual(len(icons), len(core.STATION_EDITORS))
+
+    def test_every_changed_station_has_a_tile_of_its_own(self):
+        core.mark_workspace_editor(self.workspace, "chemistry", ["a.uasset"])
+        core.mark_workspace_editor(self.workspace, "condenser", ["b.uasset"])
+        self.window.open_mod_workspace(self.workspace)
+        self.assertEqual([tile.heading for tile in self.window.tiles],
+                         ["Chemistry Lab", "Atmospheric Condenser"])
+        with mock.patch.object(self.window, "edit_station_recipes") as opened:
+            for tile in self.window.tiles:
+                tile.click()
+        self.assertEqual([call.args[0] for call in opened.call_args_list],
+                         ["Chemistry Lab", "Atmospheric Condenser"])
+
     def test_a_slots_own_files_are_not_a_tile_of_their_own(self):
         slot = core.save_slot_type(self.workspace, {"slotlets": [[1, 1]]})
         name = core._custom_slot_asset_name(slot["id"])

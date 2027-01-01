@@ -754,7 +754,7 @@ class PlanetAtmosphereTests(unittest.TestCase):
         core.set_condenser_planet(
             workspace, "Sylva", {"Hydrogen": 150, "Argon": 25,
                                  "Nitrogen": 0}, root)
-        core.mark_workspace_editor(workspace, "stations", [rel], root)
+        core.mark_workspace_editor(workspace, "condenser", [rel], root)
         edited = core.list_condenser_planets(workspace, root)[0]
         self.assertEqual(
             {gas["name"]: gas["ppu"] for gas in edited["gases"]},
