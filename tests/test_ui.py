@@ -107,6 +107,30 @@ class FeatureEditorTests(unittest.TestCase):
         self.assertEqual(painted, ["cable_plug", "t2"])
 
 
+class ModDependencyPickerTests(unittest.TestCase):
+    def test_installed_mods_are_ticked_and_the_result_is_read_back(self):
+        picker = interface.ModDependencyPicker(
+            [{"mod_id": "Other", "version": "2.1.0"},
+             {"mod_id": "Third", "version": "0.2.0"}],
+            {"Other": "1.2.0", "Gone": "1.0.0"})
+        self.addCleanup(picker.deleteLater)
+        labels = [picker.list.item(row).text()
+                  for row in range(picker.list.count())]
+        self.assertEqual(labels, ["Other (2.1.0)", "Third (0.2.0)",
+                                  "Gone (1.0.0) - not installed"])
+        self.assertEqual(
+            {picker.list.item(row).data(Qt.UserRole):
+             picker.list.item(row).checkState()
+             for row in range(picker.list.count())},
+            {"Other": Qt.Checked, "Third": Qt.Unchecked, "Gone": Qt.Checked})
+        self.assertEqual(picker.dependencies(),
+                         {"Other": "2.1.0", "Gone": "1.0.0"})
+        picker.set_checked("Third", True)
+        picker.set_checked("Gone", False)
+        self.assertEqual(picker.dependencies(),
+                         {"Other": "2.1.0", "Third": "0.2.0"})
+
+
 class CondenserPlanetEditorTests(unittest.TestCase):
     PLANETS = [
         {"name": "Sylva", "asset_rel": "a", "gases": [
@@ -1726,6 +1750,31 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.safe_launch(), [
             "check", "rebuild", "check", "export", "only this mod", "launch",
             "wait"])
+
+    def test_edit_metadata_lets_you_pick_needed_mods(self):
+        mods = self.root / "Mods"
+        mods.mkdir()
+        (mods / "001-Other-2.1.0_P.pak").write_text("mod")
+        (mods / "002-Dots-0.1.0_P.pak").write_text("self")
+        self.window.open_mod_workspace(self.workspace)
+        seen = {}
+
+        def look(dialog):
+            picker = dialog.findChild(interface.ModDependencyPicker)
+            seen["labels"] = [picker.list.item(row).text()
+                              for row in range(picker.list.count())]
+            picker.set_checked("Other", True)
+            dialog.accept()
+            return QDialog.Accepted
+
+        with mock.patch.dict(os.environ, {
+                "AOY_GAME_MODS": str(mods)}), \
+                mock.patch.object(interface.QDialog, "exec", look), \
+                mock.patch.object(self.window, "open_mod_workspace"):
+            self.window.edit_metadata()
+        self.assertEqual(seen["labels"], ["Other (2.1.0)"])
+        self.assertEqual(core.read_mod_dependencies(self.workspace),
+                         {"Other": "2.1.0"})
 
     def test_safe_launch_stops_at_the_first_problem(self):
         bad = {"issues": [{"severity": "error", "message": "Broken"}]}

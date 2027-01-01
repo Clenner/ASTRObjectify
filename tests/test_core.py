@@ -2080,6 +2080,100 @@ class StationEditorTests(unittest.TestCase):
             self.assertNotIn("stations", json.loads(path.read_text()))
 
 
+class ModDependencyTests(unittest.TestCase):
+    """A mod can say which other installed mods it needs."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.mods = self.root / "Saved" / "Mods"
+        self.mods.mkdir(parents=True)
+        self.workspace = core.create_mod_workspace("Lamp", self.root)
+
+    def pak(self, folder, name):
+        (folder / name).write_text("pak " + name, encoding="utf-8")
+
+    def test_installed_mods_are_picked_from_the_mods_folder(self):
+        for name in ("001-Other-1.0.0_P.pak", "002-Other-2.1.0_P.pak",
+                     "003-Third-0.2.0_P.pak",
+                     "999-AstroModIntegrator_P.pak",
+                     "004-Lamp-0.1.0_P.pak", "notes.txt",
+                     "000-Broken_P.pak"):
+            self.pak(self.mods, name)
+        mods = core.installed_game_mods(self.mods)
+        self.assertEqual(
+            [(mod["mod_id"], mod["version"]) for mod in mods
+             if mod["mod_id"] != "Lamp"],
+            [("Other", "2.1.0"), ("Third", "0.2.0")])
+        self.assertEqual(
+            [(mod["mod_id"], mod["version"])
+             for mod in core.installed_game_mods(self.mods,
+                                                 exclude="Lamp")],
+            [("Other", "2.1.0"), ("Third", "0.2.0")])
+
+    def test_dependencies_go_into_metadata_like_the_mod_loader_reads_them(self):
+        deps = {"Other": "1.2.0", "Third": "0.1.0"}
+        core.set_mod_dependencies(self.workspace, deps, self.root)
+        meta = core.read_mod_metadata(self.workspace, self.root)["metadata"]
+        self.assertEqual(meta["dependencies"], deps)
+        self.assertEqual(core.read_mod_dependencies(self.workspace, self.root),
+                         deps)
+        # The mod loader also allows a version inside an object.
+        path = (self.root / "Workspaces" / "Lamp"
+                / core.read_mod_metafile(self.workspace, self.root)[
+                    "package_folder"] / "metadata.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["dependencies"]["Other"] = {"version": "1.2.0"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(core.read_mod_dependencies(self.workspace, self.root),
+                         deps)
+        # Saving again keeps everything else in the metadata.
+        core.set_mod_dependencies(self.workspace, {"Third": "0.1.0"},
+                                  self.root)
+        meta = core.read_mod_metadata(self.workspace, self.root)["metadata"]
+        self.assertEqual(meta["mod_id"], "Lamp")
+        self.assertEqual(meta["dependencies"], {"Third": "0.1.0"})
+        core.set_mod_dependencies(self.workspace, {}, self.root)
+        meta = core.read_mod_metadata(self.workspace, self.root)["metadata"]
+        self.assertNotIn("dependencies", meta)
+        with self.assertRaises(ValueError):
+            core.set_mod_dependencies(self.workspace, {"Lamp": "1.0.0"},
+                                      self.root)
+        with self.assertRaises(ValueError):
+            core.set_mod_dependencies(self.workspace, {"Other": "new"},
+                                      self.root)
+
+    def test_validate_warns_when_a_needed_mod_is_missing_or_too_old(self):
+        for name in ("002-Other-1.5.0_P.pak", "003-Third-2.0.0_P.pak"):
+            self.pak(self.mods, name)
+        core.set_mod_dependencies(
+            self.workspace, {"Other": "2.0.0", "Gone": "1.0.0"}, self.root)
+        with mock.patch.dict(os.environ, {
+                "AOY_GAME_MODS": str(self.mods)}):
+            issues = core.check_mod_dependencies(self.workspace, root=self.root)
+            report = core.validate_mod(self.workspace, self.root, fix=False)
+        text = "\n".join(issue["message"] for issue in issues)
+        self.assertIn("Other 1.5.0 is too old", text)
+        self.assertIn("Gone isn't installed", text)
+        self.assertNotIn("Third", text)
+        self.assertTrue(all(issue["severity"] == "warning"
+                            for issue in issues))
+        warnings = "\n".join(
+            issue["message"] for issue in report["issues"]
+            if issue["severity"] == "warning")
+        self.assertIn("Other 1.5.0 is too old", warnings)
+        self.assertIn("Gone isn't installed", warnings)
+        # A new enough installed mod gives no warning.
+        core.set_mod_dependencies(self.workspace, {"Third": "2.0.0"},
+                                  self.root)
+        with mock.patch.dict(os.environ, {
+                "AOY_GAME_MODS": str(self.mods)}):
+            self.assertEqual(
+                core.check_mod_dependencies(self.workspace, root=self.root),
+                [])
+
+
 class SafeLaunchTests(unittest.TestCase):
     """Only ever on a made-up game folder, never on the real one."""
 
@@ -2184,6 +2278,30 @@ class SafeLaunchTests(unittest.TestCase):
                 self.assertEqual(
                     core.wait_for_game(start_within=.05, every=.001), wanted)
             self.assertEqual(self.files(), self.before)
+
+    def test_needed_mods_stay_on_and_everything_is_restored(self):
+        # One needed mod is already switched on, another only sits in Mods.
+        (self.paks / "002-Helper-1.2.0_P.pak").write_text("helper")
+        (self.saved / "Mods" / "002-Helper-1.2.0_P.pak").write_text("helper")
+        (self.saved / "Mods" / "004-Hidden-1.0.0_P.pak").write_text("hidden")
+        before = self.files()
+        root = Path(self.pak).parent
+        workspace = core.create_mod_workspace("Lamp", root)
+        core.set_mod_dependencies(
+            workspace, {"Helper": "1.2.0", "Hidden": "1.0.0",
+                        "Gone": "1.0.0"}, root)
+        extra = core.safe_launch_extra_paks(workspace, root=root)
+        self.assertEqual(
+            sorted(p.name for p in extra),
+            ["002-Helper-1.2.0_P.pak", "004-Hidden-1.0.0_P.pak"])
+        core.start_safe_mods(self.pak, extra)
+        self.assertEqual(
+            sorted(p.name for p in self.paks.rglob("*.pak")),
+            ["000-Lamp-0.1.0_P.pak", "002-Helper-1.2.0_P.pak",
+             "004-Hidden-1.0.0_P.pak", "999-AstroModIntegrator_P.pak"])
+        self.assertTrue(core.end_safe_mods())
+        self.assertEqual(self.files(), before)
+        self.assertFalse(core.safe_mods_active())
 
 
 class TurningTests(unittest.TestCase):

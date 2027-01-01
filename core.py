@@ -575,6 +575,91 @@ def read_mod_metadata(workspace_path: str | Path, root: str | Path | None = None
     }
 
 
+def _version_parts(version) -> tuple[int, ...]:
+    """A version like 1.2.3 as numbers, so 1.10.0 is newer than 1.9.0."""
+    return tuple(int(part) for part in re.findall(r"[0-9]+", str(version or "")))
+
+
+def _dependency_map(raw) -> dict[str, str]:
+    """A metadata "dependencies" object as mod id -> oldest version needed."""
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, str] = {}
+    for key, value in raw.items():
+        mod_id = str(key or "").strip()
+        if not mod_id:
+            continue
+        if isinstance(value, dict):
+            value = value.get("version")
+        result[mod_id] = str(value or "").strip()
+    return result
+
+
+def read_mod_dependencies(workspace_path: str | Path,
+                          root: str | Path | None = None) -> dict[str, str]:
+    """The other mods this mod says it needs, as mod id -> version."""
+    metadata = read_mod_metadata(workspace_path, root).get("metadata") or {}
+    return _dependency_map(metadata.get("dependencies"))
+
+
+def set_mod_dependencies(workspace_path: str | Path, dependencies: dict,
+                         root: str | Path | None = None) -> dict[str, str]:
+    """Save the mods this mod needs into its metadata.json.
+
+    The mod loader reads "dependencies" as mod id -> version string, such as
+    {"OtherMod": "1.2.0"}. An empty selection removes the field again.
+    """
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    own_id = str(metafile.get("mod_name") or workspace.name).strip()
+    clean: dict[str, str] = {}
+    for key, value in (dependencies or {}).items():
+        mod_id = _validate_mod_id(str(key))
+        if mod_id.casefold() == own_id.casefold():
+            raise ValueError("A mod can't need itself.")
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError(f"{mod_id} needs a version, like 1.0.0.")
+        clean[mod_id] = _validate_mod_version(text)
+    metadata_path = _mod_metadata_path(workspace, root)
+    metadata = _load_package_metadata(metadata_path)
+    if clean:
+        metadata["dependencies"] = clean
+    else:
+        metadata.pop("dependencies", None)
+    _write_json(metadata_path, metadata)
+    return clean
+
+
+def check_mod_dependencies(workspace_path: str | Path, mods_dir=None,
+                           root: str | Path | None = None) -> list[dict]:
+    """Warnings for needed mods that aren't installed or are too old."""
+    deps = read_mod_dependencies(workspace_path, root)
+    if not deps:
+        return []
+    workspace = _resolve_workspace(workspace_path, root)
+    own_id = str(read_mod_metafile(workspace, root).get("mod_name")
+                 or workspace.name).casefold()
+    installed = {str(mod["mod_id"]).casefold(): mod
+                 for mod in installed_game_mods(mods_dir)}
+    issues: list[dict] = []
+    for mod_id, needed in deps.items():
+        key = mod_id.casefold()
+        if key == own_id:
+            continue
+        have = installed.get(key)
+        if have is None:
+            _issue(issues, "warning",
+                   f"{mod_id} isn't installed, but this mod needs it. "
+                   "Install it with the mod loader.")
+            continue
+        if needed and _version_parts(have["version"]) < _version_parts(needed):
+            _issue(issues, "warning",
+                   f"{mod_id} {have['version']} is too old. This mod needs "
+                   f"{needed} or newer.")
+    return issues
+
+
 NOTE_EXTENSIONS = (".txt", ".md")
 NOTE_FOLDER = "notes"
 
@@ -1563,6 +1648,7 @@ def validate_mod(workspace_path: str | Path, root: str | Path | None = None,
         sync = metadata.get("sync")
         if sync not in (None, "none", "server", "client", "serverclient", "both"):
             _issue(issues, "warning", f"Unknown compatibility setting: {sync}")
+        issues.extend(check_mod_dependencies(workspace, root=root))
 
     integrator = metadata.get("integrator") if metadata else None
     if integrator is not None and not isinstance(integrator, dict):
@@ -11404,6 +11490,106 @@ def game_mods_dir() -> Path | None:
     return None
 
 
+def _parse_mod_pak(pak: Path) -> dict | None:
+    """Read a mod loader pak file name into mod id, version and priority."""
+    match = re.fullmatch(
+        r"([0-9]{1,3})-(.+)-([0-9]+\.[0-9]+\.[0-9]+)(?:_P)?\.pak",
+        pak.name, re.IGNORECASE)
+    if not match:
+        return None
+    priority = int(match.group(1))
+    if priority >= 999:             # 999 is the mod integrator itself.
+        return None
+    return {"mod_id": match.group(2), "version": match.group(3),
+            "priority": priority, "path": pak}
+
+
+def installed_game_mods(mods_dir: str | Path | None = None,
+                        exclude: str = "") -> list[dict]:
+    """The mods installed in the mod loader's Mods folder, newest of each.
+
+    Mods are read from the .pak file names, the way the mod loader stores
+    them. The integrator and a mod named by ``exclude`` are left out.
+    """
+    folder = Path(mods_dir) if mods_dir is not None else game_mods_dir()
+    if folder is None or not folder.is_dir():
+        return []
+    newest: dict[str, dict] = {}
+    for pak in sorted(folder.glob("*.pak")):
+        if not pak.is_file():
+            continue
+        found = _parse_mod_pak(pak)
+        if found is None:
+            continue
+        key = found["mod_id"].casefold()
+        if exclude and key == str(exclude).casefold():
+            continue
+        have = newest.get(key)
+        if have is None or (_version_parts(found["version"]),
+                            found["priority"]) > (
+                _version_parts(have["version"]), have["priority"]):
+            newest[key] = found
+    return sorted(newest.values(),
+                  key=lambda mod: (mod["priority"], mod["mod_id"].casefold()))
+
+
+def _mod_paks_by_id(folder) -> dict[str, dict]:
+    """The newest pak of each mod in one folder, keyed by mod id in lower case."""
+    result: dict[str, dict] = {}
+    if folder is None or not Path(folder).is_dir():
+        return result
+    for pak in sorted(Path(folder).glob("*.pak")):
+        if not pak.is_file():
+            continue
+        found = _parse_mod_pak(pak)
+        if found is None:
+            continue
+        key = found["mod_id"].casefold()
+        have = result.get(key)
+        if have is None or (_version_parts(found["version"]),
+                            found["priority"]) > (
+                _version_parts(have["version"]), have["priority"]):
+            result[key] = found
+    return result
+
+
+def safe_launch_extra_paks(workspace_path: str | Path,
+                           root: str | Path | None = None,
+                           paks_dir: str | Path | None = None,
+                           mods_dir: str | Path | None = None) -> list[Path]:
+    """The pak files of the other mods a Safe Launch has to keep on.
+
+    A needed mod that is already switched on comes from the Paks folder the
+    game loads; one that is only installed falls back to the Mods folder.
+    Mods that aren't installed at all are skipped (Validate Mod warns).
+    """
+    workspace = _resolve_workspace(workspace_path, root)
+    metafile = read_mod_metafile(workspace, root)
+    deps = read_mod_dependencies(workspace, root)
+    if not deps:
+        return []
+    own_id = str(metafile.get("mod_name") or workspace.name).casefold()
+    try:
+        active = Path(paks_dir) if paks_dir is not None else _game_paks_dir()
+    except OSError:
+        active = None
+    if mods_dir is None:
+        mods_dir = game_mods_dir()
+    switched_on = _mod_paks_by_id(active)
+    installed = _mod_paks_by_id(mods_dir)
+    result: list[Path] = []
+    for mod_id in deps:
+        key = mod_id.casefold()
+        if key == own_id:
+            continue
+        found = switched_on.get(key) or installed.get(key)
+        if found is not None:
+            path = found["path"].resolve()
+            if path not in result:
+                result.append(path)
+    return result
+
+
 def install_mod_to_game(pak_path: str | Path,
                         mods_dir: str | Path | None = None) -> Path:
     """Copy an exported mod pak into the game's mod loader folder."""
@@ -11477,8 +11663,8 @@ def safe_mods_active() -> bool:
         return False
 
 
-def start_safe_mods(pak: str | Path) -> None:
-    """Make this exported mod the only one the game loads."""
+def start_safe_mods(pak: str | Path, extra_paks=()) -> None:
+    """Make this exported mod, and any mods it needs, the only ones loaded."""
     with _safe_lock:
         paks = _game_paks_dir()
         if game_running():
@@ -11486,17 +11672,27 @@ def start_safe_mods(pak: str | Path) -> None:
         if safe_mods_active() and not end_safe_mods():
             raise OSError("Your other mods couldn't be put back yet. Close "
                           "Astroneer and AstroModLoader, then try again.")
+        sources = [Path(pak).expanduser().resolve()]
+        for item in extra_paks or ():
+            source = Path(item).expanduser().resolve()
+            if source.suffix.lower() != ".pak" or not source.is_file():
+                raise ValueError(f"Not a mod pak: {source}")
+            sources.append(source)
+        names = [source.name for source in sources]
+        if len(set(names)) != len(names):
+            raise ValueError("Two of these mods have the same pak file name.")
         kept, new = paks.parent / SAFE_KEPT, paks.parent / SAFE_NEW
         if new.exists():
             shutil.rmtree(new)          # Ours, from a start that stopped.
         new.mkdir()
         try:
-            shutil.copy2(pak, new)
+            for source in sources:
+                shutil.copy2(source, new / source.name)
             _integrate_mods(new)
             (new / SAFE_MARK).write_text(
                 "AOY made this folder for Safe Launch. Your own mods are in "
                 f"'{SAFE_KEPT}' and come back when the game closes.\n"
-                + Path(pak).name + "\n",
+                + "\n".join(names) + "\n",
                 encoding="utf-8")
             paks.mkdir(exist_ok=True)
             paks.rename(kept)
@@ -11525,8 +11721,9 @@ def end_safe_mods() -> bool:
             known = {file.name for file in game_mods_dir().iterdir()}
             known |= {INTEGRATOR_PAK, SAFE_MARK, "UE4SS"}
             try:
-                known.add((paks / SAFE_MARK).read_text(
-                    encoding="utf-8").splitlines()[-1])
+                lines = (paks / SAFE_MARK).read_text(
+                    encoding="utf-8").splitlines()
+                known |= {line.strip() for line in lines[1:] if line.strip()}
             except (OSError, IndexError):
                 pass
             extra = [file for file in paks.iterdir()

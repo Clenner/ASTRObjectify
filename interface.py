@@ -122,6 +122,68 @@ TILE_ICONS = {
 # internal bookkeeping, so keep them out of the generic Files list.
 REGISTRY_ASSET_STEMS = {"MasterItemList", "BaseGameInitialKnownItemList"}
 
+class ModDependencyPicker(QWidget):
+    """Tick which of the installed mods this mod needs."""
+
+    def __init__(self, installed: list, chosen: dict | None = None,
+                 parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.list = QListWidget()
+        self.list.setMaximumHeight(150)
+        layout.addWidget(self.list)
+        chosen = dict(chosen or {})
+        seen = set()
+        for mod in installed or []:
+            mod_id = str(mod.get("mod_id") or "")
+            version = str(mod.get("version") or "")
+            if not mod_id or mod_id in seen:
+                continue
+            seen.add(mod_id)
+            item = QListWidgetItem(f"{mod_id} ({version})")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if mod_id in chosen
+                               else Qt.Unchecked)
+            item.setData(Qt.UserRole, mod_id)
+            item.setData(Qt.UserRole + 1, version)
+            self.list.addItem(item)
+        # A needed mod that isn't installed any more stays listed so it can
+        # be seen or unticked.
+        for mod_id, version in chosen.items():
+            if mod_id in seen:
+                continue
+            item = QListWidgetItem(
+                f"{mod_id} ({version or 'any version'}) - not installed")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            item.setData(Qt.UserRole, mod_id)
+            item.setData(Qt.UserRole + 1, str(version or ""))
+            self.list.addItem(item)
+
+    def _row_for(self, mod_id: str):
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            if str(item.data(Qt.UserRole) or "") == mod_id:
+                return item
+        return None
+
+    def set_checked(self, mod_id: str, on: bool) -> None:
+        item = self._row_for(mod_id)
+        if item is not None:
+            item.setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def dependencies(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            if item.checkState() == Qt.Checked:
+                mod_id = str(item.data(Qt.UserRole) or "")
+                if mod_id:
+                    result[mod_id] = str(item.data(Qt.UserRole + 1) or "")
+        return result
+
+
 class CondenserPlanetEditor(QWidget):
     """Pick a place and say how much of each gas the condenser makes there."""
     PLANET_ORDER = ("Sylva", "Desolo", "Calidor", "Vesania", "Novus",
@@ -837,7 +899,10 @@ folder. Your actual mod content is never deleted. When it finishes, click
 <b>Install to Game</b> to copy it into the Astroneer mods folder, or close the
 window and copy the file yourself. <b>File &rarr; Safe Launch...</b> does it
 all for you: it checks, rebuilds and exports your mod, then starts the game with
-only this mod on. Your other mods come back when you close the game.
+only this mod on (plus the mods it needs). Your other mods come back when you
+close the game. <b>Edit &rarr; Edit Metadata...</b> has the list of installed
+mods this mod needs; they are saved in metadata.json, and Validate Mod warns
+when one is missing or too old.
 Reordering a printer can make the pak a
 little larger because the edited item files travel with it.</p>
 
@@ -1591,6 +1656,16 @@ class AOYWindow(QMainWindow):
             existing_author = core.read_mod_metadata(self.active_mod).get("metadata", {}).get("author", "")
         except (ValueError, OSError):
             existing_author = ""
+        mod_name_so_far = str(metafile.get("mod_name", ""))
+        try:
+            installed_mods = core.installed_game_mods(
+                exclude=mod_name_so_far)
+        except (ValueError, OSError):
+            installed_mods = []
+        try:
+            existing_deps = core.read_mod_dependencies(self.active_mod)
+        except (ValueError, OSError):
+            existing_deps = {}
 
         dialog = QDialog(self)
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowMinMaxButtonsHint)
@@ -1616,9 +1691,17 @@ class AOYWindow(QMainWindow):
         identity_form.addRow("Version:", version_edit)
         identity_form.addRow("Author:", author_edit)
         layout.addLayout(identity_form)
+        dependency_picker = None
+        if installed_mods or existing_deps:
+            layout.addWidget(QLabel("Needs these mods:"))
+            dependency_picker = ModDependencyPicker(
+                installed_mods, existing_deps)
+            layout.addWidget(dependency_picker)
         hint = theme.Explanation(
             "Priority, Name and Version rename the package folder, update "
-            "metadata.json, and control the export filename.")
+            "metadata.json, and control the export filename. Tick the mods "
+            "this one needs; they are written to metadata.json and Safe "
+            "Launch keeps them on.")
         layout.addWidget(hint)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1639,6 +1722,13 @@ class AOYWindow(QMainWindow):
         except FileExistsError as exc:
             QMessageBox.critical(self, "Name Already Exists", str(exc))
             return
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Could Not Update Metadata", str(exc))
+            return
+        dependencies = (dependency_picker.dependencies()
+                        if dependency_picker is not None else existing_deps)
+        try:
+            core.set_mod_dependencies(workspace, dependencies)
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "Could Not Update Metadata", str(exc))
             return
@@ -7432,7 +7522,8 @@ class AOYWindow(QMainWindow):
         box = QMessageBox(
             QMessageBox.Warning, "Safe Launch",
             "This checks, rebuilds and exports your mod, then starts "
-            "Astroneer with only this mod on.\n\nPlay in a new world. Worlds "
+            "Astroneer with only this mod on (plus any mods it needs).\n\n"
+            "Play in a new world. Worlds "
             "that use your other mods can lose the things from those mods.",
             QMessageBox.Cancel, self)
         box.setInformativeText(
@@ -7502,7 +7593,8 @@ class AOYWindow(QMainWindow):
                     pass
             pak = self._build_mod_pak()
             say("Step 5 of 5: Starting Astroneer with only this mod...")
-            core.start_safe_mods(pak)
+            extra = core.safe_launch_extra_paks(mod)
+            core.start_safe_mods(pak, extra)
             try:
                 core.launch_game()
             except OSError:
