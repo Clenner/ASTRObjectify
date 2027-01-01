@@ -710,10 +710,12 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       slots, like the platforms, bring their slots along.</li>
   <li><b>Which slot size does it fit?</b> goes from <b>T1</b> (small) to
       <b>T4</b> (extra large). Pick <b>None</b> to keep the item out of the
-      game's own slots. <b>How big does it look?</b> is separate, and is how
+      game's own slots. In your own slots it then takes up the whole slot, so
+      only one fits. <b>How big does it look?</b> is separate, and is how
       big the item is in the game. If you
       made your own slots, each one has a checkbox: untick it to keep the item
-      out of that slot. <b>Edit Slot</b> is next to it, and in the
+      out of that slot. With <b>None</b> they start unticked, so tick the ones
+      it may go in. <b>Edit Slot</b> is next to it, and in the
       <b>Advanced</b> menu. There it can also change the game's own Medium,
       Large and Extra Large slots: pick an item size and click a spot to turn
       it off or on. That changes the slot everywhere in the game, and <b>Back to

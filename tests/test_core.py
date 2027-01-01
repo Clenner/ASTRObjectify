@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1141,6 +1142,77 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual((fit["scale"], fit["offset"]), (1.0, [0, 0, 90]))
         self.assertEqual(core.catalog_spot({"size": core.NO_SIZE}),
                          core.catalog_spot({"size": 1}))
+
+    def test_an_item_without_a_size_fills_the_whole_slot(self):
+        def slot(name, **fits):
+            return {"id": name, "slotlets": [[1, 1], [7, 1], [1, 7], [7, 7]],
+                    "fits": fits}
+
+        def tier(*slots, size=core.NO_SIZE, blocked=()):
+            script = core._kit_item_script(
+                "/Game/Mods/AOY/Mod", "Lamp", {**core._kit_spec_from_changes(
+                    {"size": size, "blocked_slots": list(blocked)}, "Lamp"),
+                    "slot_types": list(slots)}, "result.json")
+            return int(re.search(r"'ToolMoveTier', (\d+)", script)[1])
+        corners = slot("four", t1=[[[1, 1]], [[7, 1]], [[1, 7]], [[7, 7]]])
+        whole = core.slot_fit_plan(corners)["slot_tier"]
+        self.assertEqual(whole, 3)
+        self.assertEqual(tier(corners), whole)
+        # Items with a size keep taking one spot of that size.
+        self.assertEqual(tier(corners, size=1), 1)
+        # A slot it was kept out of, or one that takes nothing, doesn't count.
+        self.assertEqual(tier(corners, blocked=["four"]), 1)
+        self.assertEqual(tier(slot("none")), 1)
+        pair = slot("pair", t1=[[[1, 1]]])
+        self.assertLess(core.slot_fit_plan(pair)["slot_tier"], whole)
+        self.assertEqual(tier(corners, pair),
+                         core.slot_fit_plan(pair)["slot_tier"])
+
+    def test_a_none_item_is_refused_by_every_slot_that_is_not_ticked(self):
+        slots = [{"id": "1"}, {"id": "2"}, {"id": "3"}]
+        none = {"size": core.NO_SIZE, "allowed_slots": ["2"]}
+        self.assertEqual(core.refused_slots(none, slots), ["1", "3"])
+        self.assertEqual(core.refused_slots(
+            {**none, "allowed_slots": []}, slots), ["1", "2", "3"])
+        # Items from before the ticks, and items with a size.
+        self.assertEqual(core.refused_slots(
+            {"size": core.NO_SIZE, "blocked_slots": ["3"]}, slots), ["3"])
+        self.assertEqual(core.refused_slots(
+            {"size": 1, "allowed_slots": [], "blocked_slots": ["1"]}, slots),
+            ["1"])
+
+    def test_each_slot_gets_the_list_of_items_it_refuses(self):
+        folder = self.root / "slots"
+        folder.mkdir()
+        for name in ("AOYSlot_1List", "AOYSlot_2List"):
+            (folder / f"{name}.uasset").write_bytes(b"x")
+        plan = {"items": [
+            {"it_ref": "/Game/M/Rock_IT", "size": core.NO_SIZE,
+             "allowed_slots": ["1"]},
+            {"it_ref": "/Game/M/Lamp_IT", "size": 1, "blocked_slots": ["1"]}]}
+        told = {}
+
+        def helper(command, asset, data):
+            self.assertEqual(command, "item-list-set")
+            told[Path(asset).stem] = json.loads(Path(data).read_text("utf-8"))
+            return {}
+
+        with mock.patch.object(core, "_aoytrade_json", helper), \
+                mock.patch.object(core, "_staged_slot_folder",
+                                  return_value=folder), \
+                mock.patch.object(core, "list_slot_types", return_value=[
+                    {"id": "1"}, {"id": "2"}, {"id": "3"}]):
+            core.refresh_slot_lists(self.root, plan, self.root)
+        self.assertEqual(told, {"AOYSlot_1List": ["/Game/M/Lamp_IT"],
+                                "AOYSlot_2List": ["/Game/M/Rock_IT"]})
+
+    def test_an_item_without_a_size_fits_slots_of_any_size(self):
+        pair = {"slotlets": [[1, 1], [7, 1]],
+                "fits": {"t2": [[[1, 1], [7, 1]]]}}
+        self.assertTrue(core.slot_accepts_size(pair, core.NO_SIZE))
+        self.assertFalse(core.slot_accepts_size(pair, 1))
+        self.assertFalse(core.slot_accepts_size(
+            {**pair, "fits": {}}, core.NO_SIZE))
 
     def test_size_picks_the_slot_and_never_changes_the_model(self):
         bounds = [[0, 0, 0], [350, 175, 100]]

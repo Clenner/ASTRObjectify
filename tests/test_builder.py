@@ -395,7 +395,8 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(window.size_box.currentText().startswith("None"))
         boxes = window.slot_checks
         self.assertTrue(boxes["socket"].isEnabled())
-        self.assertFalse(boxes["twin"].isEnabled())
+        # It takes up a whole slot, so the sizes of the spots don't matter.
+        self.assertTrue(boxes["twin"].isEnabled())
         # A plain game slot refuses it, whatever its size.
         self.assertFalse(boxes["old"].isChecked())
         size = window.changes()["size"]
@@ -403,6 +404,31 @@ class BuilderTests(unittest.TestCase):
         again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
                            "size": size}, {"name_text": "Lamp"})
         self.assertEqual(again.changes()["size"], core.NO_SIZE)
+
+    def test_a_none_item_only_goes_in_the_slots_that_are_ticked(self):
+        window = self.make(slot_types=self.SLOTS)
+        window.size_box.setCurrentIndex(0)
+        boxes = window.slot_checks
+        self.assertFalse(boxes["socket"].isChecked() or
+                         boxes["twin"].isChecked())
+        self.assertEqual(window.changes()["allowed_slots"], [])
+        boxes["twin"].setChecked(True)
+        self.assertEqual(window.changes()["allowed_slots"], ["twin"])
+        # Other sizes keep their own ticks.
+        window.size_box.setCurrentIndex(1)
+        self.assertTrue(boxes["socket"].isChecked())
+        window.size_box.setCurrentIndex(0)
+        self.assertFalse(boxes["socket"].isChecked())
+        self.assertTrue(boxes["twin"].isChecked())
+
+    def test_a_none_item_from_before_keeps_its_ticks(self):
+        window = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
+                            "size": core.NO_SIZE,
+                            "blocked_slots": ["socket"]},
+                           {"name_text": "Lamp"}, slot_types=self.SLOTS)
+        self.assertFalse(window.slot_checks["socket"].isChecked())
+        self.assertTrue(window.slot_checks["twin"].isChecked())
+        self.assertEqual(window.changes()["allowed_slots"], ["twin"])
 
     SLOTS = [
         {"id": "socket", "name": "Socket", "strokes": [], "slotlets": [[1, 1]],

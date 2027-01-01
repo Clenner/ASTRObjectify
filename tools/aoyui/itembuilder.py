@@ -313,6 +313,7 @@ class ItemBuilder(QDialog):
         self._slot_types = list(slot_types or ())
         self._edit_slot = edit_slot
         self._blocked: set[str] = set()
+        self._allowed: set[str] = set()     # For an item without a size.
         self._items = [
             {"name": _item_name(item), "value": str(item.get("item_path") or "")}
             for item in data.get("items") or []
@@ -586,8 +587,7 @@ class ItemBuilder(QDialog):
             # A long name is cut off instead of widening the form.
             check.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             check.toggled.connect(
-                lambda on, i=slot["id"]:
-                    self._blocked.discard(i) if on else self._blocked.add(i))
+                lambda on, i=slot["id"]: self._tick_slot(i, on))
             line.addWidget(check, 1)
             self.slot_checks[slot["id"]] = check
             if self._edit_slot is not None:
@@ -599,6 +599,12 @@ class ItemBuilder(QDialog):
             self.slots_form.addWidget(row)
         self.slots_heading.setVisible(bool(self._slot_types))
         self._show_slots()
+
+    def _tick_slot(self, slot_id: str, on: bool) -> None:
+        """An item with a size fits unless unticked; one without must be ticked."""
+        none = self.size_box.currentData() == core.NO_SIZE
+        slots = self._allowed if none else self._blocked
+        (slots.add if on == none else slots.discard)(slot_id)
 
     def _change_slot(self, slot_id: str) -> None:
         self._slot_types = list(self._edit_slot(slot_id, self))
@@ -613,12 +619,16 @@ class ItemBuilder(QDialog):
             fits = core.slot_accepts_size(slot, self.size_box.currentData())
             check.blockSignals(True)
             check.setEnabled(bool(fits))
-            check.setChecked(fits is None or (
-                fits and slot["id"] not in self._blocked))
+            none = self.size_box.currentData() == core.NO_SIZE
+            ticked = (slot["id"] in self._allowed if none
+                      else slot["id"] not in self._blocked)
+            check.setChecked(fits is None or (fits and ticked))
             check.blockSignals(False)
             check.setToolTip(
                 f"{slot['name']} takes every item until you choose sizes for "
                 "it with Edit Slot." if fits is None else
+                f"Tick to let this item go in {slot['name']}."
+                if fits and none else
                 f"Untick to keep this item out of {slot['name']}." if fits else
                 f"{slot['name']} has no spot for this size. Edit Slot can add "
                 "one.")
@@ -704,6 +714,14 @@ class ItemBuilder(QDialog):
         self.model_box.setCurrentIndex(self.model_box.findData(
             core.model_size(entry) or 1))
         self._blocked = set(core._blocked_slots(entry.get("blocked_slots")))
+        if core._item_size(entry.get("size")) == core.NO_SIZE:
+            refused = core.refused_slots(entry, self._slot_types)
+            self._allowed = {
+                slot["id"] for slot in self._slot_types
+                if slot["id"] not in refused
+                and core.slot_accepts_size(slot, core.NO_SIZE)}
+        else:
+            self._allowed = set(entry.get("allowed_slots") or [])
         self._show_slots()
         self.movable.setChecked(entry.get("movable") is not False)
         self.internal.setText(str(entry.get("class_name")
@@ -1001,6 +1019,7 @@ class ItemBuilder(QDialog):
             "model_size": self.model_box.currentData(),
             "movable": self.movable.isChecked(),
             "blocked_slots": sorted(self._blocked & set(self.slot_checks)),
+            "allowed_slots": sorted(self._allowed & set(self.slot_checks)),
             "icon": self.icon,
             "icon_source": self.icon_file,
             "square_icon_background": bool(self.icon_background),

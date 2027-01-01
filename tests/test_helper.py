@@ -48,6 +48,49 @@ class BuiltItemTests(unittest.TestCase):
         audit = core._aoytrade_json("audit-assets", self.folder)
         self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
 
+    def test_a_drawn_slot_on_an_item_knows_its_list_of_refused_items(self):
+        lamp = self.folder / "Lamp_BP.uasset"
+        slot = {"id": "1", "slot_class": "/Game/Mods/AOY/M/AOYSlot_1"}
+        core._add_item_body(
+            lamp, "/Game/Mods/AOY/M", "Lamp",
+            {"mesh_source": "C:/lamp.obj", "size": 1, "slot_types": [slot],
+             "mesh_bounds": [[0, 0, 0], [30, 30, 5]],
+             "connectors": [[0, 0, 1, 0, 0, 0, "1", "1"],
+                            [0, 0, 1, 0, 0, 0, "2"]]})
+        parts, links, _exports = core._read_parts(lamp)
+        lists = [part for part in parts.values()
+                 if "SlottableItemsFiltrationList" in part]
+        self.assertEqual(len(lists), 1)     # Not on the plug or the base.
+        self.assertIn("AOYSlot_1List",
+                      links[str(lists[0]["SlottableItemsFiltrationList"])])
+        self.assertIn("Blacklist",
+                      lists[0]["SlottableItemsFiltrationListBehavior"])
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
+
+    def test_an_item_list_holds_just_the_items_it_was_given(self):
+        game = core.get_extracted_game_path()
+        made = Path(game) / ("Astro/Content/Components_Large/"
+                             "SmelterOutputItemList.uasset")
+        if not made.is_file():
+            self.skipTest("the game's files aren't here")
+        for suffix in (".uasset", ".uexp"):
+            shutil.copy2(made.with_suffix(suffix), self.folder)
+        mine = self.folder / made.name
+        data = self.folder / "refs.json"
+        for refs in (["/Game/M/Rock_IT", "/Game/M/Lamp_IT"],
+                     ["/Game/M/Rock_IT"], []):
+            data.write_text(json.dumps(refs))
+            core._aoytrade_json("item-list-set", mine, data)
+            parts, links, _exports = core._read_parts(mine)
+            held = next(v for k, v in parts.items()
+                        if k.startswith("Default__")).get("ItemTypes") or []
+            self.assertEqual([links[str(n)].rsplit("/", 1)[0] for n in held],
+                             refs)
+            audit = core._aoytrade_json("audit-assets", self.folder)
+            self.assertEqual((audit["failures"], audit["value_issues"]),
+                             ([], []))
+
     def test_a_lock_node_switches_whether_the_item_can_be_moved(self):
         names = self.finish({
             "nodes": [{"id": 1, "kind": "event", "event": "use"},
@@ -541,7 +584,8 @@ class SlotTreeTests(unittest.TestCase):
         self.assertIn(core.slot_block_tag("twin"), text)
         # Items without a size are let in, but not the game's own ones.
         self.assertIn("IsUnslottable", text)
-        self.assertIn(core.OWN_SLOTS_TAG, text)
+        # Their size is the whole slot's, so the mark also skips the sizes.
+        self.assertEqual(text.count(core.OWN_SLOTS_TAG), 2)
         defaults = {row["prop"]["name"]: str(row["prop"].get("value"))
                     for row in core._aoytrade_json("dump", bp)["rows"]
                     if str(row.get("table", "")).startswith("Default__")}

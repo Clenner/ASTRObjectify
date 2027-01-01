@@ -4791,6 +4791,7 @@ def sync_custom_item_integrator(workspace_path, plan: dict,
     """
     workspace = _resolve_workspace(workspace_path, root)
     rebuild_integrator(workspace, root)
+    refresh_slot_lists(workspace, plan, root)
     path = _mod_metadata_path(workspace, root)
     data = _load_package_metadata(path)
     integrator = data.get("integrator")
@@ -4905,6 +4906,19 @@ def _blocked_slots(value) -> list[str]:
     return sorted({str(slot_id).strip() for slot_id in value or []} - {""})
 
 
+def refused_slots(item: dict, slot_types) -> list[str]:
+    """The custom slot types that have to refuse an item.
+
+    An item without a size fits only the slots that were ticked for it. Ones
+    saved before that have a list of slots they don't fit, like other items.
+    """
+    allowed = item.get("allowed_slots")
+    if _item_size(item.get("size")) != NO_SIZE or allowed is None:
+        return _blocked_slots(item.get("blocked_slots"))
+    return [str(slot["id"]) for slot in slot_types or []
+            if str(slot["id"]) not in allowed]
+
+
 def _uses_on_use(logic) -> bool:
     """Whether anything is plugged into the logic's On Use node."""
     logic = logic if isinstance(logic, dict) else {}
@@ -4930,6 +4944,8 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "movable": changes.get("movable") is not False,
         "usable": _uses_on_use(changes.get("logic")),
         "blocked_slots": _blocked_slots(changes.get("blocked_slots")),
+        "allowed_slots": None if changes.get("allowed_slots") is None
+        else _blocked_slots(changes["allowed_slots"]),
         "icon_source": str(changes.get("icon_source") or "").strip(),
         "surface_source": str(changes.get("surface_source") or "").strip(),
         "surface_low_color": changes.get("surface_low_color"),
@@ -5561,7 +5577,25 @@ def slot_accepts_size(entry: dict, size) -> bool | None:
     plan = slot_fit_plan(entry)
     if plan is None:
         return False if _item_size(size) == NO_SIZE else None
+    if _item_size(size) == NO_SIZE:
+        return bool(plan["allowed"])    # It takes the whole slot.
     return max(1, _item_size(size)) in plan["allowed"]
+
+
+def _item_tier(spec: dict) -> int:
+    """The size the game sees. An item without one is as big as the whole
+    slot it goes in, so only one fits and nothing else fits beside it.
+
+    When the slots it fits differ, the smallest counts, so it fits them all.
+    """
+    size = _item_size(spec.get("size"))
+    if size != NO_SIZE:
+        return max(1, size)
+    slots = spec.get("slot_types") or []
+    refused = refused_slots(spec, slots)
+    return min((slot_fit_plan(slot)["slot_tier"]
+                for slot in slots if str(slot.get("id")) not in refused
+                and slot_accepts_size(slot, NO_SIZE)), default=1)
 
 
 def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
@@ -5570,6 +5604,36 @@ def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
     metafile = read_mod_metafile(workspace, root)
     mod_name = str(metafile.get("mod_name") or "Mod")
     return f"{_kit_package_path(mod_name)}/{_custom_slot_asset_name(slot_id)}"
+
+
+def _slot_list_name(slot_name: str) -> str:
+    """The list of items that may not go in a custom slot type."""
+    return slot_name + "List"
+
+
+def refresh_slot_lists(workspace_path, plan: dict, root=None) -> None:
+    """Write down for every built slot which of the mod's items it refuses.
+
+    The game itself looks at this list. It never asks the slot's own
+    AcceptsItem function.
+    """
+    import tempfile
+    folder = _staged_slot_folder(workspace_path, root)
+    if folder is None:
+        return
+    slots = list_slot_types(workspace_path, root)
+    for slot in slots:
+        listed = folder / (_slot_list_name(
+            _custom_slot_asset_name(slot["id"])) + ".uasset")
+        if not listed.is_file():
+            continue
+        refs = [str(item["it_ref"]) for item in plan.get("items") or []
+                if item.get("it_ref")
+                and str(slot["id"]) in refused_slots(item, slots)]
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp) / "items.json"
+            data.write_text(json.dumps(refs), encoding="utf-8")
+            _aoytrade_json("item-list-set", listed, data)
 
 
 def _slot_types_for_workspace(workspace_path, root=None) -> list[dict]:
@@ -5600,7 +5664,7 @@ def _remove_staged_slot_visual(workspace_path, slot_id, root=None) -> None:
     if folder is None or not folder.is_dir():
         return
     name = _custom_slot_asset_name(slot_id)
-    stems = {name, name + "Mesh"}
+    stems = {name, name + "Mesh", _slot_list_name(name)}
     for path in sorted(folder.iterdir()):
         if (path.is_file() and path.stem in stems
                 and not path.is_symlink()):
@@ -6136,6 +6200,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "model_size": spec["model_size"],
         "movable": spec["movable"],
         "blocked_slots": spec["blocked_slots"],
+        "allowed_slots": spec["allowed_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -6174,7 +6239,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "description": changes.get("description", entry.get("description")),
         **{key: changes.get(key, entry.get(key))
            for key in ("tooltip_subtitle", "size", "movable", "icon_color",
-                       "icon_background", "blocked_slots")},
+                       "icon_background", "blocked_slots",
+                       "allowed_slots")},
         "model_size": changes.get("model_size", model_size(entry)),
         "icon": changes.get("icon", entry.get("icon")),
         "icon_source": changes.get("icon_source", entry.get("icon_source")),
@@ -6249,6 +6315,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "model_size": spec["model_size"],
         "movable": spec["movable"],
         "blocked_slots": spec["blocked_slots"],
+        "allowed_slots": spec["allowed_slots"],
         "icon": spec.get("icon_source") or spec.get("icon_object") or "",
         "icon_source": spec.get("icon_source") or "",
         "surface_source": spec.get("surface_source") or "",
@@ -8354,8 +8421,17 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "unreal.Blueprint, slot_fac)",
             "    if slot_bp is None:",
             f"        raise RuntimeError('Could not create slot {slot_name}')",
+            f"    list_path = PKG + {q('/' + _slot_list_name(slot_name))}",
+            "    if unreal.EditorAssetLibrary.does_asset_exist(list_path):",
+            "        unreal.EditorAssetLibrary.delete_asset(list_path)",
+            "    list_fac = unreal.BlueprintFactory()",
+            "    list_fac.set_editor_property('parent_class', "
+            "unreal.ItemList)",
+            f"    list_bp = at.create_asset({q(_slot_list_name(slot_name))}, "
+            "PKG, unreal.Blueprint, list_fac)",
             "    unreal.EditorLoadingAndSavingUtils.save_packages("
-            "[slot_mesh.get_outermost(), slot_bp.get_outermost()], False)",
+            "[slot_mesh.get_outermost(), slot_bp.get_outermost(), "
+            "list_bp.get_outermost()], False)",
         ]
     lines += [
         "    fac = unreal.BlueprintFactory()",
@@ -8365,12 +8441,12 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         "    cdo = unreal.get_default_object(gen)",
         "    smc = cdo.get_editor_property('StaticMeshComponent')",
         f"    cdo.set_editor_property('ToolMoveTier', "
-        f"{max(1, _item_size(spec.get('size')))})",
+        f"{_item_tier(spec)})",
         f"    cdo.set_editor_property('IsMovable', "
         f"{spec.get('movable') is not False})",
     ]
     marks = [slot_block_tag(slot_id)
-             for slot_id in spec.get("blocked_slots") or []]
+             for slot_id in refused_slots(spec, spec.get("slot_types"))]
     if _item_size(spec.get("size")) == NO_SIZE:
         marks.append(OWN_SLOTS_TAG)
         lines.append("    cdo.set_editor_property('IsUnslottable', True)")
@@ -8980,9 +9056,13 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
             _connector_slot_specs(
                 spec.get("mesh_source") or mesh, spec.get("connectors"),
                 slot_types)):
+        slot_class = io_slot_class(io_type, slot_types)
+        drawn = any(slot_class == slot.get("slot_class")
+                    for slot in slot_types)
         slots.append({
             "name": _io_slot_name(io_id, index),
-            "slot_class": io_slot_class(io_type, slot_types),
+            "slot_class": slot_class,
+            **({"refuse_list": _slot_list_name(slot_class)} if drawn else {}),
             "variable": True,
             "location": [v * scale + o for v, o in zip(point, offset)],
             "rotation": list(rotation)})
@@ -9060,7 +9140,8 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
             raise OSError(f"ModdingKit item build failed: {result.get('error')}")
         rel = package[len("/Game/"):]
         slot_names = [name for build in slot_builds
-                      for name in (build["name"], build["name"] + "Mesh")]
+                      for name in (build["name"], build["name"] + "Mesh",
+                                   _slot_list_name(build["name"]))]
         cooked_root = _cook_kit_item(
             project, package, class_name,
             [str(entry.get("class_name") or entry.get("id") or "")

@@ -5516,6 +5516,53 @@ if (command == "item-clone")
     return 0;
 }
 
+if (command == "item-list-set")
+{
+    if (args.Length < 3)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade item-list-set <file.uasset> <items.json>");
+        return 2;
+    }
+    var listDefaults = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+        e.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal));
+    if (listDefaults == null)
+    {
+        Console.Error.WriteLine("This is not an item list.");
+        return 4;
+    }
+    var listed = System.Text.Json.JsonSerializer.Deserialize<string[]>(
+        File.ReadAllText(args[2])) ?? Array.Empty<string>();
+    foreach (string text in new[] { "ItemTypes", "ArrayProperty",
+                 "ObjectProperty" })
+        asset.AddNameReference(new FString(text));
+    listDefaults.Data ??= new List<PropertyData>();
+    var held = listDefaults.Data.OfType<ArrayPropertyData>().FirstOrDefault(p =>
+        p.Name.ToString() == "ItemTypes");
+    foreach (var old in held?.Value.OfType<ObjectPropertyData>()
+                 ?? Enumerable.Empty<ObjectPropertyData>())
+        listDefaults.CreateBeforeSerializationDependencies
+            .RemoveAll(d => d.Index == old.Value.Index);
+    if (held == null)
+    {
+        held = new ArrayPropertyData(new FName(asset, "ItemTypes"));
+        listDefaults.Data.Add(held);
+    }
+    held.ArrayType = new FName(asset, "ObjectProperty");
+    var itemRefs = listed.Select(item => EnsureBlueprintClassImport(asset, item))
+        .ToList();
+    held.Value = itemRefs.Select(item => (PropertyData)new ObjectPropertyData(
+        new FName(asset, "ItemTypes")) { Value = item }).ToArray();
+    foreach (var item in itemRefs)
+        AddPreloadDep(listDefaults.CreateBeforeSerializationDependencies, item);
+    SaveAsset(asset, path);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        file = path, count = listed.Length,
+    }));
+    return 0;
+}
+
 if (command == "array-add-ref")
 {
     if (args.Length < 5)
@@ -5825,11 +5872,32 @@ if (command == "bp-add-child-slots")
                 template.Data.Add(new BoolPropertyData(
                     new FName(asset, shown)) { Value = false });
             }
+        var needed = new List<FPackageIndex> { ownClass };
+        // The items the game keeps out of this slot, like on its shredder.
+        if (slotEl.TryGetProperty("refuse_list", out var refuseEl))
+        {
+            const string behavior = "ESlottableItemsFiltrationListBehavior";
+            foreach (string text in new[] { "SlottableItemsFiltrationList",
+                         "SlottableItemsFiltrationListBehavior", "EnumProperty",
+                         behavior, behavior + "::Blacklist" })
+                asset.AddNameReference(new FString(text));
+            var refused = EnsureBlueprintClassImport(asset,
+                refuseEl.GetString()!);
+            needed.Add(refused);
+            template.Data.Add(new ObjectPropertyData(new FName(asset,
+                "SlottableItemsFiltrationList")) { Value = refused });
+            template.Data.Add(new EnumPropertyData(new FName(asset,
+                "SlottableItemsFiltrationListBehavior"))
+            {
+                EnumType = new FName(asset, behavior),
+                Value = new FName(asset, behavior + "::Blacklist"),
+            });
+        }
         asset.Exports.Add(template);
         asset.AddNameReference(new FString(template.ObjectName.ToString()));
         int templateIndex = asset.Exports.Count;
         WireComponentExport(template, childSlotClass, defaultChildSlot,
-            classIndex, new[] { ownClass });
+            classIndex, needed.ToArray());
 
         Guid guid;
         do { guid = Guid.NewGuid(); } while (usedGuids.Contains(guid.ToString()));
@@ -8372,6 +8440,12 @@ if (command == "bp-slot-tree")
                 wanted = wanted == null ? same
                     : MathCall("BooleanOR", wanted, same);
             }
+            // An item without a size takes the whole slot, whatever sizes the
+            // slot has spots for.
+            if (spec.TryGetProperty("own_tag", out var wholeEl)
+                && wholeEl.GetString() is string wholeTag
+                && wholeTag.Length > 0)
+                wanted = MathCall("BooleanOR", wanted!, HasTag(wholeTag));
             acceptExpr = MathCall("BooleanAND", notNull, wanted!);
             // An item that was told not to fit this slot carries its mark.
             if (spec.TryGetProperty("blocked_tag", out var tagEl)
