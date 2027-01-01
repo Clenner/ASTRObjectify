@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "aoyui"),
                 str(ROOT / "tests")]
 
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QContextMenuEvent, QImage,  # noqa: E402
-                           QPainter, QPixmap)
+                           QMouseEvent, QPainter, QPixmap, QWheelEvent)
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit,
@@ -339,6 +339,188 @@ class SlotDesignerTests(unittest.TestCase):
         # the pair can't stay.
         self.assertEqual(canvas.fits[2], [])
         self.assertEqual(canvas.fits[3], [[[1, 1], [4, 4], [1, 7], [7, 7]]])
+
+    def test_scrolling_zooms_out_to_far_away_grid_points(self):
+        canvas = slotdesigner.SlotCanvas()
+        canvas.resize(360, 360)
+        # Zooming out shows grid points far past the old 8 x 8 square.
+        canvas.set_view(0.1, QPointF(0, 0))
+        self.assertLess(canvas.zoom, 0.2)
+        far = canvas._at([60, 40]).toPoint()
+        self.assertTrue(0 <= far.x() < 360 and 0 <= far.y() < 360)
+        QTest.mousePress(canvas, Qt.LeftButton,
+                         pos=canvas._at([60, 20]).toPoint())
+        QTest.mouseMove(canvas, canvas._at([72, 40]).toPoint())
+        QTest.mouseRelease(canvas, Qt.LeftButton,
+                           pos=canvas._at([72, 40]).toPoint())
+        self.assertEqual(canvas.shape_data()["strokes"],
+                         [[[60, 20], [72, 40]]])
+        # Zooming in keeps the grid point under the mouse in place.
+        canvas.set_view(1.0, QPointF(0, 0))
+        anchor = canvas._at([3, 4])
+        canvas.zoom_by(0.5, anchor=anchor)
+        self.assertEqual(canvas._at([3, 4]).toPoint(), anchor.toPoint())
+        # Scrolling the mouse wheel zooms too.
+        before = canvas.zoom
+        event = QWheelEvent(QPointF(150, 150), QPointF(150, 150),
+                            QPoint(0, 0), QPoint(0, 120), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, False)
+        canvas.wheelEvent(event)
+        self.assertGreater(canvas.zoom, before)
+        # Zoomed in far, a drawing past the old square still saves.
+        canvas.set_view(0.05, QPointF(0, 0))
+        QTest.mouseClick(canvas, Qt.RightButton,
+                         pos=canvas._at([90, 30]).toPoint())
+        self.assertEqual(canvas.shape_data()["slotlets"], [])
+        QTest.mousePress(canvas, Qt.LeftButton,
+                         pos=canvas._at([90, 30]).toPoint())
+        QTest.mouseMove(canvas, canvas._at([95, 30]).toPoint())
+        QTest.mouseRelease(canvas, Qt.LeftButton,
+                           pos=canvas._at([95, 30]).toPoint())
+        self.assertIn([[90, 30], [95, 30]], canvas.shape_data()["strokes"])
+        QTest.mouseClick(canvas, Qt.RightButton,
+                         pos=canvas._at([95, 30]).toPoint())
+        self.assertIn([95, 30], canvas.shape_data()["slotlets"])
+
+    def test_fit_view_and_middle_drag_show_a_big_drawing(self):
+        canvas = slotdesigner.SlotCanvas()
+        canvas.resize(360, 360)
+        xl = next(shape for shape in core.slot_shapes()
+                  if shape["id"] == "t4")
+        two = core.merge_slot_shape(
+            core.merge_slot_shape({}, xl, at=[0, 0]), xl, at=[60, 0])
+        canvas.strokes = two["strokes"]
+        canvas.slotlets = two["slotlets"]
+        canvas.fit_view()
+        self.assertLess(canvas.zoom, 0.3)
+        for stroke in two["strokes"]:
+            for point in stroke:
+                here = canvas._at(point)
+                self.assertTrue(0 <= here.x() <= canvas.width())
+                self.assertTrue(0 <= here.y() <= canvas.height())
+        # The middle mouse button drags the view around.
+        before = QPointF(canvas.pan)
+        QTest.mousePress(canvas, Qt.MiddleButton, pos=QPoint(100, 100))
+        QTest.mouseMove(canvas, QPoint(130, 80))
+        QTest.mouseRelease(canvas, Qt.MiddleButton, pos=QPoint(130, 80))
+        self.assertAlmostEqual(canvas.pan.x(), before.x() + 30, places=3)
+        self.assertAlmostEqual(canvas.pan.y(), before.y() - 20, places=3)
+        canvas.clear()
+        canvas.fit_view()
+        self.assertEqual(canvas.zoom, 1.0)
+        self.assertEqual((canvas.pan.x(), canvas.pan.y()), (0.0, 0.0))
+
+    def test_pasting_two_extra_large_shapes_in_the_designer(self):
+        dialog = slotdesigner.SlotDesignerDialog(
+            {"name": "XXL", "strokes": [], "slotlets": []})
+        self.addCleanup(dialog.deleteLater)
+        canvas = dialog.canvas
+        canvas.resize(420, 420)
+        dialog.paste_menu.aboutToShow.emit()
+        labels = [a.text().strip() for a in dialog.paste_menu.actions()]
+        self.assertEqual(labels[:4], ["Small (T1)", "Medium (T2)",
+                                      "Large (T3)", "Extra Large (T4)"])
+        xl_action = next(a for a in dialog.paste_menu.actions()
+                         if "Extra Large (T4)" in a.text())
+        xl_action.trigger()
+        self.assertIsNotNone(dialog.active_paste)
+        self.assertIsNotNone(canvas.paste_shape)
+        self.assertTrue(dialog.paste_bar.isVisibleTo(dialog))
+        self.assertFalse(dialog.line_btn.isEnabled())
+        self.assertIn("Extra Large", dialog.paste_label.text())
+        canvas.set_view(0.05, QPointF(0, 0))
+        # A ghost of the shape follows the mouse without drawing yet.
+        hover = QMouseEvent(QEvent.MouseMove, canvas._at([0, 0]).toPoint(),
+                            Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(canvas, hover)
+        self.assertEqual(canvas._paste_at, [0, 0])
+        self.assertTrue(canvas.grab().toImage().size().isValid())
+        self.assertEqual(canvas.shape_data()["slotlets"], [])
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([0, 0]).toPoint())
+        self.assertEqual(len(canvas.slotlets), 8)
+        self.assertEqual(len(canvas.fits[4]), 1)
+        self.assertTrue(canvas.fits_defined)
+        self.assertTrue(dialog.fits_defined)
+        # A second click stamps a second Extra Large shape beside the first.
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([60, 0]).toPoint())
+        self.assertEqual(len(canvas.slotlets), 16)
+        self.assertEqual(len(canvas.fits[4]), 2)
+        self.assertEqual(len(canvas.fits[3]), 4)
+        self.assertEqual(len(canvas.fits[2]), 8)
+        self.assertEqual(len(canvas.fits[1]), 16)
+        data = dialog.slot_data()
+        self.assertEqual(len(data["strokes"]), 2)
+        self.assertEqual(len(data["fits"]["t4"]), 2)
+        self.assertNotIn("fits", dialog.canvas.shape_data())
+        # Still pasting: right-click stops pasting and changes nothing.
+        QTest.mouseClick(canvas, Qt.RightButton,
+                         pos=canvas._at([100, 100]).toPoint())
+        self.assertIsNone(canvas.paste_shape)
+        self.assertIsNone(dialog.active_paste)
+        self.assertFalse(dialog.paste_bar.isVisibleTo(dialog))
+        self.assertTrue(dialog.line_btn.isEnabled())
+        self.assertEqual(len(canvas.slotlets), 16)
+
+    def test_paste_menu_lists_own_slot_types_and_switches_modes(self):
+        own = [{"id": "twin_port", "name": "Twin Port",
+                "strokes": [[[1, 1], [7, 1]]], "slotlets": [[4, 1]]}]
+        dialog = slotdesigner.SlotDesignerDialog(
+            {"id": "mine", "name": "Mine", "strokes": [], "slotlets": []},
+            slot_types=own)
+        self.addCleanup(dialog.deleteLater)
+        dialog.paste_menu.aboutToShow.emit()
+        labels = [a.text().strip() for a in dialog.paste_menu.actions()]
+        self.assertIn("Twin Port (your slot)", labels)
+        canvas = dialog.canvas
+        canvas.resize(360, 360)
+        dialog.start_paste(core.slot_shapes(own)[-1])
+        QTest.mouseClick(canvas, Qt.LeftButton,
+                         pos=canvas._at([0, 0]).toPoint())
+        self.assertEqual(canvas.strokes[-1], [[0, 0], [6, 0]])
+        self.assertEqual(canvas.slotlets, [[3, 0]])
+        # The pasted shape had no fit spots, so none were added.
+        self.assertFalse(canvas.fits_defined)
+        self.assertNotIn("fits", dialog.slot_data())
+        # Esc stops pasting.
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        self.assertIsNone(canvas.paste_shape)
+        self.assertIsNone(dialog.active_paste)
+        self.assertFalse(dialog.paste_bar.isVisibleTo(dialog))
+        # Choosing a fit size stops pasting, and pasting stops fit choosing.
+        dialog.start_paste(core.slot_shapes()[0])
+        dialog.choose_fits_size(1)
+        self.assertIsNone(canvas.paste_shape)
+        self.assertFalse(dialog.paste_bar.isVisibleTo(dialog))
+        self.assertEqual(dialog.active_tier, 1)
+        dialog.start_paste(core.slot_shapes()[0])
+        self.assertIsNone(dialog.active_tier)
+        self.assertFalse(dialog.fits_bar.isVisibleTo(dialog))
+        self.assertIsNotNone(canvas.paste_shape)
+        dialog.done_paste_btn.click()
+        self.assertIsNone(canvas.paste_shape)
+        self.assertFalse(dialog.paste_bar.isVisibleTo(dialog))
+        self.assertTrue(dialog.line_btn.isEnabled())
+
+    def test_big_slot_drawings_fit_their_preview_and_tile_icon(self):
+        shapes = {shape["id"]: shape for shape in core.slot_shapes()}
+        two = core.merge_slot_shape(
+            core.merge_slot_shape({}, shapes["t4"], at=[0, 0]),
+            shapes["t4"], at=[60, 0])
+        pixmap = slotdesigner.slot_preview_pixmap(
+            {"id": "xxl", "name": "XXL", **two})
+        self.assertFalse(pixmap.isNull())
+        image = pixmap.toImage()
+        stroke = QColor("#9fe8ff")
+        painted = sum(1 for y in range(image.height())
+                      for x in range(image.width())
+                      if image.pixelColor(x, y) == stroke)
+        self.assertGreater(painted, 3)
+        preview = slotdesigner.SlotPreview()
+        preview.resize(260, 160)
+        preview.set_shape(two["strokes"], two["slotlets"])
+        self.assertTrue(preview.grab().toImage().size().isValid())
 
     def test_a_slot_type_saved_with_fits_loads_them_back(self):
         dialog = slotdesigner.SlotDesignerDialog({

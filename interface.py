@@ -685,7 +685,12 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
       slot, or one of your own slot types made with <b>Advanced &rarr; Add
       Slot Type...</b> (drag to draw straight or curved lines, right-click a
-      dead end to add a slotlet, and the preview shows how it repeats). In the
+      dead end to add a slotlet, and the preview shows how it repeats). The
+      slot designer grid has no edge: scroll to zoom out and drag with the
+      middle mouse button to move around. <b>Paste Shape</b> stamps a
+      ready-made slot (Small, Medium, Large, Extra Large or one of your own
+      slot types) onto the grid, so you can click twice to put two Extra Large
+      shapes side by side for an XXL slot. In the
       slot designer, <b>Choose where (slot name) fits</b> opens a dropdown
       where you pick an item size and click slotlets to say where items of
       that size fit: one slotlet for Small (T1), pairs for Medium (T2),
@@ -5689,7 +5694,8 @@ class AOYWindow(QMainWindow):
                  if entry["id"] == slot_id), None)
             if slot is None:
                 return
-        dialog = slotdesigner.SlotDesignerDialog(slot, self)
+        dialog = slotdesigner.SlotDesignerDialog(
+            slot, self, slot_types=core.list_slot_types(self.active_mod))
         result = dialog.exec()
         if result == 2 and dialog.deleted:
             if slot is not None:

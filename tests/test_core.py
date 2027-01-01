@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -1832,8 +1833,9 @@ class SlotTypeTests(WorkspaceCase):
             "strokes": [[[0, 0], [99, 2]]], "slotlets": [[-4, 9]]},
             self.root)
         self.assertEqual(renamed["name"], "Socket")
-        self.assertEqual(renamed["strokes"], [[[0, 0], [8, 2]]])
-        self.assertEqual(renamed["slotlets"], [[0, 8]])
+        # The design grid has no edge: far-away points are kept as drawn.
+        self.assertEqual(renamed["strokes"], [[[0, 0], [99, 2]]])
+        self.assertEqual(renamed["slotlets"], [[-4, 9]])
         self.assertEqual(len(core.list_slot_types(self.workspace, self.root)),
                          1)
         second = core.save_slot_type(self.workspace, {"name": "Socket"},
@@ -1899,6 +1901,124 @@ class SlotTypeTests(WorkspaceCase):
         empty = core.slot_mesh_obj({})
         self.assertIn("\nf ", empty)
         self.assertNotEqual(plain, obj)
+
+    def test_a_slot_can_be_designed_past_the_old_starter_square(self):
+        points = [[20, 30], [-6, 14]]
+        entry = core.save_slot_type(self.workspace, {
+            "name": "Far", "strokes": [[[0, 20], [24, 20]]],
+            "slotlets": points, "fits": {"t1": [[p] for p in points]}},
+            self.root)
+        self.assertEqual(entry["strokes"], [[[0, 20], [24, 20]]])
+        self.assertEqual(entry["slotlets"], points)
+        plan = core.slot_fit_plan(entry)
+        spots = {c["name"]: c["location"] for c in plan["components"]}
+        # World position = (grid - 4) * 8.5, even far from the origin.
+        self.assertEqual(spots["AOYPos1"], [136.0, 221.0, 3.0])
+        self.assertEqual(spots["AOYPos2"], [-85.0, 85.0, 3.0])
+        obj = core.slot_mesh_obj(entry)
+        xs = [float(line.split()[1]) for line in obj.splitlines()
+              if line.startswith("v ")]
+        self.assertLess(min(xs), -85.0)
+        self.assertGreater(max(xs), 136.0)
+
+    def test_a_drawn_slotlet_sits_where_its_item_will_go(self):
+        # The pad mesh and the fit spot tree have to agree on the spot.
+        point = [1, 7]
+        entry = core._clean_slot_shape({
+            "slotlets": [point], "fits": {"t1": [[point]]}})
+        plan = core.slot_fit_plan(entry)
+        spot = plan["components"][0]["location"]
+        self.assertEqual(spot[:2], list(core._slot_world(point)))
+        self.assertEqual(spot[:2], [-25.5, 25.5])
+        ring = []
+        for line in core.slot_mesh_obj(entry).splitlines():
+            if not line.startswith("v "):
+                continue
+            x, y, z = (float(n) for n in line.split()[1:4])
+            if abs(z - (core.SLOT_PAD_TOP + 1.4)) < 0.001:
+                ring.append((x, y))
+        self.assertTrue(ring)
+        center = core._slot_world(point)
+        near = [math.hypot(x - center[0], y - center[1]) for x, y in ring]
+        self.assertTrue(any(abs(distance - 4.0) < 0.001 for distance in near))
+        self.assertTrue(all(distance <= 4.001 for distance in near))
+
+    def test_pasting_slot_shapes_offers_small_to_extra_large_and_own_types(self):
+        shapes = core.slot_shapes()
+        self.assertEqual([(s["id"], s["name"]) for s in shapes],
+                         [("t1", "Small (T1)"), ("t2", "Medium (T2)"),
+                          ("t3", "Large (T3)"),
+                          ("t4", "Extra Large (T4)")])
+        self.assertTrue(all(shape.get("builtin") for shape in shapes))
+        counts = {
+            "t1": (1, {"t1": 1}),
+            "t2": (2, {"t1": 2, "t2": 1}),
+            "t3": (4, {"t1": 4, "t2": 2, "t3": 1}),
+            "t4": (8, {"t1": 8, "t2": 4, "t3": 2, "t4": 1}),
+        }
+        for shape in shapes:
+            slotlets, fits = counts[shape["id"]]
+            self.assertEqual(len(shape["slotlets"]), slotlets)
+            for tier in (1, 2, 3, 4):
+                self.assertEqual(
+                    len(shape["fits"][f"t{tier}"]), fits.get(f"t{tier}", 0))
+            # Every shape survives the designer's cleaning untouched.
+            cleaned = core._clean_slot_shape(shape)
+            self.assertEqual(cleaned["fits"], shape["fits"])
+            self.assertTrue(shape["strokes"])
+        own = core.slot_shapes([{
+            "id": "twin_port", "name": "Twin Port",
+            "strokes": [[[0, 0], [4, 0]]], "slotlets": [[2, 1], [2, 3]]}])
+        self.assertEqual(len(own), 5)
+        self.assertEqual((own[-1]["id"], own[-1]["name"],
+                          own[-1]["builtin"]), ("twin_port", "Twin Port", False))
+        self.assertNotIn("fits", own[-1])
+
+    def test_a_pasted_shape_lands_with_its_top_left_where_asked(self):
+        shapes = {shape["id"]: shape for shape in core.slot_shapes()}
+        medium = shapes["t2"]
+        moved = core.slot_shape_at(medium, 10, 20)
+        self.assertEqual(moved["slotlets"], [[12, 21], [12, 38]])
+        self.assertEqual(moved["strokes"][0][0], [10, 20])
+        self.assertEqual(moved["fits"]["t1"], [[[12, 21]], [[12, 38]]])
+        self.assertEqual(moved["fits"]["t2"], [[[12, 21], [12, 38]]])
+        # Pasting adds to what is already drawn without removing it.
+        base = core.merge_slot_shape({}, shapes["t1"], at=[0, 0])
+        self.assertEqual(base["slotlets"], [[2, 2]])
+        merged = core.merge_slot_shape(base, medium, at=[10, 20])
+        self.assertEqual(merged["slotlets"], [[2, 2], [12, 21], [12, 38]])
+        self.assertEqual(len(merged["strokes"]), 2)
+        self.assertEqual(len(merged["fits"]["t1"]), 3)
+        self.assertEqual(len(merged["fits"]["t2"]), 1)
+        # A shape drawn without fit spots pasted onto a plain drawing adds none.
+        plain = core.merge_slot_shape({}, {"strokes": [], "slotlets": [[1, 1]]})
+        self.assertNotIn("fits", plain)
+
+    def test_two_pasted_extra_large_shapes_make_an_xxl_slot(self):
+        xl = next(shape for shape in core.slot_shapes()
+                  if shape["id"] == "t4")
+        one = core.merge_slot_shape({}, xl, at=[0, 0])
+        two = core.merge_slot_shape(one, xl, at=[60, 0])
+        self.assertEqual(len(two["slotlets"]), 16)
+        self.assertEqual(len(two["fits"]["t4"]), 2)
+        self.assertEqual(len(two["fits"]["t3"]), 4)
+        self.assertEqual(len(two["fits"]["t2"]), 8)
+        self.assertEqual(len(two["fits"]["t1"]), 16)
+        self.assertEqual(len(two["strokes"]), 2)
+        plan = core.slot_fit_plan(two)
+        self.assertEqual((plan["slot_tier"], plan["allowed"]),
+                         (5, [1, 2, 3, 4]))
+        # Two Extra Large spots, each with its whole nested tree of spots.
+        self.assertEqual(len(plan["components"]), 30)
+        self.assertTrue(all(plan["tree"]["slots"]))
+        spots = [component["location"] for component in plan["components"]]
+        self.assertIn([195.5, 204.0, 3.0], spots)
+        self.assertIn([705.5, 204.0, 3.0], spots)
+        # And the whole XXL slot is saved and loaded back as drawn.
+        saved = core.save_slot_type(self.workspace, {
+            "name": "XXL", **two}, self.root)
+        self.assertEqual(core.list_slot_types(self.workspace, self.root)[0]
+                         ["slotlets"], two["slotlets"])
 
     def test_a_slot_type_keeps_where_each_size_fits(self):
         points = [[1, 1], [7, 1], [1, 7], [7, 7], [4, 4], [4, 1]]

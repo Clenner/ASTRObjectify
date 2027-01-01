@@ -4930,12 +4930,16 @@ def _slot_types_path(workspace_path, root=None) -> Path:
 
 
 def _slot_point(value):
-    """One clamped grid point from saved design data, or None."""
+    """One whole-number grid point from saved design data, or None.
+
+    The design grid has no edge: larger slots (like two XL shapes side by
+    side) simply use points past the old 8 x 8 starter square.
+    """
     try:
         x, y = (int(round(float(value[0]))), int(round(float(value[1]))))
     except (TypeError, ValueError, IndexError):
         return None
-    return [max(0, min(SLOT_GRID, x)), max(0, min(SLOT_GRID, y))]
+    return [x, y]
 
 
 def _clean_slot_fits(raw, slotlets) -> dict:
@@ -4980,7 +4984,7 @@ def _clean_slot_fits(raw, slotlets) -> dict:
 
 
 def _clean_slot_shape(data) -> dict:
-    """Clamp a slot type's drawn strokes and slotlets to the design grid."""
+    """Tidy a slot type's drawn strokes and slotlets onto whole grid points."""
     data = data if isinstance(data, dict) else {}
     strokes = []
     for raw in data.get("strokes") or []:
@@ -5000,6 +5004,140 @@ def _clean_slot_shape(data) -> dict:
     if "fits" in data:
         shape["fits"] = _clean_slot_fits(data.get("fits"), slotlets)
     return shape
+
+
+def _builtin_slot_shapes() -> list[dict]:
+    """The game's four slot sizes, laid out like the real game slots.
+
+    Medium is two slotlets tall, Large is four in a column and Extra Large
+    is two columns of four (the game's XLChassisSlot layout, rounded to
+    whole design squares).  Each one says where every smaller size fits
+    inside it, the same nested way the game's own slot trees are built.
+    """
+    def outline(right, bottom):
+        return [[0, 0], [right, 0], [right, bottom], [0, bottom], [0, 0]]
+
+    def make(shape_id, name, strokes, slotlets, fits):
+        return {"id": shape_id, "name": name, "builtin": True,
+                **_clean_slot_shape({"strokes": strokes,
+                                     "slotlets": slotlets, "fits": fits})}
+
+    shapes = []
+    # Small (T1): one slotlet in a small pad.
+    t1 = [[2, 2]]
+    shapes.append(make("t1", "Small (T1)", [outline(4, 4)], t1,
+                       {"t1": [[point] for point in t1]}))
+    # Medium (T2): two slotlets in a column, ~145 game units apart.
+    t2 = [[2, 1], [2, 18]]
+    shapes.append(make("t2", "Medium (T2)", [outline(4, 19)], t2, {
+        "t1": [[point] for point in t2], "t2": [t2]}))
+    # Large (T3): four slotlets in a column, paired top two / bottom two.
+    t3 = [[2, 1], [2, 18], [2, 34], [2, 51]]
+    shapes.append(make("t3", "Large (T3)", [outline(4, 52)], t3, {
+        "t1": [[point] for point in t3],
+        "t2": [[t3[0], t3[1]], [t3[2], t3[3]]],
+        "t3": [t3]}))
+    # Extra Large (T4): two columns of four; each column is a T3, the top
+    # and bottom row pairs of each column are T2s, each slotlet is a T1.
+    left = [[3, 3], [3, 20], [3, 36], [3, 53]]
+    right = [[51, 3], [51, 20], [51, 36], [51, 53]]
+    t4 = left + right
+    shapes.append(make("t4", "Extra Large (T4)", [outline(54, 56)], t4, {
+        "t1": [[point] for point in t4],
+        "t2": [[left[0], left[1]], [left[2], left[3]],
+               [right[0], right[1]], [right[2], right[3]]],
+        "t3": [left, right],
+        "t4": [t4]}))
+    return shapes
+
+
+def slot_shapes(slot_types=None) -> list[dict]:
+    """Slot shapes that can be pasted into a slot design.
+
+    Starts with the four built-in sizes and adds the mod's own saved slot
+    types (``slot_types`` as returned by list_slot_types).
+    """
+    shapes = _builtin_slot_shapes()
+    for entry in slot_types or ():
+        if not isinstance(entry, dict):
+            continue
+        shape_id = str(entry.get("id") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if not shape_id or not name:
+            continue
+        shapes.append({"id": shape_id, "name": name, "builtin": False,
+                       **_clean_slot_shape(entry)})
+    return shapes
+
+
+def slot_shape_bounds(shape) -> tuple[int, int, int, int] | None:
+    """Smallest and largest grid x/y a slot shape touches, or None."""
+    cleaned = _clean_slot_shape(shape)
+    xs, ys = [], []
+    for stroke in cleaned["strokes"]:
+        for point in stroke:
+            xs.append(point[0])
+            ys.append(point[1])
+    for point in cleaned["slotlets"]:
+        xs.append(point[0])
+        ys.append(point[1])
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def slot_shape_at(shape, x, y) -> dict:
+    """A copy of a slot shape whose top-left corner sits at grid point (x, y)."""
+    cleaned = _clean_slot_shape(shape)
+    bounds = slot_shape_bounds(cleaned)
+    if bounds is None:
+        return cleaned
+    dx = int(round(float(x))) - bounds[0]
+    dy = int(round(float(y))) - bounds[1]
+
+    def move(point):
+        return [point[0] + dx, point[1] + dy]
+
+    moved = {
+        "strokes": [[move(p) for p in stroke]
+                    for stroke in cleaned["strokes"]],
+        "slotlets": [move(p) for p in cleaned["slotlets"]],
+    }
+    if "fits" in cleaned:
+        moved["fits"] = {
+            f"t{tier}": [[move(p) for p in group]
+                         for group in cleaned["fits"].get(f"t{tier}") or []]
+            for tier in SLOT_FIT_TIERS}
+    return moved
+
+
+def merge_slot_shape(base, shape, at=None) -> dict:
+    """Paste a slot shape's lines, slotlets and fit spots onto a drawing.
+
+    ``at`` is the grid point where the pasted shape's top-left corner goes
+    (None keeps the shape where it is).  The existing drawing stays and any
+    fit spots that would clash are dropped the way the designer drops them.
+    """
+    base_clean = _clean_slot_shape(base)
+    overlay = (slot_shape_at(shape, at[0], at[1]) if at is not None
+               else _clean_slot_shape(shape))
+    strokes = [[list(p) for p in stroke] for stroke in base_clean["strokes"]]
+    strokes += [[list(p) for p in stroke] for stroke in overlay["strokes"]]
+    slotlets = [list(p) for p in base_clean["slotlets"]]
+    for point in overlay["slotlets"]:
+        if point not in slotlets:
+            slotlets.append(list(point))
+    result = {"strokes": strokes, "slotlets": slotlets}
+    if "fits" in base_clean or "fits" in overlay:
+        combined = {}
+        base_fits = base_clean.get("fits") or {}
+        over_fits = overlay.get("fits") or {}
+        for tier in SLOT_FIT_TIERS:
+            key = f"t{tier}"
+            combined[key] = (list(base_fits.get(key) or [])
+                             + list(over_fits.get(key) or []))
+        result["fits"] = _clean_slot_fits(combined, slotlets)
+    return result
 
 
 def list_slot_types(workspace_path, root=None) -> list[dict]:
@@ -5120,12 +5258,16 @@ def _remove_staged_slot_visual(workspace_path, slot_id, root=None) -> None:
 
 
 def _slot_smooth_points(points) -> list[tuple[float, float]]:
-    """Grid points to a world-space polyline, rounded like the designer."""
+    """Grid points to a world-space polyline, rounded like the designer.
+
+    Uses the same grid-to-world mapping as _slot_world so the pad mesh and
+    the fit spot positions agree on where every slotlet is.
+    """
     grid = [(float(point[0]), float(point[1])) for point in points]
 
     def world(point):
         return ((point[0] - 4.0) * SLOT_CELL,
-                (4.0 - point[1]) * SLOT_CELL)
+                (point[1] - 4.0) * SLOT_CELL)
 
     if len(grid) <= 2:
         return [world(point) for point in grid]
@@ -5153,18 +5295,32 @@ SLOT_CELL = 8.5            # one design square in game units (8 squares = 68)
 def slot_mesh_obj(slot: dict) -> str:
     """A small OBJ model of a drawn slot type.
 
-    The drawing becomes a flat pad the size of a T1 slot, with the drawn
-    lines as raised bars and the slotlets as little socket rims.
+    The drawing becomes a flat pad around everything drawn, with the drawn
+    lines as raised bars and the slotlets as little socket rims.  The pad
+    grows with the drawing, so a big slot gets a big pad.
     """
     shape = _clean_slot_shape(slot)
+    points = [point for stroke in shape["strokes"] for point in stroke]
+    points += shape["slotlets"]
+
+    def span(values, fallback_low, fallback_high):
+        if not values:
+            return fallback_low, fallback_high
+        return min(values) - 1, max(values) + 1
+
+    low_x, high_x = span([int(point[0]) for point in points], 0, SLOT_GRID)
+    low_y, high_y = span([int(point[1]) for point in points], 0, SLOT_GRID)
+    x0, x1 = (low_x - 4.0) * SLOT_CELL, (high_x - 4.0) * SLOT_CELL
+    y0, y1 = (low_y - 4.0) * SLOT_CELL, (high_y - 4.0) * SLOT_CELL
+
     verts: list[tuple[float, float, float]] = []
     uvs: list[tuple[float, float]] = []
     faces: list[tuple[int, ...]] = []
 
     def vertex(x, y, z):
         verts.append((x, y, z))
-        uvs.append((max(0.0, min(1.0, (x + 34.0) / 68.0)),
-                    max(0.0, min(1.0, (y + 34.0) / 68.0))))
+        uvs.append((max(0.0, min(1.0, (x - x0) / (x1 - x0))),
+                    max(0.0, min(1.0, (y - y0) / (y1 - y0)))))
         return len(verts)
 
     def face(points):
@@ -5183,27 +5339,6 @@ def slot_mesh_obj(slot: dict) -> str:
             face([(first[0], first[1], z0), (second[0], second[1], z0),
                   (second[0], second[1], z1), (first[0], first[1], z1)])
 
-    points = [point for stroke in shape["strokes"] for point in stroke]
-    points += shape["slotlets"]
-
-    def span(values, fallback_low, fallback_high):
-        low = fallback_low if not values else max(0, min(values) - 1)
-        high = fallback_high if not values else min(SLOT_GRID, max(values) + 1)
-        while high - low < 2:
-            if low > 0:
-                low -= 1
-            elif high < SLOT_GRID:
-                high += 1
-            else:
-                break
-        return low, high
-
-    low_x, high_x = span([int(point[0]) for point in points],
-                         0, SLOT_GRID)
-    low_y, high_y = span([int(point[1]) for point in points],
-                         0, SLOT_GRID)
-    x0, x1 = (low_x - 4.0) * SLOT_CELL, (high_x - 4.0) * SLOT_CELL
-    y0, y1 = (4.0 - high_y) * SLOT_CELL, (4.0 - low_y) * SLOT_CELL
     pad_top = SLOT_PAD_TOP
     prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0.0, pad_top)
 
@@ -5226,8 +5361,7 @@ def slot_mesh_obj(slot: dict) -> str:
 
     outer, inner, segments = 4.0, 2.2, 16
     for point in shape["slotlets"]:
-        cx = (point[0] - 4.0) * SLOT_CELL
-        cy = (4.0 - point[1]) * SLOT_CELL
+        cx, cy = _slot_world(point)
         z0, z1 = pad_top - 0.4, pad_top + 1.4
         for step in range(segments):
             a0 = 2.0 * math.pi * step / segments

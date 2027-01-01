@@ -455,6 +455,27 @@ class SlotTreeTests(unittest.TestCase):
             locations.append([float(n) for n in value.split(",")])
         self.assertIn([0.0, 0.0, 3.0], locations)
 
+    def test_two_extra_large_shapes_build_an_xxl_slot_tree(self):
+        xl = next(shape for shape in core.slot_shapes()
+                  if shape["id"] == "t4")
+        one = core.merge_slot_shape({}, xl, at=[0, 0])
+        two = core.merge_slot_shape(one, xl, at=[60, 0])
+        bp = self.build(two["fits"], two["slotlets"])
+        ucs = core._aoytrade_json(
+            "bytecode", bp, "UserConstructionScript")["functions"][0]
+        calls = [step for step in ucs["script"]
+                 if "MakeSubslot" in json.dumps(step)]
+        self.assertEqual(len(calls), 15)
+        rows = core._aoytrade_json("dump", bp)["rows"]
+        cdo = {row["prop"]["name"]: row["prop"].get("value")
+               for row in rows
+               if str(row.get("table", "")).startswith("Default__")}
+        self.assertEqual(cdo["SlotTier"], "5")
+        spots = [row for row in rows
+                 if row["prop"]["name"] == "RelativeLocation"
+                 and row["table"].startswith("AOYPos")]
+        self.assertEqual(len(spots), 30)
+
 
 @unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
 class PlanetAtmosphereTests(unittest.TestCase):

@@ -412,10 +412,17 @@ class ModelCanvas(ModelView):
                               size: float, selected: bool) -> None:
         """Draw a custom slot type's own lines and slotlets on its pad."""
         inner = size * 0.82
+        bounds = core.slot_shape_bounds(entry) or (
+            0, 0, core.SLOT_GRID, core.SLOT_GRID)
+        min_x, min_y, max_x, max_y = bounds
+        span = max(1, max_x - min_x, max_y - min_y)
+        cell = 2.0 * inner / span
+        mid_x = (min_x + max_x) / 2.0
+        mid_y = (min_y + max_y) / 2.0
 
         def point(xy):
-            return QPointF(-inner + float(xy[0]) / core.SLOT_GRID * 2 * inner,
-                           -inner + float(xy[1]) / core.SLOT_GRID * 2 * inner)
+            return QPointF((float(xy[0]) - mid_x) * cell,
+                           (float(xy[1]) - mid_y) * cell)
 
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor("#ffd166" if selected else "#9fe8ff"),
