@@ -17,7 +17,8 @@ from PySide6.QtGui import (QColor, QContextMenuEvent, QImage,  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication,  # noqa: E402
                                QComboBox, QDialog, QLabel, QLineEdit,
-                               QListWidget, QMenu, QPushButton)
+                               QListWidget, QMenu, QPushButton,
+                               QVBoxLayout, QWidget)
 import core  # noqa: E402
 import features  # noqa: E402
 import interface  # noqa: E402
@@ -1533,11 +1534,35 @@ class ModelCanvasTests(unittest.TestCase):
             with mock.patch.object(core, "load_mesh_triangles",
                                    return_value=shape):
                 canvas.set_mesh("cube.obj")
-            canvas._marker_tri, canvas._marker_tried = plug, True
+            canvas._looks = {"cable_plug": plug}
             canvas.set_connectors([[0, 0, 350, 0, 0, 0, "1"]])
             marker, = canvas.markers()
             self.assertAlmostEqual(marker["scale"], wanted, places=4)
             self.assertEqual(list(marker["point"]), [0, 0, 350])
+
+    def test_slots_are_shown_as_their_own_models(self):
+        canvas = features.ModelCanvas()
+        with mock.patch.object(core, "load_mesh_triangles",
+                               return_value=CUBE * 50):
+            canvas.set_mesh("cube.obj")
+        with mock.patch.object(core, "slot_triangles",
+                               side_effect=lambda kind, _types: {
+                                   "t3": CUBE, "cable_plug": CUBE * 2}[kind]):
+            canvas.set_connectors([[0, 0, 5, 0, 90, 0, "1", "t3"],
+                                   [0, 0, 5, 0, 0, 0, "2", "cable_plug"],
+                                   [0, 0, 5, 0, 0, 0, "3", "t4"]])
+            shown = canvas.markers()
+        # A slot whose model can't be read is still drawn as a flat pad.
+        self.assertEqual(len(shown), 2)
+        self.assertIs(shown[0]["triangles"], CUBE)
+        self.assertFalse(shown[0]["centered"])
+        painted = []
+        canvas._paint_slot = lambda *a, **k: painted.append(a[3].id)
+        image = QPixmap(90, 90)
+        painter = QPainter(image)
+        canvas.paint_overlay(painter)
+        painter.end()
+        self.assertEqual(painted, ["3"])
 
     def test_a_custom_slot_pad_shows_its_own_drawing(self):
         canvas = features.ModelCanvas()
@@ -1608,6 +1633,45 @@ class WindowTests(unittest.TestCase):
 
     def labels(self, menu):
         return [action.text() for action in menu.actions()]
+
+    def test_fetus_mode_hides_the_explanations_when_off(self):
+        import theme
+        self.addCleanup(theme.explain, True)
+        switch = self.window.fetus_action
+        self.assertIn(switch, self.window.view_menu.actions())
+        switch.setChecked(True)
+        host = QWidget()
+        box = QVBoxLayout(host)
+        old = theme.Explanation("Drag to turn it.")
+        plain = QLabel("Power output:")
+        box.addWidget(old)
+        box.addWidget(plain)
+        host.show()
+        self.assertTrue(old.isVisible())
+        switch.setChecked(False)        # Windows that are open change too.
+        new = theme.Explanation("Scroll to zoom.")
+        box.addWidget(new)
+        host.hide()
+        host.show()
+        self.assertEqual([w.isVisible() for w in (old, plain, new)],
+                         [False, True, False])
+        self.assertFalse(self.window._setting_on("fetusMode"))
+        switch.setChecked(True)
+        self.assertTrue(old.isVisible() and new.isVisible())
+
+    def test_slot_warnings_stay_without_fetus_mode(self):
+        import slotdesigner
+        import theme
+        self.addCleanup(theme.explain, True)
+        theme.explain(False)
+        slot = next(s for s in core.list_game_slots(self.workspace))
+        dialog = slotdesigner.SlotDesignerDialog(slot)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        shown = " ".join(w.text() for w in dialog.findChildren(QLabel)
+                         if w.isVisible())
+        self.assertIn("everywhere in the game", shown)
+        self.assertNotIn("Press Choose", shown)
 
     def test_the_mission_icon_chooser_is_the_same_picker_as_add_item(self):
         self.window.open_mod_workspace(self.workspace)

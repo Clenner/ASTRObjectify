@@ -17,7 +17,7 @@ from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QLinearGradient, QPainter,
                            QPixmap, QRadialGradient, QTransform)
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 HERE = Path(__file__).resolve().parent
 SETTING = "appearance"
@@ -387,6 +387,33 @@ QMenu::indicator { width: 14px; height: 14px; margin-left: 8px;
 QMenu::indicator:checked { background: $accent; border-color: $accent_edge;
     image: url("$check"); }
 """
+
+
+_explaining = True
+
+
+class Explanation(QLabel):
+    """Words that only explain how something works.
+
+    Turning Fetus Mode off hides these. Warnings and facts are plain labels,
+    so they always stay.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("detailHint")
+        self.setWordWrap(True)
+        if not _explaining:
+            self.hide()
+
+
+def explain(on: bool) -> None:
+    """Show or hide every explanation, also in windows that are open."""
+    global _explaining
+    _explaining = bool(on)
+    for widget in QApplication.allWidgets():
+        if isinstance(widget, Explanation):
+            widget.setVisible(_explaining)
 
 
 class Title(QSvgWidget):

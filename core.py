@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import inspect
 import json
@@ -4960,7 +4961,7 @@ IO_SLOT_TYPES = {
     },
     "t2": {
         "label": "T2 Slot",
-        "slot_class": "/Game/Slots/ChassisSlots/ChassisSlot_Tier2",
+        "slot_class": "/Game/Slots/ChassisSlots/ChassisSlot",
         "storage": True,
     },
     "t3": {
@@ -4970,7 +4971,7 @@ IO_SLOT_TYPES = {
     },
     "t4": {
         "label": "T4 Slot",
-        "slot_class": "/Game/Slots/ChassisSlots/XLChassisSlot",
+        "slot_class": "/Game/Slots/ChassisSlots/XLChassisSlot_Extended",
         "storage": True,
     },
 }
@@ -5657,9 +5658,11 @@ def slot_mesh_obj(slot: dict) -> str:
                   (i1[0], i1[1], z1), (i1[0], i1[1], z0)])
 
     lines = ["# AOY custom slot mesh"]
-    lines += [f"v {x:.4f} {y:.4f} {z:.4f}" for x, y, z in verts]
+    # Unreal mirrors .obj files, so mirror it first: the pad then sits right
+    # under the places items snap to.
+    lines += [f"v {x:.4f} {-y:.4f} {z:.4f}" for x, y, z in verts]
     lines += [f"vt {u:.5f} {v:.5f}" for u, v in uvs]
-    lines += ["f " + " ".join(f"{index}/{index}" for index in polygon)
+    lines += ["f " + " ".join(f"{index}/{index}" for index in polygon[::-1])
               for polygon in faces]
     return "\n".join(lines) + "\n"
 
@@ -6059,6 +6062,7 @@ def create_custom_item(workspace_path, template_rel: str, class_name: str,
         "recipe": spec.get("recipe"),
         "logic": logic or None,
         "connectors": changes.get("connectors") or [],
+        "picked_model": str(changes.get("picked_model") or ""),
         "paint": paint,
         "recipe_export": f"Default__{name}_IT_C",
     }
@@ -6097,6 +6101,8 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "recipe": changes.get("recipe") or entry.get("recipe"),
         "logic": changes.get("logic", entry.get("logic")),
         "connectors": changes.get("connectors", entry.get("connectors") or []),
+        "picked_model": changes.get("picked_model",
+                                    entry.get("picked_model") or ""),
         "paint": changes.get("paint", entry.get("paint") or []),
         "creative_packaged": changes.get("creative_packaged", False),
         "unlock_cost": changes.get("unlock_cost", entry.get("unlock_cost", 0)),
@@ -6167,6 +6173,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
         "recipe": spec.get("recipe"),
         "logic": merged.get("logic"),
         "connectors": merged.get("connectors") or [],
+        "picked_model": str(merged.get("picked_model") or ""),
         "paint": paint,
     })
     if entry.get("spot"):
@@ -8478,6 +8485,268 @@ def _game_model_file(mesh: str, root: str | Path | None = None) -> Path:
     return model
 
 
+def rotation_matrix(pitch, yaw, roll):
+    """Unreal's angles as a matrix; its columns are where X, Y and Z point."""
+    import numpy as np
+    turns = np.radians([float(pitch), float(yaw), float(roll)])
+    (cp, cy, cr), (sp, sy, sr) = np.cos(turns), np.sin(turns)
+    return np.array([
+        [cp * cy, sr * sp * cy - cr * sy, -(cr * sp * cy + sr * sy)],
+        [cp * sy, sr * sp * sy + cr * cy, cy * sr - cr * sp * sy],
+        [sp, -sr * cp, cr * cp]])
+
+
+def rotation_angles(matrix) -> list[float]:
+    """Unreal's pitch, yaw and roll for a matrix."""
+    m = [[float(value) for value in row] for row in matrix]
+    pitch = math.atan2(m[2][0], math.hypot(m[0][0], m[1][0]))
+    if math.hypot(m[0][0], m[1][0]) > 1e-6:
+        yaw = math.atan2(m[1][0], m[0][0])
+        roll = math.atan2(-m[2][1], m[2][2])
+    else:                       # Straight up or down: yaw and roll are one.
+        yaw, roll = math.atan2(-m[0][1], m[1][1]), 0.0
+    return [math.degrees(angle) for angle in (pitch, yaw, roll)]
+
+
+# What the game's slots are called in AOY. Other slots, like the one an item
+# stands on, are not for putting things in.
+_SLOT_KINDS = {
+    "ChassisSlot_T1": "t1", "ResourceSlot": "t1", "PowerSlotGeneric": "t1",
+    "ChassisSlot": "t2", "ChassisSlot_Tier2": "t2", "LargeChassisSlot": "t3",
+    "XLChassisSlot": "t4", "XLChassisSlot_Extended": "t4",
+    "PowerSlot_StreamingCable": "cable_plug",
+}
+# The size of an item that stands on one of these. Platforms stand on the
+# ground, so they are in no size.
+_BODY_SIZES = {"ResourceSlotBody": 1, "Chassis_BodySlot": 2,
+               "LargeChassis_BodySlot": 3, "XLChassis_BodySlot": 4,
+               "XLChassis_BodySlot_Extended": 4}
+
+
+def _plain_props(prop: dict):
+    """One property from the helper's dump as a plain value."""
+    if "items" in prop:
+        return [_plain_props(item) for item in prop["items"]]
+    fields = prop.get("fields")
+    if fields is None:
+        return prop.get("value")
+    if len(fields) == 1 and fields[0].get("name") == prop.get("name"):
+        return fields[0].get("value")
+    return {field["name"]: _plain_props(field) for field in fields}
+
+
+def _read_parts(file: Path) -> tuple[dict, dict, list]:
+    """A game file's properties by part, its links and its parts."""
+    found = _aoytrade_json("imports", file)
+    found = found.get("imports", found) if isinstance(found, dict) else found
+    links = {str(entry["item_ref"]): str(entry["object_path"] or "")
+             for entry in found}
+    exports = _aoytrade_json("exports", file)["exports"]
+    parts: dict[str, dict] = {}
+    for row in _aoytrade_json("dump", file)["rows"]:
+        if "prop" in row:
+            parts.setdefault(row["table"], {})[row["prop"]["name"]] = (
+                _plain_props(row["prop"]))
+    return parts, links, exports
+
+
+def _blueprint_components(ref: str, root=None) -> tuple[dict, list]:
+    """A game blueprint's components and its list of slots.
+
+    What a blueprint gets from the ones it is based on is included.
+    """
+    chain = []
+    while ref.startswith("/Game/") and len(chain) < 12:
+        file = _game_model_file(ref, root)
+        parts, links, exports = _read_parts(file)
+        chain.append((parts, links, exports))
+        ref = next((links.get(str(e["super_ref"]), "") for e in exports
+                    if e["type"] == "ClassExport"), "")
+        leaf = ref.rpartition("/")[2]
+        if ref and not ref.endswith(f"{leaf}/{leaf}"):
+            ref = f"{ref}/{leaf}"
+    components: dict[str, dict] = {}
+    slots: list[dict] = []
+    for parts, links, exports in reversed(chain):
+        names = {str(e["index"]): e["name"] for e in exports}
+        for table, props in parts.items():
+            if table.endswith("_GEN_VARIABLE") or table == "Root":
+                part = components.setdefault(
+                    table.removesuffix("_GEN_VARIABLE"), {})
+                for key, value in props.items():
+                    part[key] = links.get(str(value), "") if key in (
+                        "StaticMesh", "SkeletalMesh",
+                        "ChildSlotClass") else value
+            elif table.startswith("SCS_Node"):
+                part = components.setdefault(
+                    str(props.get("InternalVariableName")), {})
+                part["socket"] = props.get("AttachToName")
+                if props.get("ParentComponentOrVariableName"):
+                    part["parent"] = props["ParentComponentOrVariableName"]
+                for child in props.get("ChildNodes") or []:
+                    node = parts.get(names.get(str(child), ""), {})
+                    components.setdefault(
+                        str(node.get("InternalVariableName")), {})[
+                        "parent"] = props.get("InternalVariableName")
+        if "Slots" in parts.get("SlotsComponent", {}):
+            slots = [{**slot, "SlotTemplate": links.get(
+                str(slot.get("SlotTemplate")), "")}
+                for slot in parts["SlotsComponent"]["Slots"]]
+    return components, slots
+
+
+def _triple(value, default=0.0) -> list[float]:
+    try:
+        numbers = [float(part) for part in str(value).split(",")]
+    except ValueError:
+        numbers = []
+    return numbers if len(numbers) == 3 else [default] * 3
+
+
+def _placed(part: dict):
+    """A component's or socket's own place as a 4 x 4 matrix."""
+    import numpy as np
+    place = np.eye(4)
+    turn = rotation_matrix(*_triple(part.get("RelativeRotation")))
+    scale = part.get("RelativeScale3D") or part.get("RelativeScale")
+    size = np.array(_triple(scale, 1.0) if scale else [1.0] * 3)
+    if size.prod() < 0:
+        # Inside out. Tipped over, it points the same way without that.
+        turn, size = turn @ np.diag((1.0, -1.0, -1.0)), abs(size)
+    place[:3, :3] = turn * size
+    place[:3, 3] = _triple(part.get("RelativeLocation"))
+    return place
+
+
+def _mesh_sockets(mesh: str, root=None) -> dict:
+    parts, _links, _exports = _read_parts(_game_model_file(mesh, root))
+    return {str(part.get("SocketName")): _placed(part)
+            for part in parts.values() if "SocketName" in part}
+
+
+def game_item_model(actor_ref: str, root=None) -> dict | None:
+    """The model a game item has in the world, with its slots as IOs.
+
+    Only for items that are one solid model with slots in it, like platforms
+    and storages: ``None`` for all others. Catalog models lean to the side, as
+    they are only for the catalog's picture, so their slots can't be used.
+    """
+    import numpy as np
+    try:
+        components, slots = _blueprint_components(actor_ref, root)
+    except OSError:
+        return None
+    if any(part.get("SkeletalMesh") for part in components.values()):
+        return None
+    shown = {name for name, part in components.items()
+             if part.get("StaticMesh") and part.get("bVisible") != "False"
+             and part.get("bHiddenInGame") != "True"}
+    # A platform's feet, and things that only show while in use, can be missed.
+    if shown - {"Spikes", "BarMesh", "CaravanCable"} != {"Root"}:
+        return None
+    main = "Root"
+    sockets: dict[str, dict] = {}
+
+    def place(name, seen=()):
+        part = components.get(name)
+        if part is None or name in seen or name == "Root":
+            return np.eye(4)
+        return at(part.get("parent"), part.get("socket"),
+                  (*seen, name)) @ _placed(part)
+
+    def at(parent, socket, seen=()):
+        """A place on a component; raises KeyError if it isn't there."""
+        base = place(parent, seen)
+        if not socket or socket == "None":
+            return base
+        mesh = components[parent]["StaticMesh"]
+        if mesh not in sockets:
+            sockets[mesh] = _mesh_sockets(mesh, root)
+        return base @ sockets[mesh][socket]
+
+    size, found = NO_SIZE, []
+    try:
+        for slot in slots:
+            kind = slot["SlotTemplate"].rpartition("/")[2]
+            size = _BODY_SIZES.get(kind, size)
+            where = str(slot.get("PositionType")).rpartition(":")[2]
+            if kind in _SLOT_KINDS and where in ("Socket", "SceneComponent"):
+                found.append((_SLOT_KINDS[kind], at(
+                    slot.get("TargetName"), slot.get("SocketName")
+                    if where == "Socket" else None)))
+        for name, part in components.items():
+            kind = str(part.get("ChildSlotClass") or "").rpartition("/")[2]
+            size = _BODY_SIZES.get(kind, size)
+            if kind in _SLOT_KINDS and "body" not in name.casefold():
+                found.append((_SLOT_KINDS[kind], place(name)))
+    except KeyError:
+        return None
+    # Slots that are made tiny are hidden ones.
+    found = [(kind, where) for kind, where in found
+             if np.linalg.norm(where[:3, :3], axis=0).min() > 1e-3]
+    if not found:
+        return None
+    mesh = components[main]["StaticMesh"]
+    try:
+        load_mesh_triangles(mesh, root)
+    except (OSError, ValueError):
+        return None                     # It can't be shown.
+    # Slots can't be resized, so they would no longer fit a resized model.
+    if size != NO_SIZE and abs(fit_model(
+            *_mesh_bounds(_game_model_file(mesh, root)), size)["scale"]
+            - 1) > .15:
+        size = NO_SIZE
+    found.sort(key=lambda entry: entry[0] == CABLE_PLUG)
+    back = np.linalg.inv(place(main))
+    connectors = []
+    for number, (kind, where) in enumerate(found, 1):
+        here = back @ where
+        turn = here[:3, :3] / np.linalg.norm(here[:3, :3], axis=0)
+        connectors.append(
+            [round(float(v), 4) + 0.0 for v in (*here[:3, 3],
+                                                *rotation_angles(turn))]
+            + [str(number), kind])
+    return {"mesh": mesh, "size": size,
+            "connectors": connectors}
+
+
+def slot_triangles(io_type: str, slot_types=None, root=None):
+    """What a slot looks like on an item, as triangles around its own spot."""
+    import numpy as np
+    own = next((entry for entry in slot_types or ()
+                if str(entry.get("id")) == str(io_type)), None)
+    if own is not None:
+        corners, faces = [], []
+        for line in slot_mesh_obj(own).splitlines():
+            kind, *words = line.split()
+            if kind == "v":
+                corners.append([float(word) for word in words])
+            elif kind == "f":
+                face = [int(word.partition("/")[0]) - 1 for word in words]
+                faces += [(face[0], face[n], face[n + 1])
+                          for n in range(1, len(face) - 1)]
+        return (np.array(corners) * (1, -1, 1))[np.array(faces)]
+    return _game_slot_triangles(io_type, root)
+
+
+@functools.lru_cache(maxsize=None)
+def _game_slot_triangles(io_type: str, root):
+    import numpy as np
+    ref = IO_SLOT_TYPES[io_type]["slot_class"]
+    components, _slots = _blueprint_components(
+        f"{ref}/{ref.rpartition('/')[2]}", root)
+    shapes = []
+    for name, part in components.items():
+        if part.get("StaticMesh") and part.get("bVisible") != "False" \
+                and part.get("bHiddenInGame") != "True":
+            where = _placed(part)
+            model = load_mesh_triangles(part["StaticMesh"], root)
+            shapes.append(model @ where[:3, :3].T + where[:3, 3])
+    if not shapes:
+        raise OSError(f"The {io_type} slot has no model.")
+    return np.concatenate(shapes)
+
+
 def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
                      root: str | Path | None = None,
                      entry: dict | None = None) -> None:
@@ -9803,7 +10072,10 @@ def _read_pskx_chunks(path: str | Path) -> dict:
 
 
 def _load_pskx_triangles(path: str | Path):
-    """Read points/faces out of an ActorX .pskx export."""
+    """Read points/faces out of an ActorX .pskx export.
+
+    The export is mirrored, so it is turned back into the game's own space.
+    """
     import numpy as np
     chunks = _read_pskx_chunks(path)
     if "PNTS0000" not in chunks or "FACE0000" not in chunks:
@@ -9817,7 +10089,7 @@ def _load_pskx_triangles(path: str | Path):
     indices = raw.astype(np.int64)
     if indices.max() >= len(verts):
         raise ValueError("PSKX indices are out of range.")
-    return verts[indices]
+    return verts[indices] * np.array([1, -1, 1], dtype=verts.dtype)
 
 
 def _load_pskx_uvs(path: str | Path):
@@ -10627,9 +10899,9 @@ def _marker_triangles(marker):
     tris = np.asarray(triangles, dtype=np.float64)
     if tris.size == 0:
         return None
-    flat = tris.reshape(-1, 3)
-    center = (flat.min(0) + flat.max(0)) / 2.0
-    verts = flat - center
+    verts = tris.reshape(-1, 3)
+    if marker.get("centered", True):
+        verts = verts - (verts.min(0) + verts.max(0)) / 2.0
     matrix_value = marker.get("matrix")
     if matrix_value is not None:
         matrix = np.asarray(matrix_value, dtype=np.float64).reshape(3, 3)
@@ -10638,14 +10910,7 @@ def _marker_triangles(marker):
         rotation = list(rotation_value if rotation_value is not None
                         else (0.0, 0.0, 0.0))
         rotation = (rotation + [0.0, 0.0, 0.0])[:3]
-        pitch, yaw, roll = (np.radians(float(value)) for value in rotation)
-        rz = np.array([[np.cos(yaw), -np.sin(yaw), 0],
-                       [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
-        rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)],
-                       [0, np.sin(pitch), np.cos(pitch)]])
-        ry = np.array([[np.cos(roll), 0, np.sin(roll)], [0, 1, 0],
-                       [-np.sin(roll), 0, np.cos(roll)]])
-        matrix = rz @ rx @ ry
+        matrix = rotation_matrix(*rotation)
     point_value = marker.get("point")
     point = np.asarray(point_value if point_value is not None
                        else (0.0, 0.0, 0.0), dtype=np.float64)[:3]

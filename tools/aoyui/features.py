@@ -11,6 +11,7 @@ import numpy as np
 
 import core
 import effects
+import theme
 from modelview import RENDER_SIZE, ModelView
 from nodegraph import CABLE_PLUG, IO_TYPES, NodeGraphDialog, compile_graph
 
@@ -27,34 +28,6 @@ BASE_GREY = core.MESH_GRAY
 PAINT_UNDO_STEPS = 50
 AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 AXIS_COLORS = ("#ff6b6b", "#6bff9a", "#6b9aff")
-
-
-def _euler_to_matrix(pitch, yaw, roll):
-    """Match the marker renderer: Rz(yaw) @ Rx(pitch) @ Ry(roll)."""
-    p = math.radians(float(pitch))
-    y = math.radians(float(yaw))
-    r = math.radians(float(roll))
-    rz = np.array([[math.cos(y), -math.sin(y), 0.0],
-                   [math.sin(y), math.cos(y), 0.0], [0.0, 0.0, 1.0]])
-    rx = np.array([[1.0, 0.0, 0.0],
-                   [0.0, math.cos(p), -math.sin(p)],
-                   [0.0, math.sin(p), math.cos(p)]])
-    ry = np.array([[math.cos(r), 0.0, math.sin(r)], [0.0, 1.0, 0.0],
-                   [-math.sin(r), 0.0, math.cos(r)]])
-    return rz @ rx @ ry
-
-
-def _matrix_to_euler(matrix):
-    m = np.asarray(matrix, dtype=np.float64)
-    sp = max(-1.0, min(1.0, float(m[2, 1])))
-    pitch = math.degrees(math.asin(sp))
-    if abs(sp) < 0.999999:
-        yaw = math.degrees(math.atan2(-m[0, 1], m[1, 1]))
-        roll = math.degrees(math.atan2(-m[2, 0], m[2, 2]))
-    else:
-        yaw = 0.0
-        roll = math.degrees(math.atan2(m[1, 0], m[0, 0]))
-    return [pitch, yaw, roll]
 
 
 def _axis_angle_matrix(axis, angle):
@@ -100,17 +73,17 @@ class IOPoint:
         else:
             turn = [float(value) for value in (rotation or ())]
             turn = (turn + [0.0, 0.0, 0.0])[:3]
-            self.matrix = _euler_to_matrix(*turn)
+            self.matrix = core.rotation_matrix(*turn)
 
     @property
     def rotation(self):
-        return _matrix_to_euler(self.matrix)
+        return core.rotation_angles(self.matrix)
 
     @rotation.setter
     def rotation(self, value):
         turn = [float(item) for item in (value or ())]
         turn = (turn + [0.0, 0.0, 0.0])[:3]
-        self.matrix = _euler_to_matrix(*turn)
+        self.matrix = core.rotation_matrix(*turn)
 
 
 class ModelCanvas(ModelView):
@@ -126,8 +99,7 @@ class ModelCanvas(ModelView):
         self._face_colors = None
         self._paint_undo = []
         self._ios: list[IOPoint] = []
-        self._marker_tri = None
-        self._marker_tried = False
+        self._looks = {}
         self._selected = -1
         self._drag = None
         self._gizmo = None
@@ -280,16 +252,14 @@ class ModelCanvas(ModelView):
             self._render()
 
     # ---- rendering --------------------------------------------------
-    def _marker_mesh(self):
-        """The game's cable-plug mesh, or None when it cannot be read."""
-        if not self._marker_tried:
-            self._marker_tried = True
+    def _look(self, kind: str):
+        """The model of a plug or slot, or None when it can't be read."""
+        if kind not in self._looks:
             try:
-                self._marker_tri = core.load_mesh_triangles(
-                    "/Game/Models/PowerParts/cable_plug/cable_plug")
+                self._looks[kind] = core.slot_triangles(kind, self.slot_types)
             except Exception:  # noqa: BLE001
-                self._marker_tri = None
-        return self._marker_tri
+                self._looks[kind] = None
+        return self._looks[kind]
 
     def _find_plug_scale(self) -> float:
         """How big a plug looks on the model, which is made to fit its size."""
@@ -300,29 +270,23 @@ class ModelCanvas(ModelView):
         half = (high - low) / 2
         return 1.0 / core.fit_model((0, 0, 0), half, self.item_size)["scale"]
 
-    def _marker_layout(self):
-        """Marker mesh, its scale and the point of each IO."""
-        marker = self._marker_mesh()
-        if marker is None or not len(marker) or not self.has_mesh():
-            return None
-        return marker, self._plug_scale, [io.point for io in self._ios]
-
     def markers(self):
-        layout = self._marker_layout()
-        if layout is None:
+        if not self.has_mesh():
             return []
-        marker, factor, points = layout
         out = []
         for index, io in enumerate(self._ios):
-            if io.type != CABLE_PLUG:
-                continue        # Slots are drawn as pads over the model.
+            look = self._look(io.type)
+            if look is None:
+                continue        # Drawn flat over the model instead.
             out.append({
-                "triangles": marker,
-                "point": points[index],
+                "triangles": look,
+                "centered": False,
+                "point": io.point,
                 "matrix": io.matrix,
-                "scale": factor,
+                "scale": self._plug_scale,
                 "color": ((0.92, 0.55, 0.18) if index == self._selected
-                          else (0.68, 0.17, 0.14)),
+                          else (0.68, 0.17, 0.14) if io.type == CABLE_PLUG
+                          else (0.86, 0.88, 0.92)),
             })
         return out
 
@@ -335,30 +299,23 @@ class ModelCanvas(ModelView):
     def paint_overlay(self, painter: QPainter) -> None:
         if not self._ios:
             return
-        layout = self._marker_layout()
-        use_mesh = layout is not None
-        points = layout[2] if use_mesh else []
-        radius = 12.0
-        if use_mesh:
-            marker, factor, _points = layout
-            m_flat = marker.reshape(-1, 3)
-            marker_size = float((m_flat.max(0) - m_flat.min(0)).max()) * factor
-            radius = max(8.0, marker_size * self._pixels_per_world() * 0.7)
         gizmo = (self._tool == "io" and self._io_mode in ("rotate", "move")
                  and 0 <= self._selected < len(self._ios))
         label_font = QFont("Segoe UI", 8, QFont.Bold)
         for index, io in enumerate(self._ios):
-            if io.type == CABLE_PLUG:
-                x, y = self._project(points[index] if use_mesh else io.point)
-                if use_mesh:
-                    if index == self._selected and not gizmo:
-                        painter.setBrush(Qt.NoBrush)
-                        painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
-                        painter.drawEllipse(QPointF(x, y), radius, radius)
-                else:
-                    self._paint_cable(painter, x, y, io, index == self._selected)
+            x, y = self._project(io.point)
+            look = self._look(io.type) if self.has_mesh() else None
+            if look is not None:
+                if index == self._selected and not gizmo:
+                    wide = float(np.ptp(look.reshape(-1, 3), axis=0).max())
+                    radius = max(8.0, 0.7 * wide * self._plug_scale
+                                 * self._pixels_per_world())
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(QColor("#ffd166"), 2, Qt.DashLine))
+                    painter.drawEllipse(QPointF(x, y), radius, radius)
+            elif io.type == CABLE_PLUG:
+                self._paint_cable(painter, x, y, io, index == self._selected)
             else:
-                x, y = self._project(io.point)
                 self._paint_slot(painter, x, y, io, index == self._selected)
             if io.id:
                 painter.setFont(label_font)
@@ -849,9 +806,7 @@ class FeaturesDialog(QDialog):
 
         model_layout.addLayout(bar)
         model_layout.addWidget(self.canvas, 1)
-        self.hint = QLabel()
-        self.hint.setObjectName("detailHint")
-        self.hint.setWordWrap(True)
+        self.hint = theme.Explanation()
         model_layout.addWidget(self.hint)
         if mesh_source:
             self.canvas.set_mesh(mesh_source)
@@ -914,11 +869,9 @@ class FeaturesDialog(QDialog):
         dialog.setModal(True)
         dialog.resize(420, 180)
         layout = QVBoxLayout(dialog)
-        intro = QLabel(
+        intro = theme.Explanation(
             "An IO is a cable plug or an item slot on your item. Logic nodes "
             "in the Logic tab pick it by its ID number.")
-        intro.setObjectName("detailHint")
-        intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QFormLayout()
         id_edit = QLineEdit(io.id)

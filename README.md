@@ -120,6 +120,9 @@
   plays: printers, research, oxygen, tethers, rovers and trains, shredders,
   wind power and missions. Amounts are shown next to the game's normal, like
   "2x normal", and every rule has a Back to Normal button.
+- **Slots come with the model** &mdash; pick a game model like Large Platform
+  A and its slots and cable plugs are already on it, in the right places. In
+  the model editor, slots look like they do in the game.
 - **Slot types** &mdash; IOs can be cable plugs or T1–T4 item slots. Advanced
   &rarr; Add Slot... opens a small designer: draw straight or curved
   lines on a grid, right-click a dead end to make a slotlet, watch the repeat
@@ -189,6 +192,9 @@ AOY finds the game through Steam, including extra Steam libraries. If it can't,
 use **File &rarr; Locate Game Folder...** or **Locate Unreal Engine...** (on the
 home screen they are under **Settings**). Sound effects and animations can be
 turned off under **View**.
+
+**View &rarr; Fetus Mode** shows extra lines that explain things. It starts on;
+turn it off once you know your stuff. Warnings always stay.
 
 **View &rarr; Appearance...** changes the app's look: colour presets or your own
 colours, which planet turns on the home screen and how fast (or the Megatech Orbital

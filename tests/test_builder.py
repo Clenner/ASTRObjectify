@@ -32,7 +32,8 @@ DATA = {
     "items": [
         {"display_name": "Beacon", "name_text": "Beacon", "internal_name":
          "Beacon", "asset_rel": "Astro/Content/Beacon.uasset", "icon_path": ICON,
-         "catalog_mesh": MESH, "description_text": "Shows the way.",
+         "catalog_mesh": MESH, "pickup_actor": "/Game/B/B",
+         "description_text": "Shows the way.",
          "square_background": True, "category": PAGE, "category_sequence": 2,
          "variation_sequence": 1}],
     "categories": [{"label": "Tools", "path": PAGE}],
@@ -40,6 +41,14 @@ DATA = {
                {"label": "big rocket T3", "path": ROCKET}],
     "icons": [{"name": "Ui icon comp beacon", "path": ICON}],
 }
+
+
+def wait_until(done, seconds=5):
+    """Keep the app going until ``done``; a long QTest.qWait holds threads back."""
+    end = time.time() + seconds
+    while not done() and time.time() < end:
+        QTest.qWait(1)
+        time.sleep(0.005)
 
 
 class LoadingTests(unittest.TestCase):
@@ -68,10 +77,7 @@ class LoadingTests(unittest.TestCase):
                       lambda error: seen.append(type(error)))
         loading.later(gone, lambda: time.sleep(0.05), seen.append, seen.append)
         gone.deleteLater()
-        for _ in range(100):
-            QTest.qWait(10)
-            if not loading._running:
-                break
+        wait_until(lambda: not loading._running)
         self.assertCountEqual(seen, [7, ZeroDivisionError])
         self.assertFalse(loading._running)
 
@@ -178,6 +184,60 @@ class BuilderTests(unittest.TestCase):
         window.use_model(ROCKET)
         self.assertEqual(window.changes()["mesh_source"], "")
         self.assertEqual(window.changes()["catalog_mesh"], ROCKET)
+
+    PLATFORM = {"mesh": "/Game/Models/P/P", "size": core.NO_SIZE,
+                "connectors": [[0, 0, 160, 0, 90, 0, "1", "t3"]]}
+
+    def picked(self, window, found):
+        with mock.patch.object(core, "game_item_model",
+                               side_effect=lambda _ref: found), \
+                mock.patch.object(core, "slot_triangles"):
+            window.use_model(MESH)
+            wait_until(lambda: not window.finding)
+        self.assertFalse(window.finding)
+
+    def test_a_platform_model_brings_its_slots(self):
+        window = self.make()
+        self.picked(window, self.PLATFORM)
+        changes = window.changes()
+        self.assertEqual(changes["catalog_mesh"], "/Game/Models/P/P")
+        self.assertEqual(changes["connectors"], self.PLATFORM["connectors"])
+        self.assertEqual(changes["size"], core.NO_SIZE)
+        self.assertIn("1 IO", window.feature_text.text())
+        # It is still called what was picked, and never by its path.
+        self.assertIn("Beacon", list(self.words(window)))
+        # Slots nobody touched aren't worth a question.
+        with mock.patch.object(QMessageBox, "question") as ask:
+            window.use_model(ROCKET)
+        ask.assert_not_called()
+        self.assertEqual(window.changes()["connectors"], [])
+        self.assertEqual(window.changes()["size"], 1)
+
+    def test_a_model_without_slots_stays_as_picked(self):
+        window = self.make()
+        self.picked(window, None)
+        self.assertEqual(window.changes()["catalog_mesh"], MESH)
+        self.assertEqual(window.changes()["connectors"], [])
+
+    def test_a_late_answer_does_not_change_a_newer_choice(self):
+        window = self.make()
+        with mock.patch.object(core, "slot_triangles"), \
+                mock.patch.object(core, "game_item_model", side_effect=(
+                    lambda _ref: time.sleep(.1) or self.PLATFORM)):
+            window.use_model(MESH)
+            window.use_model(ROCKET)
+            wait_until(lambda: not loading._running)
+        self.assertEqual(window.changes()["catalog_mesh"], ROCKET)
+        self.assertEqual(window.changes()["connectors"], [])
+
+    def test_an_item_saved_with_a_platform_opens_with_its_name(self):
+        window = self.make(entry={
+            "id": "AOY_P", "class_name": "AOY_P", "display_name": "Pad",
+            "catalog_mesh": "/Game/Models/P/P", "picked_model": MESH,
+            "connectors": [[0, 0, 5, 0, 0, 0, "1", "t3"]]}, item={})
+        self.assertEqual(window.changes()["catalog_mesh"], "/Game/Models/P/P")
+        self.assertEqual(window.changes()["picked_model"], MESH)
+        self.assertIn("Beacon", list(self.words(window)))
 
     def test_editing_keeps_everything_that_was_not_touched(self):
         entry = {"id": "AOY_Lamp", "class_name": "AOY_Lamp",

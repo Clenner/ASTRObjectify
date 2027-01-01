@@ -334,6 +334,12 @@ class ItemBuilder(QDialog):
         self.connectors = self._entry.get("connectors") or []
         self.paint = self._entry.get("paint") or []
         self._preview_number = 0
+        # The catalog model that was picked. The item itself may have the
+        # upright one from the world, which comes with its slots.
+        self.picked = ""
+        self.finding = False
+        self._brought: list = []
+        self._size_before = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -630,8 +636,7 @@ class ItemBuilder(QDialog):
         self.show_slow.clicked.connect(lambda: self._load_model(self.mesh_file))
         self.show_slow.hide()
         side.addWidget(self.show_slow)
-        hint = QLabel("Drag to turn it, scroll to zoom, double-click to reset.")
-        hint.setObjectName("detailHint")
+        hint = theme.Explanation("Drag to turn it, scroll to zoom, double-click to reset.")
         side.addWidget(hint)
         return side
 
@@ -658,7 +663,8 @@ class ItemBuilder(QDialog):
         self._fill(item)
         self.name.setText(_item_name(item))
         self.icon_file = ""
-        self.use_model(str(item.get("catalog_mesh") or ""))
+        self.use_model(str(item.get("catalog_mesh") or ""),
+                       str(item.get("pickup_actor") or ""))
 
     def _fill(self, item: dict) -> None:
         self.description.setPlainText(str(item.get("description_text") or ""))
@@ -693,6 +699,7 @@ class ItemBuilder(QDialog):
         self.mesh_file = str(entry.get("mesh_source") or "")
         if not self.mesh_file:
             self.mesh = str(entry.get("catalog_mesh") or "")
+            self.picked = str(entry.get("picked_model") or "")
         # Paint is baked over this picture again, so keep the original one.
         self.surface_file = str(entry.get("surface_base",
                                           entry.get("surface_source")) or "")
@@ -720,7 +727,8 @@ class ItemBuilder(QDialog):
             self.start_from(chosen)
 
     def _choose_model(self) -> None:
-        chosen = pick("Pick a Model", self._models.values(), self.mesh, self)
+        chosen = pick("Pick a Model", self._models.values(),
+                      self.picked or self.mesh, self)
         if chosen:
             self.use_model(chosen)
 
@@ -748,20 +756,74 @@ class ItemBuilder(QDialog):
         if path:
             self.use_surface_file(path)
 
-    def use_model(self, path: str) -> None:
-        if self._model_changes(path != self.mesh or bool(self.mesh_file)):
-            self.mesh, self.mesh_file = path, ""
+    def use_model(self, path: str, actor: str = "") -> None:
+        if path == (self.picked or self.mesh) and not self.mesh_file \
+                and self._brought:
+            return                      # It is already here, slots and all.
+        if self._model_changes(path != (self.picked or self.mesh)
+                               or bool(self.mesh_file)):
+            self.mesh, self.mesh_file, self.picked = path, "", path
+            self._find_slots(path, actor)
         self._show_choices()
         self.show_model()
 
+    def _find_slots(self, path: str, actor: str) -> None:
+        """Look for the slots the game puts on this model."""
+        self.finding = False
+        actor = actor or next(
+            (str(item.get("pickup_actor") or "")
+             for item in self._data.get("items") or []
+             if item.get("catalog_mesh") == path and not item.get("custom")
+             and item.get("pickup_actor")), "")
+        if not actor or self.connectors or self.paint:
+            return
+        self.finding = self._search = object()
+
+        def done(found, search=self._search) -> None:
+            if search is not self.finding:
+                return                  # Another model was picked meanwhile.
+            self.finding = False
+            if found:
+                self._bring_slots(found)
+            self._show_choices()
+
+        def look():
+            found = core.game_item_model(actor)
+            for kind in {point[7] for point in (found or {}).get(
+                    "connectors", ())}:
+                core.slot_triangles(kind)       # Ready for the model window.
+            return found
+
+        loading.later(self, look, done,
+                      lambda _error, s=self._search: done(None, s))
+
+    def _bring_slots(self, found: dict) -> None:
+        self.mesh = found["mesh"]
+        self.connectors = [list(point) for point in found["connectors"]]
+        self._brought = [list(point) for point in self.connectors]
+        self._size_before = self.size_box.currentIndex()
+        self.size_box.setCurrentIndex(self.size_box.findData(found["size"]))
+        self.show_model()
+
+    def _forget_slots(self) -> None:
+        """Take away the slots a model brought, if nobody changed them."""
+        if self._brought and self.connectors == self._brought \
+                and not self.paint:
+            self.connectors = []
+            self.size_box.setCurrentIndex(self._size_before)
+        self._brought = []
+
     def use_model_file(self, path: str) -> None:
         if self._model_changes(path != self.mesh_file):
-            self.mesh, self.mesh_file = "", path
+            self.mesh, self.mesh_file, self.picked = "", path, ""
+            self.finding = False
         self._show_choices()
         self.show_model()
 
     def _model_changes(self, different: bool) -> bool:
         """Paint and IOs sit on one model; ask before they are lost."""
+        if different:
+            self._forget_slots()
         if different and (self.paint or self.connectors):
             answer = QMessageBox.question(
                 self, "Change the Model",
@@ -778,9 +840,9 @@ class ItemBuilder(QDialog):
 
     def _show_choices(self) -> None:
         """Make the cards say what is chosen, by name and never by path."""
-        entry = self._models.get(self.mesh)
+        entry = self._models.get(self.picked or self.mesh)
         name = (Path(self.mesh_file).name if self.mesh_file
-                else asset_name(self.mesh, self._models))
+                else asset_name(self.picked or self.mesh, self._models))
         if self.surface_file:
             name += f"\nwrapped in {Path(self.surface_file).name}"
         self.model_card.show_choice(
@@ -804,8 +866,11 @@ class ItemBuilder(QDialog):
             parts.append(count(len(self.connectors), "IO"))
         if self.logic and self.logic.get("nodes"):
             parts.append(count(len(self.logic["nodes"]), "logic node"))
+        self.feature_button.setEnabled(not self.finding)
         self.feature_text.setText(
-            ", ".join(parts) if parts else
+            "Looking for the slots on this model..." if self.finding else
+            ", ".join(parts) + (". The slots came with the model."
+                                if self._brought else "") if parts else
             "Nothing yet. It will be an item you can carry and place.")
 
     def _badge_from(self, square, entry: dict | None = None) -> None:
@@ -926,6 +991,7 @@ class ItemBuilder(QDialog):
             "category_sequence": self.place.value(),
             "variation_sequence": self.variant.value(),
             "catalog_mesh": self.mesh,
+            "picked_model": self.picked,
             "mesh_source": self.mesh_file,
             "surface_source": self.surface_file,
             "logic": self.logic,
@@ -935,6 +1001,8 @@ class ItemBuilder(QDialog):
 
     def _check(self) -> str:
         """What still needs doing, or an empty string."""
+        if self.finding:
+            return "Still looking for the slots on this model. Try again."
         if not self.name.text().strip():
             self.name.setFocus()
             return "Give your item a name first."

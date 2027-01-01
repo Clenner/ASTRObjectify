@@ -702,7 +702,8 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       new item needs; everything else is optional.</li>
   <li>Click the <b>Model</b> or <b>Icon</b> card to pick one from the game, or
       to use your own model (<b>.fbx</b> or <b>.obj</b>) or picture
-      (<b>.png</b>). The preview on the right follows along.</li>
+      (<b>.png</b>). The preview on the right follows along. Models with
+      slots, like the platforms, bring their slots along.</li>
   <li><b>How big is it?</b> resizes the model and decides which slots the item
       fits into, from <b>T1</b> (small) to <b>T4</b> (extra large). Pick
       <b>None</b> to leave the model as big as it is made and keep the item out
@@ -919,6 +920,7 @@ class AOYWindow(QMainWindow):
         theme.apply(theme.Look.load(self.settings.value(theme.SETTING)))
         effects.set_sounds(self._setting_on("soundEffects"))
         effects.set_motion(self._setting_on("animations"))
+        theme.explain(self._setting_on("fetusMode"))
         effects.install(app)
         self._prepare_game_files()
 
@@ -1040,6 +1042,12 @@ class AOYWindow(QMainWindow):
             "Sound Effects", "soundEffects", effects.set_sounds)
         self.motion_action = self._add_switch(
             "Animations", "animations", effects.set_motion)
+        self.fetus_action = self._add_switch(
+            "Fetus Mode", "fetusMode", theme.explain)
+        self.fetus_action.setToolTip(
+            "Shows extra lines that explain things. Turn it off only if you "
+            "know your stuff.")
+        self.view_menu.setToolTipsVisible(True)
 
         self.help_menu = self.menuBar().addMenu("Help")
         add_action(self.help_menu, "Editor Guide", self.show_help,
@@ -1121,7 +1129,8 @@ class AOYWindow(QMainWindow):
                          if action.text().startswith("Locate")])
         menu.addSeparator()
         menu.addActions([self.appearance_action, self.sound_action,
-                         self.motion_action])
+                         self.motion_action,
+                         self.fetus_action])
         self.settings_button.setMenu(menu)
 
     def edit_appearance(self) -> None:
@@ -1168,9 +1177,9 @@ class AOYWindow(QMainWindow):
         title = QLabel("What do you want to change?")
         title.setObjectName("detailTitle")
         title.setAlignment(Qt.AlignCenter)
-        hint = QLabel("Pick one to start. Everything else is in the\n"
-                       "Registry and Advanced menus.")
-        hint.setObjectName("detailHint")
+        hint = theme.Explanation(
+            "Pick one to start. Everything else is in the\n"
+            "Registry and Advanced menus.")
         hint.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
         layout.addWidget(hint)
@@ -1487,11 +1496,9 @@ class AOYWindow(QMainWindow):
         title = QLabel("Where do you want to report it?")
         title.setObjectName("detailTitle")
         layout.addWidget(title)
-        intro = QLabel(
+        intro = theme.Explanation(
             "Pick whichever is easiest. Bug reports, mod conflicts and "
             "feature ideas are all welcome.")
-        intro.setObjectName("detailHint")
-        intro.setWordWrap(True)
         layout.addWidget(intro)
 
         def add_choice(label: str, detail: str, slot) -> None:
@@ -1596,8 +1603,9 @@ class AOYWindow(QMainWindow):
         identity_form.addRow("Version:", version_edit)
         identity_form.addRow("Author:", author_edit)
         layout.addLayout(identity_form)
-        hint = QLabel("Priority, Name and Version rename the package folder, update metadata.json, and control the export filename.")
-        hint.setWordWrap(True)
+        hint = theme.Explanation(
+            "Priority, Name and Version rename the package folder, update "
+            "metadata.json, and control the export filename.")
         layout.addWidget(hint)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -2500,10 +2508,9 @@ class AOYWindow(QMainWindow):
             header = QLabel(header_text)
             header.setObjectName("detailHint")
             detail_col.addWidget(header)
-            hint = QLabel("Drag the top buttons to move categories; "
-                          "drag the bottom dots to reorder trades.")
-            hint.setObjectName("detailHint")
-            hint.setWordWrap(True)
+            hint = theme.Explanation(
+                "Drag the top buttons to move categories; "
+                "drag the bottom dots to reorder trades.")
             detail_col.addWidget(hint)
             warning = QLabel("This mod overrides the shared trade table. "
                              "Another trade mod can override it, or vice versa.")
@@ -3103,10 +3110,8 @@ class AOYWindow(QMainWindow):
         title = QLabel("Gamerule Editor")
         title.setObjectName("title")
         layout.addWidget(title)
-        hint = QLabel(
+        hint = theme.Explanation(
             "Click a rule to change it. Normal means the game's own setting.")
-        hint.setObjectName("detailHint")
-        hint.setWordWrap(True)
         layout.addWidget(hint)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -3140,9 +3145,7 @@ class AOYWindow(QMainWindow):
             form.setWindowTitle(entry["label"])
             form.setMinimumWidth(380)
             form_layout = QVBoxLayout(form)
-            info = QLabel(entry.get("help") or "")
-            info.setObjectName("detailHint")
-            info.setWordWrap(True)
+            info = theme.Explanation(entry.get("help") or "")
             form_layout.addWidget(info)
             row = QHBoxLayout()
             if entry["kind"] == "float":
@@ -3613,11 +3616,9 @@ class AOYWindow(QMainWindow):
             header_label.setObjectName("detailHint")
             detail_col.addWidget(header_label)
             if groups:
-                row_hint = QLabel(
+                row_hint = theme.Explanation(
                     "Drag the left dots to move a category. Use the Move "
                     "buttons to move the selected item.")
-                row_hint.setObjectName("detailHint")
-                row_hint.setWordWrap(True)
                 detail_col.addWidget(row_hint)
             if printer in state["order_changed"]:
                 warning = QLabel(
@@ -4504,11 +4505,10 @@ class AOYWindow(QMainWindow):
         reward_row.addStretch(1)
         layout.addLayout(reward_row)
 
-        note = QLabel("Tasks define what the mission asks for, such as picking "
-                      "up an item or visiting a planet. A mission appears once "
+        note = theme.Explanation(
+            "Tasks define what the mission asks for, such as picking "
+            "up an item or visiting a planet. A mission appears once "
                       "its dependency missions are complete.")
-        note.setObjectName("detailHint")
-        note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         help_button = buttons.addButton("Help", QDialogButtonBox.ActionRole)
@@ -4952,9 +4952,7 @@ class AOYWindow(QMainWindow):
             power_row.addStretch(1)
             detail_layout.addLayout(power_row)
 
-            hint = QLabel("Items this generator accepts as fuel.")
-            hint.setObjectName("detailHint")
-            hint.setWordWrap(True)
+            hint = theme.Explanation("Items this generator accepts as fuel.")
             detail_layout.addWidget(hint)
             table = QTableWidget(0, 2)
             table.setHorizontalHeaderLabels(["Fuel item", ""])
@@ -5549,12 +5547,10 @@ class AOYWindow(QMainWindow):
         dialog.setWindowTitle("Edited Items")
         dialog.setMinimumSize(980, 640)
         layout = QVBoxLayout(dialog)
-        intro = QLabel(
+        intro = theme.Explanation(
             "The first column lists items this mod has edited. The other "
             "columns follow the catalog categories. Double-click an item to "
             "edit it.")
-        intro.setObjectName("detailHint")
-        intro.setWordWrap(True)
         layout.addWidget(intro)
 
         area = QScrollArea()
@@ -5851,10 +5847,9 @@ class AOYWindow(QMainWindow):
         dialog.setWindowTitle("Edit Note" if name else "Add Note")
         dialog.setMinimumSize(460, 340)
         layout = QVBoxLayout(dialog)
-        hint = QLabel("People who open your mod can read this. "
-                      "It doesn't change the game.")
-        hint.setObjectName("detailHint")
-        hint.setWordWrap(True)
+        hint = theme.Explanation(
+            "People who open your mod can read this. "
+            "It doesn't change the game.")
         layout.addWidget(hint)
         name_edit = QLineEdit(name)
         name_edit.setPlaceholderText("Name, like Read Me or Credits")
@@ -5929,10 +5924,9 @@ class AOYWindow(QMainWindow):
         title = QLabel("Notes")
         title.setObjectName("title")
         layout.addWidget(title)
-        hint = QLabel("Notes ride inside the mod for anyone who opens it. "
-                      "They never change how it works in game.")
-        hint.setObjectName("detailHint")
-        hint.setWordWrap(True)
+        hint = theme.Explanation(
+            "Notes ride inside the mod for anyone who opens it. "
+            "They never change how it works in game.")
         layout.addWidget(hint)
         listing = QListWidget()
         layout.addWidget(listing, 1)
@@ -7160,9 +7154,7 @@ class AOYWindow(QMainWindow):
                 drops_table.setColumnWidth(3, 40)
                 drops_table.verticalHeader().setVisible(False)
                 current["table"] = drops_table
-                hint = QLabel("Items each life stage drops when tapped.")
-                hint.setObjectName("detailHint")
-                hint.setWordWrap(True)
+                hint = theme.Explanation("Items each life stage drops when tapped.")
                 detail_layout.addWidget(hint)
                 for drop in plant["drops"]:
                     for entry in drop.get("items") or []:
@@ -7486,8 +7478,7 @@ class AOYWindow(QMainWindow):
             cleanup_list.setMaximumHeight(150)
             layout.addWidget(cleanup_list)
 
-        hint = QLabel("Install it now, or close this window.")
-        hint.setObjectName("detailHint")
+        hint = theme.Explanation("Install it now, or close this window.")
         layout.addWidget(hint)
 
         buttons = QDialogButtonBox()

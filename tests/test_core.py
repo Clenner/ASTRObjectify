@@ -954,8 +954,8 @@ class KitBuildTests(WorkspaceCase):
         slots = asked["bp-add-child-slots"]["slots"][1:]
         self.assertEqual(
             [slot["slot_class"] for slot in slots],
-            ["/Game/Slots/ChassisSlots/ChassisSlot_Tier2",
-             "/Game/Slots/ChassisSlots/XLChassisSlot",
+            ["/Game/Slots/ChassisSlots/ChassisSlot",
+             "/Game/Slots/ChassisSlots/XLChassisSlot_Extended",
              "/Game/Slots/PowerSlot_StreamingCable"])
         self.assertTrue(all(slot.get("variable") for slot in slots))
 
@@ -970,7 +970,7 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual(
             [slot["slot_class"] for slot in slots],
             ["/Game/Slots/Any_Slot",
-             "/Game/Slots/ChassisSlots/ChassisSlot_Tier2"])
+             "/Game/Slots/ChassisSlots/ChassisSlot"])
         self.assertEqual([slot["name"] for slot in slots], ["IO1", "IO2"])
 
     def test_a_custom_slot_type_uses_its_own_visual_slot_class(self):
@@ -1903,6 +1903,23 @@ class LogicGraphTests(unittest.TestCase):
                          (True, 5.0))
 
 
+class TurningTests(unittest.TestCase):
+    def test_angles_mean_the_same_as_in_the_game(self):
+        # Pitch lifts the front, yaw turns it, roll tips the top sideways.
+        for angles, axis, wanted in (
+                ((90, 0, 0), 0, (0, 0, 1)), ((0, 90, 0), 0, (0, 1, 0)),
+                ((0, 0, 90), 2, (0, 1, 0)), ((90, 0, 180), 2, (1, 0, 0))):
+            column = core.rotation_matrix(*angles)[:, axis]
+            self.assertLess(abs(column - wanted).max(), 1e-9, angles)
+
+    def test_angles_survive_a_round_trip(self):
+        for angles in ((10, 20, 30), (-80, 170, -95), (90, 0, 180),
+                       (90, 40, 0), (-90, 25, 60), (0, 0, 180)):
+            turned = core.rotation_matrix(*angles)
+            again = core.rotation_matrix(*core.rotation_angles(turned))
+            self.assertLess(abs(turned - again).max(), 1e-6, angles)
+
+
 class GameSlotTests(WorkspaceCase):
     def setUp(self):
         super().setUp()
@@ -2053,7 +2070,7 @@ class SlotTypeTests(WorkspaceCase):
         self.assertEqual(core.io_slot_class("socket"),
                          core.io_slot_class("cable_plug"))
         self.assertEqual(core.io_slot_class("t2"),
-                         "/Game/Slots/ChassisSlots/ChassisSlot_Tier2")
+                         "/Game/Slots/ChassisSlots/ChassisSlot")
 
     def test_custom_slot_types_get_their_own_slot_class_in_the_mod(self):
         core.save_slot_type(self.workspace, {
@@ -2130,6 +2147,7 @@ class SlotTypeTests(WorkspaceCase):
             if not line.startswith("v "):
                 continue
             x, y, z = (float(n) for n in line.split()[1:4])
+            y = -y                      # Unreal mirrors .obj files.
             if abs(z - (core.SLOT_PAD_TOP + 1.4)) < 0.001:
                 ring.append((x, y))
         self.assertTrue(ring)

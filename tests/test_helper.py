@@ -550,6 +550,98 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual(len(spots), 30)
 
 
+@unittest.skipUnless((core.get_extracted_game_path(None) / "Astro/Content/Slots"
+                      / "Pads").is_dir(), "needs the extracted game")
+class ModelSlotTests(unittest.TestCase):
+    PADS = "/Game/Slots/Pads/"
+    ACTORS = {
+        "Large Gas Canister":
+            "/Game/Items/Canisters/LargeGasCanister_BP/LargeGasCanister_BP",
+        "Medium Storage":
+            "/Game/Components_Medium/Storage_Medium/Storage_Medium",
+        "Trailer":
+            "/Game/Vehicles/RoverT2B/RoverT2B",
+        "Composter":
+            "/Game/Update_2026/Composter/BP_Composter/BP_Composter",
+        "Tall Storage":
+            "/Game/Components_Medium/Storage_Tall_T2_T1x3_BP/Storage_Tall_T2_T1x3_BP",
+        "Medium Print Filter":
+            "/Game/Components_Medium/PrinterCatagoryFilter_Plinth_T2/PrinterCatagoryFilter_Plinth_T2",
+    }
+
+    def model(self, name):
+        return core.game_item_model(f"{name}/{name.rsplit('/', 1)[-1]}")
+
+    def test_large_platform_a_brings_its_slot_and_plugs(self):
+        found = self.model(self.PADS + "Platform_Standard_T3x1_P4")
+        # The upright model from the world, not the leaning catalog one.
+        self.assertEqual(found["mesh"], "/Game/Models/BasePlatforms/"
+                         "platform_standard_t3x1_p4/platform_standard_t3x1_p4")
+        self.assertEqual(found["size"], core.NO_SIZE)
+        slot, *plugs = found["connectors"]
+        self.assertEqual(slot[6:], ["1", "t3"])
+        for have, want in zip(slot[:3], (0, 0, 160.218)):
+            self.assertAlmostEqual(have, want, places=2)
+        self.assertEqual([p[6:] for p in plugs],
+                         [[str(n), "cable_plug"] for n in range(2, 6)])
+        for plug in plugs:          # Each one faces away from the middle.
+            out = core.rotation_matrix(*plug[3:6])[:, 2]
+            x, y = plug[:2]
+            self.assertGreater((out[0] * x + out[1] * y)
+                               / (x * x + y * y) ** .5, .99)
+
+    def test_every_platform_brings_all_of_its_slots(self):
+        for name, wanted in (("Platform_Standard_T4x1_T3x2_P4",
+                              {"t4": 1, "t3": 2, "cable_plug": 4}),
+                             ("Breadboard_T3",
+                              {"t3": 1, "t2": 2, "cable_plug": 4}),
+                             ("Platform_Standard_T2x10_P4",
+                              {"t2": 10, "cable_plug": 4}),
+                             ("Platform_Standard_T1x64",
+                              {"t1": 64, "cable_plug": 4})):
+            kinds = [c[7] for c in self.model(self.PADS + name)["connectors"]]
+            self.assertEqual({k: kinds.count(k) for k in kinds}, wanted, name)
+
+    def test_models_made_of_several_pieces_bring_nothing(self):
+        for name in ("Medium Storage", "Trailer", "Composter"):
+            self.assertIsNone(core.game_item_model(self.ACTORS[name]), name)
+
+    def test_a_model_squashed_by_its_size_keeps_its_own(self):
+        found = core.game_item_model(self.ACTORS["Tall Storage"])
+        self.assertEqual(found["size"], core.NO_SIZE)
+        found = core.game_item_model(self.ACTORS["Medium Print Filter"])
+        self.assertEqual(found["size"], 2)
+
+    def test_things_without_one_solid_model_bring_nothing(self):
+        for name in ("/Game/Slots/Pads/Nothing_Here",
+                     "/Game/Components_Small/Beacon"):
+            self.assertIsNone(self.model(name))
+
+    def test_game_models_are_not_mirrored(self):
+        # The game's own canister leans to one side.
+        found = core.game_item_model(self.ACTORS["Large Gas Canister"])
+        middle, _half = core._mesh_bounds(core._game_model_file(found["mesh"]))
+        corners = core.load_mesh_triangles(found["mesh"]).reshape(-1, 3)
+        self.assertGreater(abs(middle[1]), 30)
+        self.assertLess(abs((corners.min(0) + corners.max(0)) / 2
+                            - middle).max(), .5)
+
+    def test_slots_look_like_the_ones_in_the_game(self):
+        wide = []
+        for kind in ("t1", "t2", "t3", "t4"):
+            corners = core.slot_triangles(kind).reshape(-1, 3)
+            low, high = corners.min(0), corners.max(0)
+            self.assertLess(abs(low + high)[:2].max(), 6, kind)
+            wide.append(max((high - low)[:2]))
+        self.assertEqual(wide, sorted(wide))
+        plug = core.slot_triangles("cable_plug")
+        self.assertGreater(len(plug), 0)
+        own = {"id": "9", "strokes": [[[0, 0], [18, 0]]],
+               "slotlets": [[0, 0], [18, 0]]}
+        drawn = core.slot_triangles("9", [own]).reshape(-1, 3)
+        self.assertGreater((drawn.max(0) - drawn.min(0))[0], 18 * 8)
+
+
 @unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
 class PlanetAtmosphereTests(unittest.TestCase):
     """Reads and writes the gases in a cooked planet blueprint."""

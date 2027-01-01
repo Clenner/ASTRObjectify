@@ -1635,12 +1635,11 @@ class NodeGraphDialog(QDialog):
         layout = QVBoxLayout(self)
 
         top = QHBoxLayout()
-        self.hint = QLabel(
+        self.hint = theme.Explanation(
             "Right-click to add a node. Drag from a dot on its right side to "
             "a dot on the left side of the next one.")
-        self.hint.setWordWrap(True)
-        self.hint.setObjectName("detailHint")
-        top.addWidget(self.hint, 1)
+        top.addWidget(self.hint, 100)
+        top.addStretch(1)
         self.controls_btn = QPushButton("Controls and Colors")
         self.controls_btn.clicked.connect(lambda: QMessageBox.information(
             self, "Controls and Colors", CONTROLS_HELP))

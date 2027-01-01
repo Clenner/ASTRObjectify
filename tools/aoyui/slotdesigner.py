@@ -865,9 +865,13 @@ class SlotDesignerDialog(QDialog):
         title = QLabel(self.windowTitle())
         title.setObjectName("title")
         layout.addWidget(title)
-        self.steps_label = QLabel(
-            "This changes the slot everywhere in the game: on platforms, "
-            "rovers and machines.   "
+        if self.game_slot:
+            everywhere = QLabel("This changes the slot everywhere in the "
+                                "game: on platforms, rovers and machines.")
+            everywhere.setObjectName("detailHint")
+            everywhere.setWordWrap(True)
+            layout.addWidget(everywhere)
+        self.steps_label = theme.Explanation(
             "1. Press Choose What Fits and pick an item size.   "
             "2. Click a spot to turn it off or on."
             if self.game_slot else
@@ -875,8 +879,6 @@ class SlotDesignerDialog(QDialog):
             "2. Right-click the end of a line to put a slotlet there. Items "
             "snap onto slotlets.   "
             "3. Press the Choose where button to say which item sizes fit.")
-        self.steps_label.setObjectName("detailHint")
-        self.steps_label.setWordWrap(True)
         layout.addWidget(self.steps_label)
 
         tools = QHBoxLayout()
