@@ -61,7 +61,7 @@ class BuiltItemTests(unittest.TestCase):
         lists = [part for part in parts.values()
                  if "SlottableItemsFiltrationList" in part]
         self.assertEqual(len(lists), 1)     # Not on the plug or the base.
-        self.assertIn("AOYSlot_1List",
+        self.assertIn("AOYSlot_1_OffList",
                       links[str(lists[0]["SlottableItemsFiltrationList"])])
         self.assertIn("Blacklist",
                       lists[0]["SlottableItemsFiltrationListBehavior"])
@@ -155,6 +155,45 @@ class BuiltItemTests(unittest.TestCase):
                      b"StreamingPowerNodeComponentContainer",
                      b"LinkedActorComponentName"):
             self.assertIn(name, names)
+
+    def test_only_plugs_that_nothing_links_are_cut_off(self):
+        plugs = [[0, 0, n, 0, 0, 0, str(n)] for n in range(1, 5)]
+        names = self.finish({"nodes": [
+            {"id": 1, "kind": "board", "ios": ["1", "3"]}], "edges": []}, plugs)
+        self.assertIn(b"InterruptPowerConnectionComponent", names)
+        lamp = self.folder / "Lamp_BP.uasset"
+        parts, _links, _exports = core._read_parts(lamp)
+        cut = next(part for name, part in parts.items()
+                   if name.startswith("PowerCut"))
+        self.assertEqual(cut["bConnectionInterrupted"], "True")
+        script = json.dumps(next(
+            made for made in core._aoytrade_json("bytecode", lamp)["functions"]
+            if made["name"] == "UserConstructionScript"))
+        for plug, is_cut in (("IO1", False), ("IO2", True),
+                             ("IO3", False), ("IO4", True)):
+            self.assertEqual(f'"{plug}"' in script, is_cut, plug)
+        self.assertIn('"PowerSlots"', script)
+
+    def test_nothing_is_cut_off_when_everything_is_linked(self):
+        names = self.finish({"nodes": [
+            {"id": 1, "kind": "board", "ios": ["1", "2"]}], "edges": []},
+            [[0, 0, n, 0, 0, 0, str(n)] for n in (1, 2)])
+        self.assertNotIn(b"InterruptPowerConnectionComponent", names)
+
+    def test_a_file_can_be_pointed_at_another_slot_of_the_game(self):
+        lamp = self.folder / "Lamp_BP.uasset"
+        core._add_item_body(
+            lamp, "/Game/Mods/AOY/M", "Lamp",
+            {"mesh_source": "C:/lamp.obj", "size": 2, "connectors": [],
+             "mesh_bounds": [[0, 0, 0], [1, 1, 1]]})
+        core._aoytrade_json("rename-refs", lamp, "Chassis_BodySlot",
+                            "XLChassis_BodySlot")
+        parts, links, _exports = core._read_parts(lamp)
+        self.assertEqual(
+            links[str(parts["BodySlot_GEN_VARIABLE"]["ChildSlotClass"])],
+            "/Game/Slots/ChassisSlots/XLChassis_BodySlot/XLChassis_BodySlot")
+        audit = core._aoytrade_json("audit-assets", self.folder)
+        self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
 
     def test_the_badge_is_written_with_and_without_logic(self):
         badge = {"color": [1, 0, 0, 1], "background": core.WHITE_BADGE,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import os
@@ -5049,6 +5050,8 @@ def _kit_spec_from_changes(changes: dict, name: str) -> dict:
         "variation_sequence": changes.get("variation_sequence", 0),
         "recipe": recipe,
         "connectors": list(changes.get("connectors") or []),
+        "power_links": sorted(power_links(
+            changes.get("logic"), _item_ios(changes.get("connectors")))),
         "creative_packaged": bool(changes.get("creative_packaged", False)),
         "unlock_cost": changes.get("unlock_cost", 0),
     }
@@ -5692,9 +5695,37 @@ def custom_slot_class(workspace_path, slot_id: str, root=None) -> str:
     return f"{_kit_package_path(mod_name)}/{_custom_slot_asset_name(slot_id)}"
 
 
+# A slot the game doesn't put on the power network is marked Unpowered. That is
+# a setting of the slot's own file, so every slot that carries no power is a
+# copy with that mark.
+def _off_slot_class(package: str, slot_class: str, drawn: bool) -> str:
+    """The version of a slot that carries no power."""
+    name = slot_class.rsplit("/", 1)[-1]
+    return f"{package}/{name}_Off" if drawn else f"{package}/AOYOff_{name}"
+
+
+# The ModdingKit lacks this one, so a close one stands in until it's cooked.
+KIT_STAND_INS = {"/Game/Slots/ChassisSlots/XLChassis_BodySlot":
+                 "/Game/Slots/ChassisSlots/XLChassis_BodySlot_Extended"}
+
+
 def _slot_list_name(slot_name: str) -> str:
     """The list of items that may not go in a custom slot type."""
     return slot_name + "List"
+
+
+def _slot_stems(slot_id: str) -> set[str]:
+    """The files a custom slot type is built into, with and without power."""
+    name = _custom_slot_asset_name(slot_id)
+    return {stem for made in (name, name + "_Off")
+            for stem in (made, made + "Mesh", _slot_list_name(made))}
+
+
+def slot_part_names(slot_types, names) -> set[str]:
+    """Which of these files AOY made for slots, so they're no loose files."""
+    known = {stem for slot in slot_types for stem in _slot_stems(slot["id"])}
+    return {name for name in names
+            if name in known or name.startswith("AOYOff_")}
 
 
 def refresh_slot_lists(workspace_path, plan: dict, root=None) -> None:
@@ -5708,9 +5739,9 @@ def refresh_slot_lists(workspace_path, plan: dict, root=None) -> None:
     if folder is None:
         return
     slots = list_slot_types(workspace_path, root)
-    for slot in slots:
+    for slot, powered in itertools.product(slots, ("", "_Off")):
         listed = folder / (_slot_list_name(
-            _custom_slot_asset_name(slot["id"])) + ".uasset")
+            _custom_slot_asset_name(slot["id"]) + powered) + ".uasset")
         if not listed.is_file():
             continue
         refs = [str(item["it_ref"]) for item in plan.get("items") or []
@@ -5749,8 +5780,7 @@ def _remove_staged_slot_visual(workspace_path, slot_id, root=None) -> None:
     folder = _staged_slot_folder(workspace_path, root)
     if folder is None or not folder.is_dir():
         return
-    name = _custom_slot_asset_name(slot_id)
-    stems = {name, name + "Mesh", _slot_list_name(name)}
+    stems = _slot_stems(slot_id)
     for path in sorted(folder.iterdir()):
         if (path.is_file() and path.stem in stems
                 and not path.is_symlink()):
@@ -8491,6 +8521,12 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
         slot_mesh = str(slot_build.get("mesh_source") or "").strip()
         if not slot_name or not slot_mesh:
             continue
+        no_power = [
+            f"    slot_cdo = unreal.get_default_object(unreal.load_object("
+            f"None, slot_path + {q('.' + slot_name + '_C')}))",
+            "    slot_cdo.set_editor_property('slotType', "
+            "unreal.SlotType.UNPOWERED)",
+        ] if slot_build.get("off") else []
         lines += [
             f"    slot_mesh = imp({q(slot_mesh)}, {q(slot_name + 'Mesh')})",
             "    slot_mesh.set_editor_property('has_navigation_data', False)",
@@ -8507,6 +8543,7 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "unreal.Blueprint, slot_fac)",
             "    if slot_bp is None:",
             f"        raise RuntimeError('Could not create slot {slot_name}')",
+            *no_power,
             f"    list_path = PKG + {q('/' + _slot_list_name(slot_name))}",
             "    if unreal.EditorAssetLibrary.does_asset_exist(list_path):",
             "        unreal.EditorAssetLibrary.delete_asset(list_path)",
@@ -8518,6 +8555,25 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    unreal.EditorLoadingAndSavingUtils.save_packages("
             "[slot_mesh.get_outermost(), slot_bp.get_outermost(), "
             "list_bp.get_outermost()], False)",
+        ]
+    for off in spec.get("off_slots") or []:
+        name, parent = str(off["name"]), str(off["parent"])
+        leaf = parent.rsplit("/", 1)[-1]
+        lines += [
+            f"    off_path = PKG + {q('/' + name)}",
+            "    if unreal.EditorAssetLibrary.does_asset_exist(off_path):",
+            "        unreal.EditorAssetLibrary.delete_asset(off_path)",
+            "    off_fac = unreal.BlueprintFactory()",
+            "    off_fac.set_editor_property('parent_class', "
+            f"unreal.load_object(None, {q(f'{parent}.{leaf}_C')}))",
+            f"    off_bp = at.create_asset({q(name)}, PKG, unreal.Blueprint, "
+            "off_fac)",
+            "    off_cdo = unreal.get_default_object(unreal.load_object("
+            f"None, off_path + {q(f'.{name}_C')}))",
+            "    off_cdo.set_editor_property('slotType', "
+            "unreal.SlotType.UNPOWERED)",
+            "    unreal.EditorLoadingAndSavingUtils.save_packages("
+            "[off_bp.get_outermost()], False)",
         ]
     lines += [
         "    fac = unreal.BlueprintFactory()",
@@ -9087,6 +9143,28 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
         pass
 
 
+def _item_slots(package: str, spec: dict) -> list[dict]:
+    """The slot files an item's base and IOs are made of, the base first.
+
+    ``game`` is the slot that carries power. Everything that no Board links
+    uses a version without.
+    """
+    linked = spec.get("power_links") or ()
+    connectors = _connector_slot_specs("", spec.get("connectors"),
+                                       spec.get("slot_types"))
+    own = {str(slot["slot_class"]): str(slot.get("id"))
+           for slot in spec.get("slot_types") or [] if slot.get("slot_class")}
+    wanted = [(ITEM_SIZES[_item_size(spec.get("size"))][2],
+               not connectors or POWER_BASE in linked)]
+    for _point, _rotation, io_id, io_type in connectors:
+        wanted.append((io_slot_class(io_type, spec.get("slot_types")),
+                       io_type == CABLE_PLUG or io_id in linked))
+    return [{"game": game, "drawn": own.get(game), "powered": powered,
+             "class": game if powered
+             else _off_slot_class(package, game, game in own)}
+            for game, powered in wanted]
+
+
 def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
                    root: str | Path | None = None) -> None:
     """Give a cooked item its model, the base it stands on and its cable plugs.
@@ -9134,7 +9212,8 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
             "name": "Model", "class": "/Script/Engine/StaticMeshComponent",
             "props": props}])
 
-    slots = [{"name": ITEM_BASE, "slot_class": ITEM_SIZES[size][2],
+    base, *made_of = _item_slots(package, spec)
+    slots = [{"name": ITEM_BASE, "slot_class": base["class"],
               "location": [0, 0, 0], "rotation": [0, 0, 180],
               "variable": True, "hidden": size == NO_SIZE}]
     slot_types = spec.get("slot_types") or []
@@ -9142,9 +9221,8 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
             _connector_slot_specs(
                 spec.get("mesh_source") or mesh, spec.get("connectors"),
                 slot_types)):
-        slot_class = io_slot_class(io_type, slot_types)
-        drawn = any(slot_class == slot.get("slot_class")
-                    for slot in slot_types)
+        slot_class = made_of[index]["class"]
+        drawn = made_of[index]["drawn"]
         slots.append({
             "name": _io_slot_name(io_id, index),
             "slot_class": slot_class,
@@ -9191,23 +9269,27 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         tile = temp_root / "badge.png"
         _badge_tile(tile, behind)
         spec = {**spec, "badge_source": tile.as_posix()}
-    used_types = {str(item[7]).strip().lower()
-                  for item in spec.get("connectors") or []
-                  if len(item) > 7 and isinstance(item[7], str)}
+    drawings = {str(entry.get("id")): entry
+                for entry in spec.get("slot_types") or []}
     slot_builds: list[dict] = []
     slot_entries: dict[str, dict] = {}
-    for entry in spec.get("slot_types") or []:
-        slot_id = str(entry.get("id") or "").strip()
-        if slot_id.lower() not in used_types:
+    off_slots: dict[str, str] = {}
+    for made in _item_slots(package, spec):
+        slot_name = made["class"].rsplit("/", 1)[-1]
+        if made["drawn"] is None:
+            if not made["powered"]:
+                off_slots[slot_name] = made["game"]
             continue
-        slot_name = _custom_slot_asset_name(slot_id)
+        if slot_name in slot_entries:
+            continue
+        entry = slot_entries[slot_name] = drawings[made["drawn"]]
         slot_mesh = temp_root / f"{slot_name}Mesh.obj"
         slot_mesh.write_text(slot_mesh_obj(entry), encoding="utf-8")
-        slot_builds.append({"name": slot_name,
+        slot_builds.append({"name": slot_name, "off": not made["powered"],
                             "mesh_source": slot_mesh.as_posix()})
-        slot_entries[slot_name] = entry
-    if slot_builds:
-        spec = {**spec, "slot_builds": slot_builds}
+    spec = {**spec, "slot_builds": slot_builds, "off_slots": [
+        {"name": name, "parent": KIT_STAND_INS.get(game, game)}
+        for name, game in off_slots.items()]}
     try:
         script.write_text(_kit_item_script(package, class_name, spec,
                                            result_file.as_posix()),
@@ -9228,6 +9310,7 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         slot_names = [name for build in slot_builds
                       for name in (build["name"], build["name"] + "Mesh",
                                    _slot_list_name(build["name"]))]
+        slot_names += off_slots
         cooked_root = _cook_kit_item(
             project, package, class_name,
             [str(entry.get("class_name") or entry.get("id") or "")
@@ -9238,6 +9321,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
         if not cooked:
             raise OSError("ModdingKit cooked no files for the custom item.")
 
+        for name, game in off_slots.items():
+            if game in KIT_STAND_INS:
+                _aoytrade_json("rename-refs", cooked_root / f"{name}.uasset",
+                               KIT_STAND_INS[game].rsplit("/", 1)[-1],
+                               game.rsplit("/", 1)[-1])
         _apply_item_look(cooked_root / f"{class_name}_IT.uasset", spec)
         _add_item_body(cooked_root / f"{class_name}_BP.uasset", package,
                        class_name, spec, root)
@@ -9298,6 +9386,7 @@ NODE_TITLES = {
     "setattr": "Change Attribute",
     "list_count": "Count Items",
     "list_item": "Item in List",
+    "board": "Board",
 }
 
 CHANGE_ATTRIBUTES = ("title", "description", "subtitle")
@@ -9448,6 +9537,80 @@ def _prompt_switch(choices: list) -> list:
                 together = both(together, test)
             earlier.append(negate(together))
     return ops
+
+
+# What a Board calls the slot its own item is sitting on.
+POWER_BASE = "base"
+BOARD_SMALLEST = 2
+
+
+def _item_ios(connectors) -> list[dict]:
+    """An item's IOs by number: [{"id", "type"}]."""
+    ios = []
+    for item in connectors or []:
+        try:
+            io_id = str(item[6]).strip() if len(item) > 6 else ""
+        except (TypeError, IndexError):
+            continue
+        if not io_id:
+            continue
+        io_type = (str(item[7]) if len(item) > 7
+                   and isinstance(item[7], str) else "")
+        if not io_type or io_type in ("take", "output"):
+            io_type = CABLE_PLUG
+        ios.append({"id": io_id, "type": io_type})
+    return ios
+
+
+def power_links(graph: dict | None, ios) -> set[str]:
+    """The IOs that carry power: what the Boards link, and IO nodes' plugs.
+
+    Everything else on an item is disconnected. An item is one point on the
+    game's power network, so all that is linked on it is one group.
+    """
+    nodes = (graph or {}).get("nodes") or []
+    types = {str(io["id"]): str(io.get("type") or CABLE_PLUG) for io in ios}
+    used = {io_id for io_id in (
+        str(node.get("io_id") or "").strip() for node in nodes
+        if node.get("kind") in ("io", "input_io", "output_io"))
+        if io_id in types and not _is_storage_io(types[io_id])}
+    groups: list[set[str]] = []
+    for node in nodes:
+        if node.get("kind") != "board":
+            continue
+        if str(node.get("board_type") or "power") != "power":
+            raise ValueError("Storage Boards don't work yet. Set the Board "
+                             "to Power.")
+        picks = [str(io_id or "").strip() for io_id in node.get("ios") or []]
+        if "" in picks:
+            raise ValueError("A Board has an empty box. Pick an IO in it, or "
+                             "press - to remove it.")
+        if len(picks) < BOARD_SMALLEST:
+            raise ValueError("A Board needs at least two IOs to link.")
+        for io_id in picks:
+            if picks.count(io_id) > 1:
+                raise ValueError("A Board has the same IO picked twice.")
+            if io_id != POWER_BASE and io_id not in types:
+                raise ValueError(
+                    f"A Board is set to IO {io_id}, but this item has no IO "
+                    "with that ID. Add one in the Model tab or pick a "
+                    "different IO.")
+        group = set(picks)
+        for other in [other for other in groups if other & group]:
+            groups.remove(other)
+            group |= other
+        groups.append(group)
+    if len(groups) > 1:
+        raise ValueError(
+            "An item can only have one group of linked power, so all of it "
+            "has to be on one Power Board.")
+    linked = groups[0] if groups else set()
+    alone = sorted(used - linked)
+    if linked and alone:
+        raise ValueError(
+            f"IO {alone[0]} is used by an IO node, so it shares this item's "
+            "power with the Board. Pick it on the Board too.")
+    return linked | used
 
 
 def logic_edges(graph: dict) -> list:
@@ -9995,6 +10158,14 @@ def compile_logic_graph(graph: dict, io_ids=None, io_types=None) -> dict:
             raise ValueError("The Timer node needs more than 0 seconds.")
         return {"const": value, "type": NUMBER_TYPE}
 
+    if validate_io:
+        power_links(graph, [{"id": io_id, "type": io_type}
+                            for io_id, io_type in known_ios.items()])
+    if nodes and all(node.get("kind") == "board" for node in nodes.values()):
+        # A Board is built into the item and has nothing to run.
+        return {"ops": [], "tick_ops": [], "prompt": None,
+                "switches_unsaved": [], "switches_on": []}
+
     for node in nodes.values():
         if node.get("kind") in ("setvar", "getvar"):
             variable_info(node)
@@ -10163,24 +10334,18 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
 
     ios = None
     io_slots: dict[str, str] = {}
+    cut: list[str] = []
     if connectors is not None:
-        ios = []
-        for item in connectors or []:
-            try:
-                io_id = str(item[6]).strip() if len(item) > 6 else ""
-            except (TypeError, IndexError):
-                continue
-            if not io_id:
-                continue
-            io_type = (str(item[7]) if len(item) > 7
-                       and isinstance(item[7], str) else "")
-            if not io_type or io_type in ("take", "output"):
-                io_type = CABLE_PLUG
-            ios.append({"id": io_id, "type": io_type})
+        ios = _item_ios(connectors)
+        kinds = {io["id"]: io["type"] for io in ios}
+        linked = power_links(graph, ios)
         for index, (_point, _rotation, io_id, _io_type) in enumerate(
                 _connector_slot_specs("", connectors)):
             if io_id:
                 io_slots[io_id] = _io_slot_name(io_id, index)
+            if (io_id not in linked and
+                    not _is_storage_io(kinds.get(io_id, CABLE_PLUG))):
+                cut.append(_io_slot_name(io_id, index))
     graph = graph or {}
     nodes = graph.get("nodes") or []
     body = (compile_logic_graph(graph, ios) if nodes
@@ -10200,6 +10365,14 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
                 "name": "ActorStreamingPowerNode",
                 "class": "/Script/Astro/ActorStreamingPowerNodeComponent",
                 "props": [],
+            })
+        if cut:
+            # How the game's Power Switch cuts its cables, but always cut.
+            component_spec["components"].append({
+                "name": "PowerCut", "variable": True,
+                "class": "/Script/Astro/InterruptPowerConnectionComponent",
+                "props": [{"name": "bConnectionInterrupted", "type": "bool",
+                           "value": True}],
             })
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                          encoding="utf-8") as handle:
@@ -10237,6 +10410,10 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
             data["io_slots"] = io_slots
         return with_file(data, "bp-add-function", name)
 
+    if cut:
+        # Before the item starts, which is when the part looks at its list.
+        with_file({"ops": [{"cut_power": "PowerCut", "slots": cut}]},
+                  "bp-add-function", "UserConstructionScript")
     if prompt:
         with_file(prompt, "bp-set-prompt")
     if not use_ops and not tick_ops:

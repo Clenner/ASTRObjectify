@@ -51,6 +51,8 @@ CATALOG = (
          "label": "Lock — hold this item in place, or let go again"},
         {"kind": "io",
          "label": "IO — give or take power, or move items in a slot"},
+        {"kind": "board",
+         "label": "Board — link IOs together, so power flows between them"},
         {"kind": "setvar",
          "label": "Set Variable — remember something for later"},
         {"kind": "setattr",
@@ -118,6 +120,7 @@ KINDS = {
     "cmp": ("Compare", ["a", "b"], ["value"], "#b9770e"),
     "io": ("IO", ["exec", "amount", "item", "number"],
            ["exec", "value", "list"], "#c76b1a"),
+    "board": ("Board", [], [], "#c76b1a"),
     "and": ("And", ["a", "b"], ["bool"], "#9b59b6"),
     "or": ("Or", ["a", "b"], ["bool"], "#9b59b6"),
     "not": ("Not", ["a"], ["bool"], "#9b59b6"),
@@ -165,6 +168,7 @@ PORT_LAYOUT = {
             ("consumed", "Power consumed", "number"),
             ("stored", "Power stored", "number"),
             ("list", "Items on it", "list")]),
+    "board": ([], []),
     "and": ([("a", "A", "bool"), ("b", "B", "bool")],
             [("bool", "Result (true/false)", "bool")]),
     "or": ([("a", "A", "bool"), ("b", "B", "bool")],
@@ -190,6 +194,7 @@ CONTROLS = {
     "bool": "bool",
     "cmp": "cmp",
     "io": "io",
+    "board": "board",
     "toggle": "toggle",
     "setvar": "variable",
     "getvar": "variable",
@@ -253,6 +258,14 @@ HELP = {
         "A storage slot (T1-T4 or one of your own slot types) "
         "adds, removes, modifies or replaces the items on it and gives the "
         "List of items on it."),
+    "board": (
+        "Board",
+        "Links IOs together, so power flows between all of them. Nothing on "
+        "an item is linked until a Board does it. Pick one IO in each box, "
+        "and press + or - for more or fewer boxes. 'What it sits on' is the "
+        "slot this item is placed on. It needs no wires. An item has one "
+        "power network, so put everything you want linked on one Board, "
+        "together with any cable plug an IO node uses."),
     "constant": (
         "Value",
         "A fixed value. Choose Number, true/false, Text, a Key or an Item "
@@ -600,6 +613,7 @@ class NodeItem(QGraphicsObject):
         " QPushButton { background:#101d38; color:#ffd166;"
         " border:1px solid #2b3f68; border-radius:5px; padding:2px 4px;"
         " font-size:12px; min-height:0; }"
+        " QPushButton:disabled { color:#4a5570; border-color:#1f2c49; }"
         " QComboBox::drop-down { border:none; width:18px; }"
         " QLabel { color:#cfd5e2; background:transparent; font-size:12px; }"
         " QCheckBox { color:#eef1f7; background:transparent; font-size:12px; }")
@@ -644,6 +658,8 @@ class NodeItem(QGraphicsObject):
         self.attr_combo = None
         self.attr_edit = None
         self.ios = []
+        self.board_picks = [""] * core.BOARD_SMALLEST
+        self.board_combos = []
         self.dialog = None
         self._hover = False
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
@@ -662,11 +678,13 @@ class NodeItem(QGraphicsObject):
         inputs, outputs = node_ports(kind, self.event_type)
 
         self.port_top = TITLE_H + 8.0
-        self.row_count = max(len(inputs), len(outputs), 1)
+        self.row_count = (0 if kind == "board" else
+                          max(len(inputs), len(outputs), 1))
         control_rows = {
             None: 0,
             "constant": 2,
             "io": 2,
+            "board": core.BOARD_SMALLEST + 2,
             "math": 1,
             "bool": 1,
             "cmp": 1,
@@ -797,6 +815,27 @@ class NodeItem(QGraphicsObject):
             self._io_action_proxy = self._add_control(
                 scene, self.action_combo, 10, self._row_y(1), w)
             self._show_io_type()
+        elif self.control == "board":
+            self.board_type_combo = NodeCombo()
+            self.board_type_combo.addItem("Power", "power")
+            self.board_type_combo.addItem("Storage (not yet)", "storage")
+            self.board_type_combo.model().item(1).setEnabled(False)
+            self.board_type_combo.setToolTip("What this Board links.")
+            self._add_control(scene, self.board_type_combo, 10,
+                              self._row_y(0), w)
+            self.fewer_button = QPushButton("−")
+            self.fewer_button.setToolTip("Remove the last box")
+            self.fewer_button.clicked.connect(
+                lambda: self._resize_board(len(self.board_picks) - 1))
+            self.more_button = QPushButton("+")
+            self.more_button.setToolTip("Add another box")
+            self.more_button.clicked.connect(
+                lambda: self._resize_board(len(self.board_picks) + 1))
+            half = (w - 6) / 2
+            self._board_buttons = [
+                self._add_control(scene, self.fewer_button, 10, 0, half),
+                self._add_control(scene, self.more_button, 16 + half, 0, half)]
+            self._resize_board(len(self.board_picks))
         elif self.control == "variable":
             self.name_edit = QLineEdit(self.var_name)
             self.name_edit.setPlaceholderText("Name, like Count or Ready")
@@ -852,6 +891,8 @@ class NodeItem(QGraphicsObject):
         """Tell Undo about control changes the player makes."""
         for proxy in self.proxies:
             widget = proxy.widget()
+            if widget in self.board_combos:
+                continue                # Those come and go, see _board_picked.
             if isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._edited)
             elif isinstance(widget, QCheckBox):
@@ -862,6 +903,68 @@ class NodeItem(QGraphicsObject):
                 widget.changed.connect(self._edited)
             elif isinstance(widget, QPushButton):
                 widget.clicked.connect(self._edited)
+
+    def _board_choices(self):
+        """Everything a Board can link: ([label, id], ...)."""
+        found = []
+        for io in self.ios:
+            io_id = str(io.get("id") or "").strip()
+            if io_id and io_id not in [known for _label, known in found]:
+                plug = io_type_info(io.get("type"))["kind"] == "power"
+                found.append((f"IO {io_id} ({'plug' if plug else 'slot'})",
+                              io_id))
+        return [*found, ("What it sits on", core.POWER_BASE)]
+
+    def _resize_board(self, count):
+        """Give a Board this many boxes, with the + and - below them."""
+        most = max(core.BOARD_SMALLEST, len(self._board_choices()),
+                   len(self.board_picks))
+        count = min(max(count, core.BOARD_SMALLEST), most)
+        self.board_picks = (self.board_picks + [""] * count)[:count]
+        while len(self.board_combos) > count:
+            proxy = self.board_combos.pop().graphicsProxyWidget()
+            self.proxies.remove(proxy)
+            proxy.scene().removeItem(proxy)
+            proxy.deleteLater()
+        while len(self.board_combos) < count:
+            combo = NodeCombo()
+            self._add_control(self.more_button.graphicsProxyWidget().scene(),
+                              combo, 10,
+                              self._row_y(1 + len(self.board_combos)),
+                              NODE_W - 20.0)
+            combo.currentIndexChanged.connect(self._board_picked)
+            self.board_combos.append(combo)
+        for proxy in self._board_buttons:
+            proxy.setY(self._row_y(1 + count))
+        self.prepareGeometryChange()
+        self.height = self._row_y(2 + count) + 4.0
+        self._fill_board()
+        self.update()
+
+    def _fill_board(self):
+        """List the IOs in every box, except what another box has."""
+        choices = self._board_choices()
+        for combo, pick in zip(self.board_combos, self.board_picks):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("Pick an IO...", "")
+            for label, io_id in choices:
+                combo.addItem(label, io_id)
+                taken = io_id != pick and io_id in self.board_picks
+                combo.model().item(combo.count() - 1).setEnabled(not taken)
+            if combo.findData(pick) < 0:
+                combo.addItem(f"IO {pick}  (not on this item)", pick)
+            combo.setCurrentIndex(combo.findData(pick))
+            combo.blockSignals(False)
+        count = len(self.board_picks)
+        self.fewer_button.setEnabled(count > core.BOARD_SMALLEST)
+        self.more_button.setEnabled(count < len(choices))
+
+    def _board_picked(self, *_args):
+        self.board_picks = [str(combo.currentData() or "")
+                            for combo in self.board_combos]
+        self._fill_board()
+        self._edited()
 
     def _variable_type_changed(self, *_args):
         if self.var_type_combo is None:
@@ -1029,6 +1132,8 @@ class NodeItem(QGraphicsObject):
     def set_ios(self, ios):
         """Refresh the IO dropdown with the item's current IO connectors."""
         self.ios = list(ios or [])
+        if self.board_combos:
+            self._fill_board()
         if self.io_combo is None:
             return
         current = str(self.io_combo.currentData() or "").strip()
@@ -1098,6 +1203,9 @@ class NodeItem(QGraphicsObject):
         if self.control == "toggle":
             return {"starts_on": bool(self.start_combo.currentData()),
                     "save_state": self.save_check.isChecked()}
+        if self.control == "board":
+            return {"board_type": str(self.board_type_combo.currentData()),
+                    "ios": list(self.board_picks)}
         if self.control == "io":
             if self.io_type().get("kind") == "storage":
                 return {"io_id": self.current_io_id(),
@@ -1166,6 +1274,12 @@ class NodeItem(QGraphicsObject):
         elif self.control == "toggle":
             self.start_combo.setCurrentIndex(1 if data.get("starts_on") else 0)
             self.save_check.setChecked(data.get("save_state") is not False)
+        elif self.control == "board":
+            self.board_type_combo.setCurrentIndex(max(
+                0, self.board_type_combo.findData(data.get("board_type"))))
+            self.board_picks = [str(io_id or "")
+                                for io_id in data.get("ios") or []]
+            self._resize_board(len(self.board_picks))
         elif self.control == "io":
             if "io_id" in data:
                 target = str(data.get("io_id") or "").strip()
@@ -1983,7 +2097,8 @@ class NodeGraphDialog(QDialog):
 
     def try_accept(self):
         graph = self.to_graph()
-        ios = None
+        ios = ([] if any(node["kind"] == "board" for node in graph["nodes"])
+               else None)
         if self.ios:
             ios = [{"id": str(io.get("id")), "type": str(io.get("type")
                                                         or "cable_plug")}

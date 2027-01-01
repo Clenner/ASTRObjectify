@@ -7039,6 +7039,95 @@ if (command == "bp-add-function")
         });
     }
 
+    // Hands the item's cable plugs to its InterruptPowerConnection part, in
+    // the same steps as the game's Power Switch does.
+    void CutPower(string part, string[] plugs)
+    {
+        const string list = "AOYCutPlugs";
+        var held = new List<UAssetAPI.Kismet.Bytecode.KismetExpression>();
+        for (int i = 0; i < plugs.Length; i++)
+        {
+            string member = "AOYCutPlug" + (char)('A' + i / 26)
+                + (char)('A' + i % 26);
+            EnsureSlotMember(member);
+            var read = new UAssetAPI.Kismet.Bytecode.Expressions
+                .EX_InstanceVariable { Variable = Pointer(classIndex, member) };
+            body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+            {
+                Value = Pointer(classIndex, member),
+                Variable = read,
+                Expression = CallOn(
+                    new UAssetAPI.Kismet.Bytecode.Expressions
+                        .EX_InstanceVariable
+                    {
+                        Variable = Pointer(classIndex, plugs[i]),
+                    }, "/Script/Astro", "ChildSlotComponent", "MakeReference"),
+            });
+            held.Add(read);
+        }
+        asset.AddNameReference(new FString(list));
+        if (classExport.LoadedProperties.All(p => p.Name.ToString() != list))
+        {
+            var one = (UAssetAPI.FieldTypes.FStructProperty)classExport
+                .LoadedProperties.First(
+                    p => p.Name.ToString() == "AOYCutPlugAA");
+            classExport.LoadedProperties = classExport.LoadedProperties.Append(
+                new UAssetAPI.FieldTypes.FArrayProperty
+                {
+                    SerializedType = new FName(asset, "ArrayProperty"),
+                    Name = new FName(asset, list),
+                    Flags = one.Flags,
+                    ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                    ElementSize = 16,
+                    PropertyFlags = one.PropertyFlags,
+                    RepNotifyFunc = new FName(asset, "None"),
+                    BlueprintReplicationCondition = UAssetAPI.FieldTypes
+                        .ELifetimeCondition.COND_None,
+                    Inner = new UAssetAPI.FieldTypes.FStructProperty
+                    {
+                        SerializedType = new FName(asset, "StructProperty"),
+                        Name = new FName(asset, list),
+                        Flags = EObjectFlags.RF_Public,
+                        ArrayDim = UAssetAPI.FieldTypes.EArrayDim.TArray,
+                        ElementSize = 16,
+                        PropertyFlags = EPropertyFlags.CPF_None,
+                        RepNotifyFunc = new FName(asset, "None"),
+                        BlueprintReplicationCondition = UAssetAPI.FieldTypes
+                            .ELifetimeCondition.COND_None,
+                        Struct = one.Struct,
+                    },
+                }).ToArray();
+        }
+        var all = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+        {
+            Variable = Pointer(classIndex, list),
+        };
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_SetArray
+        {
+            AssigningProperty = all,
+            Elements = held.ToArray(),
+        });
+        int owner = EnsureAssetImport(asset,
+            "/Script/Astro/InterruptPowerConnectionComponent", "Class",
+            "/Script/CoreUObject").Index;
+        var slots = Pointer(owner, "PowerSlots");
+        var target = new UAssetAPI.Kismet.Bytecode.Expressions
+            .EX_InstanceVariable { Variable = slots };
+        body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+        {
+            Value = slots,
+            Variable = new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+            {
+                ObjectExpression = new UAssetAPI.Kismet.Bytecode.Expressions
+                    .EX_InstanceVariable { Variable = Pointer(classIndex, part) },
+                Offset = (uint)SizeOf(asset, target),
+                RValuePointer = slots,
+                ContextExpression = target,
+            },
+            Expression = all,
+        });
+    }
+
     // ---- Power totals of the network a cable plug is joined to ----------
     int ReserveNetLabel()
     {
@@ -7618,6 +7707,10 @@ if (command == "bp-add-function")
                 });
                 jumps.Add((noManager, body.Count));
             }
+            else if (op.TryGetProperty("cut_power", out var cutPower))
+                CutPower(cutPower.GetString() ?? "",
+                    op.GetProperty("slots").EnumerateArray()
+                        .Select(s => s.GetString() ?? "").ToArray());
             else if (op.TryGetProperty("power_apply", out var powerApply))
                 ApplyPower(powerApply.GetProperty("both").GetBoolean(),
                     powerApply.GetProperty("keep").GetBoolean());
@@ -7778,6 +7871,14 @@ if (command == "bp-add-function")
         superFunctionRef = EnsureFunctionImport("/Script/Engine", "Actor",
             "ReceiveTick");
         functionFlags = EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_BlueprintEvent;
+    }
+    if (fnName == "UserConstructionScript")
+    {
+        superFunctionRef = EnsureFunctionImport("/Script/Engine", "Actor",
+            fnName);
+        functionFlags = EFunctionFlags.FUNC_Event | EFunctionFlags.FUNC_Public
+            | EFunctionFlags.FUNC_BlueprintCallable
             | EFunctionFlags.FUNC_BlueprintEvent;
     }
     if (returnedSlot != null)
@@ -8588,6 +8689,34 @@ if (command == "mesh-bounds")
         origin = Measure("Origin"), extent = Measure("BoxExtent"),
     }));
     return 0;
+}
+
+// Points everything in a file that uses one asset at another one like it.
+if (command == "rename-refs")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine(
+            "Usage: AOYTrade rename-refs <file.uasset> <OldName> <NewName>");
+        return 2;
+    }
+    var names = asset.GetNameMapIndexList();
+    int renamed = 0;
+    for (int i = 0; i < names.Count; i++)
+    {
+        string was = names[i].Value;
+        string leaf = was[(was.LastIndexOf('/') + 1)..];
+        string now = leaf == args[2] ? args[3]
+            : leaf == args[2] + "_C" ? args[3] + "_C"
+            : leaf == $"Default__{args[2]}_C" ? $"Default__{args[3]}_C" : leaf;
+        if (now == leaf) continue;
+        asset.SetNameReference(i, new FString(
+            was[..(was.Length - leaf.Length)] + now));
+        renamed++;
+    }
+    SaveAsset(asset, path);
+    Console.WriteLine($"{{\"renamed\":{renamed}}}");
+    return renamed > 0 ? 0 : 4;
 }
 
 // Lets an item's cable plugs carry power: tells the game to make a power node

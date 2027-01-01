@@ -956,8 +956,8 @@ class KitBuildTests(WorkspaceCase):
         slots = asked["bp-add-child-slots"]["slots"][1:]
         self.assertEqual(
             [slot["slot_class"] for slot in slots],
-            ["/Game/Slots/ChassisSlots/ChassisSlot",
-             "/Game/Slots/ChassisSlots/XLChassisSlot_Extended",
+            ["/Game/Mods/AOY/Mod/AOYOff_ChassisSlot",
+             "/Game/Mods/AOY/Mod/AOYOff_XLChassisSlot_Extended",
              "/Game/Slots/PowerSlot_StreamingCable"])
         self.assertTrue(all(slot.get("variable") for slot in slots))
 
@@ -971,9 +971,39 @@ class KitBuildTests(WorkspaceCase):
         slots = asked["bp-add-child-slots"]["slots"][1:]
         self.assertEqual(
             [slot["slot_class"] for slot in slots],
-            ["/Game/Slots/Any_Slot",
-             "/Game/Slots/ChassisSlots/ChassisSlot"])
+            ["/Game/Mods/AOY/Mod/AOYOff_Any_Slot",
+             "/Game/Mods/AOY/Mod/AOYOff_ChassisSlot"])
         self.assertEqual([slot["name"] for slot in slots], ["IO1", "IO2"])
+
+    def test_only_what_a_board_links_carries_power(self):
+        drawn = {"id": "9", "slot_class": "/Game/Mods/AOY/Mod/AOYSlot_9"}
+        spec = {**self.LOOK, "size": 2, "slot_types": [drawn], "connectors": [
+            [0, 0, 0, 0, 0, 0, "1", "t2"], [0, 0, 0, 0, 0, 0, "2", "9"]]}
+
+        def classes(linked):
+            asked = self.bodied({**spec, "power_links": linked})
+            return [slot["slot_class"].rsplit("/", 1)[-1]
+                    for slot in asked["bp-add-child-slots"]["slots"]]
+
+        self.assertEqual(classes([]), ["AOYOff_Chassis_BodySlot",
+                                       "AOYOff_ChassisSlot", "AOYSlot_9_Off"])
+        self.assertEqual(classes(["1", "2", "base"]),
+                         ["Chassis_BodySlot", "ChassisSlot", "AOYSlot_9"])
+        # Nothing to cut off on an item without IOs.
+        asked = self.bodied({**self.LOOK, "size": 2})
+        self.assertEqual(asked["bp-add-child-slots"]["slots"][0]["slot_class"],
+                         "/Game/Slots/ChassisSlots/Chassis_BodySlot")
+
+    def test_slots_without_power_are_made_from_the_games_own(self):
+        script = core._kit_item_script("/Game/Mods/AOY/Mod", "Lamp", {
+            "off_slots": [{"name": "AOYOff_ChassisSlot",
+                           "parent": "/Game/Slots/ChassisSlots/ChassisSlot"}],
+            "slot_builds": [{"name": "AOYSlot_9_Off", "off": True,
+                             "mesh_source": "C:/slot.obj"}]}, "result.json")
+        compile(script, "build_item.py", "exec")
+        self.assertIn("'/Game/Slots/ChassisSlots/ChassisSlot.ChassisSlot_C'",
+                      script)
+        self.assertEqual(script.count("unreal.SlotType.UNPOWERED"), 2)
 
     def test_a_custom_slot_type_uses_its_own_visual_slot_class(self):
         asked = self.bodied({
@@ -984,7 +1014,7 @@ class KitBuildTests(WorkspaceCase):
             "connectors": [[70, 0, 10, 0, 0, 0, "1", "twin_port"]]})
         slot = asked["bp-add-child-slots"]["slots"][1]
         self.assertEqual(slot["slot_class"],
-                         "/Game/Mods/AOY/Mod/AOYSlot_twin_port")
+                         "/Game/Mods/AOY/Mod/AOYSlot_twin_port_Off")
 
     def test_a_slot_build_adds_a_mesh_and_duplicates_the_game_slot(self):
         script = core._kit_item_script(
@@ -1184,7 +1214,7 @@ class KitBuildTests(WorkspaceCase):
     def test_each_slot_gets_the_list_of_items_it_refuses(self):
         folder = self.root / "slots"
         folder.mkdir()
-        for name in ("AOYSlot_1List", "AOYSlot_2List"):
+        for name in ("AOYSlot_1List", "AOYSlot_2List", "AOYSlot_2_OffList"):
             (folder / f"{name}.uasset").write_bytes(b"x")
         plan = {"items": [
             {"it_ref": "/Game/M/Rock_IT", "size": core.NO_SIZE,
@@ -1204,7 +1234,17 @@ class KitBuildTests(WorkspaceCase):
                     {"id": "1"}, {"id": "2"}, {"id": "3"}]):
             core.refresh_slot_lists(self.root, plan, self.root)
         self.assertEqual(told, {"AOYSlot_1List": ["/Game/M/Lamp_IT"],
-                                "AOYSlot_2List": ["/Game/M/Rock_IT"]})
+                                "AOYSlot_2List": ["/Game/M/Rock_IT"],
+                                "AOYSlot_2_OffList": ["/Game/M/Rock_IT"]})
+
+    def test_everything_a_slot_is_built_from_is_known(self):
+        made = core.slot_part_names([{"id": "1"}], [
+            "AOYSlot_1", "AOYSlot_1Mesh", "AOYSlot_1List", "AOYSlot_1_Off",
+            "AOYSlot_1_OffMesh", "AOYSlot_1_OffList", "AOYOff_ChassisSlot",
+            "Lamp", "AOYSlot_7"])
+        self.assertNotIn("Lamp", made)
+        self.assertNotIn("AOYSlot_7", made)
+        self.assertEqual(len(made), 7)
 
     def test_an_item_without_a_size_fits_slots_of_any_size(self):
         pair = {"slotlets": [[1, 1], [7, 1]],
@@ -1465,6 +1505,60 @@ def node(node_id, kind, **data):
 
 def wire(source, port, target, target_port):
     return {"from": [source, port], "to": [target, target_port]}
+
+
+class BoardTests(unittest.TestCase):
+    """A Board links IOs; everything it doesn't link has no power."""
+    IOS = [{"id": "1", "type": "cable_plug"}, {"id": "2", "type": "t2"},
+           {"id": "3", "type": "cable_plug"}, {"id": "4", "type": "9"}]
+
+    def links(self, *boards, nodes=(), **more):
+        made = [{"id": n, "kind": "board", "ios": ios, **more}
+                for n, ios in enumerate(boards, 50)]
+        graph = {"nodes": [*nodes, *made], "edges": []}
+        found = core.power_links(graph, self.IOS)
+        core.compile_logic_graph(graph, self.IOS)
+        return found
+
+    def test_nothing_is_linked_without_a_board(self):
+        self.assertEqual(core.power_links(None, self.IOS), set())
+
+    def test_a_board_links_plugs_slots_and_what_the_item_sits_on(self):
+        self.assertEqual(self.links(["1", "2", "4", "base"]),
+                         {"1", "2", "4", "base"})
+
+    def test_an_io_node_keeps_its_plug_but_gives_a_slot_no_power(self):
+        nodes = [{"id": 1, "kind": "event", "event": "use"},
+                 {"id": 2, "kind": "io", "io_id": "1"},
+                 {"id": 3, "kind": "io", "io_id": "2"}]
+        self.assertEqual(
+            core.power_links({"nodes": nodes, "edges": []}, self.IOS), {"1"})
+
+    def test_boards_that_share_an_io_are_one_group(self):
+        self.assertEqual(self.links(["1", "2"], ["2", "3"]), {"1", "2", "3"})
+
+    def test_an_item_only_has_one_group_of_power(self):
+        with self.assertRaisesRegex(ValueError, "one Power Board"):
+            self.links(["1", "2"], ["3", "4"])
+        with self.assertRaisesRegex(ValueError, "IO 1 .*IO node"):
+            self.links(["2", "3"], nodes=[
+                {"id": 1, "kind": "event", "event": "use"},
+                {"id": 2, "kind": "io", "io_id": "1"}])
+
+    def test_a_board_says_what_is_wrong_with_it(self):
+        for ios, words in ((["1", ""], "empty"), (["1"], "two"),
+                           (["1", "1"], "twice"), (["1", "8"], "IO 8")):
+            with self.subTest(words), self.assertRaisesRegex(ValueError, words):
+                self.links(ios)
+        with self.assertRaisesRegex(ValueError, "Storage"):
+            self.links(["1", "2"], board_type="storage")
+
+    def test_a_board_needs_no_event(self):
+        made = core.compile_logic_graph({"nodes": [
+            {"id": 1, "kind": "board", "ios": ["1", "2"]}], "edges": []},
+            self.IOS)
+        self.assertEqual((made["ops"], made["tick_ops"], made["prompt"]),
+                         ([], [], None))
 
 
 class LogicGraphTests(unittest.TestCase):
@@ -2857,12 +2951,18 @@ class SlotTypeTests(WorkspaceCase):
                                   side_effect=lambda ws, rel, root=None:
                                   workspace / rel):
             spec = core._kit_spec_from_changes(
-                {"connectors": [[70, 0, 10, 0, 0, 0, "1", "1"]]}, "Lamp")
+                {"connectors": [[70, 0, 10, 0, 0, 0, "1", "1"],
+                                [70, 0, 10, 0, 0, 0, "2", "1"],
+                                [70, 0, 10, 0, 0, 0, "3", "cable_plug"]],
+                 "logic": {"nodes": [{"id": 1, "kind": "board",
+                                      "ios": ["1", "3"]}], "edges": []}},
+                "Lamp")
             spec["slot_types"] = core._slot_types_for_workspace(
                 workspace, self.root)
             core.build_kit_item(workspace, "Lamp", spec, self.root)
-        self.assertEqual(seen["AOYSlot_1"]["fits"]["t2"],
-                         [[[1, 1], [7, 1]]])
+        # One with power for IO 1, and one without for IO 2.
+        for name in ("AOYSlot_1", "AOYSlot_1_Off"):
+            self.assertEqual(seen[name]["fits"]["t2"], [[[1, 1], [7, 1]]])
 
 
 class CondenserPlanetTests(WorkspaceCase):

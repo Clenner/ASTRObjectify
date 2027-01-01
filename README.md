@@ -95,7 +95,9 @@
   item in place, and lets go the next time), **Set Variable**
   and **Get Variable** (remember a number or true/false under a name you type
   and read it back anywhere in the logic), **Change Attribute** (swap the item's
-  title, description or subtitle for words you type while the game is running), **If** (passes
+  title, description or subtitle for words you type while the game is running), **Board** (links
+  the IOs you pick, and the slot the item sits on, so power flows between them; anything not
+  linked stays disconnected), **If** (passes
   on its **True** or its **False** input, whichever its true/false says; works
   for values, white arrows and the On Use text), **Compare**,
   **Math**, **Logic** (AND/OR/XOR/NOT), **Value** (number, text, key,

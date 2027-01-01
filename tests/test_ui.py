@@ -48,9 +48,9 @@ class FeatureEditorTests(unittest.TestCase):
     def test_palette_stays_small_with_one_logic_node(self):
         entries = [e for _group, group in nodegraph.CATALOG for e in group]
         kinds = [e["kind"] for e in entries]
-        self.assertEqual(len(entries), 17)
+        self.assertEqual(len(entries), 18)
         self.assertEqual([len(group) for _title, group in nodegraph.CATALOG],
-                         [3, 7, 7])
+                         [3, 8, 7])
         self.assertEqual(kinds.count("bool"), 1)
         self.assertEqual(kinds.count("setvar"), 1)
         self.assertEqual(kinds.count("getvar"), 1)
@@ -864,6 +864,68 @@ class LogicEditorTests(unittest.TestCase):
         self.assertEqual(outputs["consumed"].label, "Power consumed")
         self.assertEqual(outputs["stored"].label, "Power stored")
         self.assertEqual(io.pin_kind(outputs["generated"]), "number")
+
+    def board(self, ids=("1", "2", "3")):
+        editor = self.make(ios=[{"id": n, "type": "cable_plug"} for n in ids])
+        return editor, editor.add_node_at("board", QPointF(0, 0))
+
+    def test_a_board_grows_and_shrinks_with_its_buttons(self):
+        editor, board = self.board()
+        self.assertEqual(board.ports, [])
+        self.assertEqual(len(board.board_combos), 2)
+        self.assertFalse(board.fewer_button.isEnabled())
+        height = board.height
+        board.more_button.click()
+        board.more_button.click()
+        # Three IOs and the slot the item sits on is all there is to link.
+        self.assertEqual(len(board.board_combos), 4)
+        self.assertFalse(board.more_button.isEnabled())
+        self.assertGreater(board.height, height)
+        board.fewer_button.click()
+        self.assertEqual(len(board.board_combos), 3)
+        editor.undo()
+        again = next(n for n in editor._nodes.values() if n.kind == "board")
+        self.assertEqual(len(again.board_combos), 4)
+
+    def test_a_board_offers_every_io_and_never_the_same_one_twice(self):
+        _editor, board = self.board()
+        first, second = board.board_combos
+        offered = [first.itemData(n) for n in range(first.count())]
+        self.assertEqual(offered, ["", "1", "2", "3", "base"])
+        first.setCurrentIndex(first.findData("2"))
+        self.assertFalse(
+            second.model().item(second.findData("2")).isEnabled())
+        first.setCurrentIndex(first.findData("3"))
+        self.assertTrue(second.model().item(second.findData("2")).isEnabled())
+
+    def test_a_board_is_for_power_and_storage_is_grayed_out(self):
+        _editor, board = self.board()
+        kinds = board.board_type_combo
+        self.assertEqual(kinds.currentData(), "power")
+        self.assertFalse(
+            kinds.model().item(kinds.findData("storage")).isEnabled())
+
+    def test_a_board_is_saved_and_opened_again(self):
+        editor, board = self.board()
+        for combo, io_id in zip(board.board_combos, ("3", "base")):
+            combo.setCurrentIndex(combo.findData(io_id))
+        graph = editor.to_graph()
+        saved = next(n for n in graph["nodes"] if n["kind"] == "board")
+        self.assertEqual((saved["board_type"], saved["ios"]),
+                         ("power", ["3", "base"]))
+        editor.load_graph(graph)
+        self.assertEqual(editor.to_graph(), graph)
+        # An IO that was removed is still named, so it can be found.
+        editor.set_ios([{"id": "1", "type": "t2"}])
+        board = next(n for n in editor._nodes.values() if n.kind == "board")
+        self.assertIn("not on this item", board.board_combos[0].currentText())
+        self.assertEqual(editor.to_graph(), graph)
+
+    def test_an_unfinished_board_says_so_even_without_ios(self):
+        for ids in ((), ("1", "2")):
+            editor, _board = self.board(ids)
+            editor.try_accept()
+            self.assertIn("Board", editor.status.text())
 
     def test_box_selecting_nodes_with_the_mouse(self):
         editor = self.make()
