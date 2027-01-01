@@ -1278,6 +1278,24 @@ class KitBuildTests(WorkspaceCase):
         self.assertIn("fit_model(*bounds, 2)", script)
         self.assertIn("'IsUnslottable', True", script)
 
+    def test_a_game_model_is_as_big_as_the_real_thing(self):
+        picture = "/Game/Icons/Catalog_Icon_Thing/Catalog_Icon_Thing"
+        with mock.patch.object(core, "_blueprint_components") as read:
+            read.return_value = ({}, [{"SlotTemplate":
+                                       "/Game/Slots/LargeChassis_BodySlot"}])
+            self.assertEqual(core.real_model_size(picture, "/Game/A"), 3)
+            read.return_value = ({"Base": {"ChildSlotClass":
+                                 "/Game/Slots/Chassis_BodySlot"}}, [])
+            self.assertEqual(core.real_model_size(picture, "/Game/A"), 2)
+            read.side_effect = OSError
+            self.assertEqual(core.real_model_size(
+                picture, "/Game/A", "Large Shredder"), 3)
+        self.assertEqual(core.real_model_size(picture + "_T2"), 2)
+        self.assertEqual(core.real_model_size(picture), 1)
+        # Only the catalog's own pictures are made bigger than they are.
+        self.assertEqual(core.real_model_size("/Game/Models/Rock/Rock"),
+                         core.NO_SIZE)
+
     def test_items_from_before_model_size_keep_a_sensible_one(self):
         self.assertEqual(core.model_size({"size": 3}), 3)
         self.assertEqual(core.model_size({"size": core.NO_SIZE}), core.NO_SIZE)

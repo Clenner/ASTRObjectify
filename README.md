@@ -75,8 +75,7 @@
   by picture from the game, or use your own FBX/OBJ and PNG, and copy the
   details of a game item as a starting point. **Which slot size does it
   fit?** (T1 to T4, or **None** for only your own slots) gives the item the
-  matching base, and **How big does it look?** sets the size of the model on
-  its own; each of your own slot types gets a checkbox for
+  matching base and never changes how big it looks; each of your own slot types gets a checkbox for
   whether the item fits there; **Can be picked up** decides if the cursor can
   grab it. Each custom item gets its own workspace tile, and
   it is added to the game's item lists through the mod loader's integrator.

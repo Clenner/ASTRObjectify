@@ -8933,9 +8933,41 @@ def _mesh_sockets(mesh: str, root=None) -> dict:
             for part in parts.values() if "SocketName" in part}
 
 
+def real_model_size(mesh: str, actor: str = "", name: str = "",
+                    root=None) -> int:
+    """How big a model picked from the game has to look, like ``model_size``.
+
+    The catalog's models are only for its pictures and are all about as big as
+    each other, so the size comes from the item itself. Others are as big as
+    they are made.
+    """
+    if not re.search(r"/catalog(ue)?_icon", mesh, re.IGNORECASE):
+        return NO_SIZE
+    if actor:
+        try:
+            components, slots = _blueprint_components(actor, root)
+        except (OSError, ValueError):
+            components, slots = {}, []
+        bases = [str(slot.get("SlotTemplate") or "") for slot in slots] + [
+            str(part.get("ChildSlotClass") or "")
+            for part in components.values()]
+        for base in bases:
+            size = _BODY_SIZES.get(base.rpartition("/")[2])
+            if size:
+                return size
+    named = model_size({"size": NO_SIZE, "catalog_mesh": mesh})
+    if named != NO_SIZE:
+        return named
+    return next((size for words, size in (
+        (r"extra large|xl", 4), ("large", 3), ("medium", 2))
+        if re.match(rf"({words})\b", name, re.IGNORECASE)), 1)
+
+
 def game_item_model(actor_ref: str, root=None) -> dict | None:
     """The model a game item has in the world, with its slots as IOs.
 
+    ``powered`` names the IOs that share power in the game, and the base of an
+    item that sits in a slot.
     Only for items that are one solid model with slots in it, like platforms
     and storages: ``None`` for all others. Catalog models lean to the side, as
     they are only for the catalog's picture, so their slots can't be used.
@@ -8982,17 +9014,18 @@ def game_item_model(actor_ref: str, root=None) -> dict | None:
             if kind in _SLOT_KINDS and where in ("Socket", "SceneComponent"):
                 found.append((_SLOT_KINDS[kind], at(
                     slot.get("TargetName"), slot.get("SocketName")
-                    if where == "Socket" else None)))
+                    if where == "Socket" else None), kind != "ResourceSlot"))
         for name, part in components.items():
             kind = str(part.get("ChildSlotClass") or "").rpartition("/")[2]
             size = _BODY_SIZES.get(kind, size)
             if kind in _SLOT_KINDS and "body" not in name.casefold():
-                found.append((_SLOT_KINDS[kind], place(name)))
+                found.append((_SLOT_KINDS[kind], place(name),
+                              kind != "ResourceSlot"))
     except KeyError:
         return None
     # Slots that are made tiny are hidden ones.
-    found = [(kind, where) for kind, where in found
-             if np.linalg.norm(where[:3, :3], axis=0).min() > 1e-3]
+    found = [entry for entry in found
+             if np.linalg.norm(entry[1][:3, :3], axis=0).min() > 1e-3]
     if not found:
         return None
     mesh = components[main]["StaticMesh"]
@@ -9008,15 +9041,17 @@ def game_item_model(actor_ref: str, root=None) -> dict | None:
     found.sort(key=lambda entry: entry[0] == CABLE_PLUG)
     back = np.linalg.inv(place(main))
     connectors = []
-    for number, (kind, where) in enumerate(found, 1):
+    for number, (kind, where, _power) in enumerate(found, 1):
         here = back @ where
         turn = here[:3, :3] / np.linalg.norm(here[:3, :3], axis=0)
         connectors.append(
             [round(float(v), 4) + 0.0 for v in (*here[:3, 3],
                                                 *rotation_angles(turn))]
             + [str(number), kind])
+    powered = [str(number) for number, entry in enumerate(found, 1)
+               if entry[2]] + ([POWER_BASE] if size != NO_SIZE else [])
     return {"mesh": mesh, "size": size,
-            "connectors": connectors}
+            "connectors": connectors, "powered": powered}
 
 
 def slot_triangles(io_type: str, slot_types=None, root=None):

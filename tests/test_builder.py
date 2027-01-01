@@ -21,6 +21,7 @@ import core  # noqa: E402
 import interface  # noqa: E402
 import itembuilder  # noqa: E402
 import loading  # noqa: E402
+import nodegraph  # noqa: E402
 import theme  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -186,7 +187,8 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(window.changes()["catalog_mesh"], ROCKET)
 
     PLATFORM = {"mesh": "/Game/Models/P/P", "size": core.NO_SIZE,
-                "connectors": [[0, 0, 160, 0, 90, 0, "1", "t3"]]}
+                "connectors": [[0, 0, 160, 0, 90, 0, "1", "t3"]],
+                "powered": ["1"]}
 
     def picked(self, window, found):
         with mock.patch.object(core, "game_item_model",
@@ -377,14 +379,44 @@ class BuilderTests(unittest.TestCase):
                       for picture in pictures]
             self.assertLess(bright[1], bright[0] - 40)
 
-    def test_size_and_model_size_are_separate_choices(self):
+    def test_a_platform_comes_with_a_board_like_in_the_game(self):
         window = self.make()
-        self.assertEqual(window.changes()["model_size"], 1)
+        plugs = [[0, 0, 9, 0, 0, 0, n, "cable_plug"] for n in ("2", "3")]
+        self.picked(window, {**self.PLATFORM, "connectors": [
+            *self.PLATFORM["connectors"], *plugs], "powered": ["1", "2", "3"]})
+        changes = window.changes()
+        board, = changes["logic"]["nodes"]
+        self.assertEqual((board["kind"], board["ios"]),
+                         ("board", ["1", "2", "3"]))
+        self.assertEqual(core.power_links(
+            changes["logic"], core._item_ios(changes["connectors"])),
+            {"1", "2", "3"})
+        # Opening and saving it changes nothing, so it leaves with the slots.
+        editor = nodegraph.NodeGraphDialog(
+            changes["logic"], ios=core._item_ios(changes["connectors"]))
+        self.assertEqual(editor.to_graph(), changes["logic"])
+        window.use_model(ROCKET)
+        self.assertFalse(window.changes()["logic"])
+
+    def test_logic_of_your_own_is_kept_when_a_platform_is_picked(self):
+        window = self.make()
+        window.logic = mine = {"nodes": [
+            {"id": 1, "kind": "event", "event": "use"}], "edges": []}
+        self.picked(window, {**self.PLATFORM, "powered": ["1", "base"]})
+        self.assertEqual(window.logic["nodes"][0], mine["nodes"][0])
+        self.assertEqual(window.logic["nodes"][1]["ios"], ["1", "base"])
+        window.use_model(ROCKET)
+        self.assertEqual(window.logic, mine)
+
+    def test_nobody_is_asked_how_big_an_item_looks(self):
+        window = self.make()
+        self.assertFalse(hasattr(window, "model_box"))
+        self.assertNotIn("How big does it look?", list(self.words(window)))
         window.size_box.setCurrentIndex(window.size_box.findData(3))
         self.assertEqual(window.changes()["model_size"], 1)
-        window.model_box.setCurrentIndex(window.model_box.findData(4))
-        changes = window.changes()
-        self.assertEqual((changes["size"], changes["model_size"]), (3, 4))
+        # A model of your own is as big as you made it.
+        window.use_model_file("C:/lamp.obj")
+        self.assertEqual(window.changes()["model_size"], core.NO_SIZE)
         again = self.make({"id": "AOY_Lamp", "class_name": "AOY_Lamp",
                            "size": 3, "model_size": 4}, {"name_text": "Lamp"})
         self.assertEqual(again.changes()["model_size"], 4)

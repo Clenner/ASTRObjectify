@@ -805,6 +805,7 @@ class ModelSlotTests(unittest.TestCase):
 
     def test_a_model_squashed_by_its_size_keeps_its_own(self):
         found = core.game_item_model(self.ACTORS["Tall Storage"])
+        self.assertTrue(found["powered"])
         self.assertEqual(found["size"], core.NO_SIZE)
         found = core.game_item_model(self.ACTORS["Medium Print Filter"])
         self.assertEqual(found["size"], 2)

@@ -340,7 +340,11 @@ class ItemBuilder(QDialog):
         self.picked = ""
         self.finding = False
         self._brought: list = []
+        self._board = None              # The number of the Board it brought.
         self._size_before = None
+        # How big the model looks. Worked out, as the game's catalog models
+        # are far bigger than the real things.
+        self.model_size = 1
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -491,18 +495,6 @@ class ItemBuilder(QDialog):
         self.tiny.setEnabled(False)
         form.addWidget(self.tiny)
 
-        heading("How big does it look?")
-        self.model_box = QComboBox()
-        self.model_box.addItem("As big as the model is made", core.NO_SIZE)
-        for number, words in enumerate(SIZES, 1):
-            self.model_box.addItem(words, number)
-        self.model_box.setSizeAdjustPolicy(
-            QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.model_box.setMinimumContentsLength(12)
-        self.model_box.setCurrentIndex(self.model_box.findData(1))
-        self.model_box.setToolTip("How big the item is in the game. It doesn't "
-                                  "change which slots it fits in.")
-        form.addWidget(self.model_box)
         self.movable = QCheckBox("Can be picked up")
         self.movable.setToolTip("Turn this off for an item that can't be "
                                 "grabbed with the cursor.")
@@ -711,8 +703,7 @@ class ItemBuilder(QDialog):
         # T0 is not a choice any more, so those items open as the smallest.
         self.size_box.setCurrentIndex(self.size_box.findData(
             core._item_size(entry.get("size")) or 1))
-        self.model_box.setCurrentIndex(self.model_box.findData(
-            core.model_size(entry) or 1))
+        self.model_size = core.model_size(entry) or 1
         self._blocked = set(core._blocked_slots(entry.get("blocked_slots")))
         if core._item_size(entry.get("size")) == core.NO_SIZE:
             refused = core.refused_slots(entry, self._slot_types)
@@ -800,31 +791,37 @@ class ItemBuilder(QDialog):
         self.show_model()
 
     def _find_slots(self, path: str, actor: str) -> None:
-        """Look for the slots the game puts on this model."""
+        """Look up how big this model is, and the slots the game puts on it."""
         self.finding = False
-        actor = actor or next(
-            (str(item.get("pickup_actor") or "")
-             for item in self._data.get("items") or []
-             if item.get("catalog_mesh") == path and not item.get("custom")
-             and item.get("pickup_actor")), "")
-        if not actor or self.connectors or self.paint:
+        item = next((item for item in self._data.get("items") or []
+                     if item.get("catalog_mesh") == path
+                     and not item.get("custom")
+                     and item.get("pickup_actor")), {})
+        actor = actor or str(item.get("pickup_actor") or "")
+        name = _item_name(item) if item else ""
+        self.model_size = core.real_model_size(path, name=name)
+        if not actor:
             return
+        bare = not self.connectors and not self.paint
         self.finding = self._search = object()
 
         def done(found, search=self._search) -> None:
             if search is not self.finding:
                 return                  # Another model was picked meanwhile.
             self.finding = False
-            if found:
-                self._bring_slots(found)
+            size, model = found or (self.model_size, None)
+            self.model_size = size
+            if model:
+                self._bring_slots(model)
             self._show_choices()
 
         def look():
-            found = core.game_item_model(actor)
+            size = core.real_model_size(path, actor, name)
+            found = core.game_item_model(actor) if bare else None
             for kind in {point[7] for point in (found or {}).get(
                     "connectors", ())}:
                 core.slot_triangles(kind)       # Ready for the model window.
-            return found
+            return size, found
 
         loading.later(self, look, done,
                       lambda _error, s=self._search: done(None, s))
@@ -833,25 +830,49 @@ class ItemBuilder(QDialog):
         self.mesh = found["mesh"]
         self.connectors = [list(point) for point in found["connectors"]]
         self._brought = [list(point) for point in self.connectors]
-        self._size_before = (self.size_box.currentIndex(),
-                             self.model_box.currentIndex())
+        self._size_before = self.size_box.currentIndex()
         self.size_box.setCurrentIndex(self.size_box.findData(found["size"]))
         # The slots only line up while the model is as big as it is made.
-        self.model_box.setCurrentIndex(self.model_box.findData(core.NO_SIZE))
+        self.model_size = core.NO_SIZE
+        self._bring_board(found.get("powered") or [])
         self.show_model()
+
+    def _bring_board(self, powered: list) -> None:
+        """Link what the game links on this model, with a Board to change it."""
+        if len(powered) < core.BOARD_SMALLEST:
+            return
+        graph = self.logic or {"nodes": [], "edges": []}
+        nodes = graph["nodes"]
+        if any(node.get("kind") == "board" for node in nodes):
+            return                      # An item has only one power network.
+        self._board = max((int(node["id"]) for node in nodes), default=0) + 1
+        self.logic = {**graph, "nodes": [*nodes, {
+            "id": self._board, "kind": "board",
+            "x": max((float(node.get("x") or 0) + 300 for node in nodes),
+                     default=0.0), "y": 0.0,
+            "board_type": "power", "ios": list(powered)}]}
+
+    def _forget_board(self) -> None:
+        """Take the Board away again with the slots it links."""
+        if self._board is not None and self.logic:
+            nodes = [node for node in self.logic["nodes"]
+                     if (node["id"], node["kind"]) != (self._board, "board")]
+            self.logic = {**self.logic, "nodes": nodes} if nodes else None
+        self._board = None
 
     def _forget_slots(self) -> None:
         """Take away the slots a model brought, if nobody changed them."""
         if self._brought and self.connectors == self._brought \
                 and not self.paint:
             self.connectors = []
-            self.size_box.setCurrentIndex(self._size_before[0])
-            self.model_box.setCurrentIndex(self._size_before[1])
+            self.size_box.setCurrentIndex(self._size_before)
+            self._forget_board()
         self._brought = []
 
     def use_model_file(self, path: str) -> None:
         if self._model_changes(path != self.mesh_file):
             self.mesh, self.mesh_file, self.picked = "", path, ""
+            self.model_size = core.NO_SIZE
             self.finding = False
         self._show_choices()
         self.show_model()
@@ -868,6 +889,7 @@ class ItemBuilder(QDialog):
             if answer != QMessageBox.Yes:
                 return False
             self.paint, self.connectors = [], []
+            self._forget_board()
         return True
 
     def use_surface_file(self, path: str) -> None:
@@ -999,7 +1021,7 @@ class ItemBuilder(QDialog):
         editor = features.FeaturesDialog(
             self.mesh_file or self.mesh, self.logic, self,
             connectors=self.connectors, paint=self.paint,
-            size=self.model_box.currentData(), slot_types=self._slot_types,
+            size=self.model_size, slot_types=self._slot_types,
             items=self._items)
         if editor.exec() == QDialog.Accepted:
             self.logic = getattr(editor, "graph", None)
@@ -1016,7 +1038,7 @@ class ItemBuilder(QDialog):
             "description": self.description.toPlainText().strip(),
             "tooltip_subtitle": self.subtitle.text().strip(),
             "size": self.size_box.currentData(),
-            "model_size": self.model_box.currentData(),
+            "model_size": self.model_size,
             "movable": self.movable.isChecked(),
             "blocked_slots": sorted(self._blocked & set(self.slot_checks)),
             "allowed_slots": sorted(self._allowed & set(self.slot_checks)),
