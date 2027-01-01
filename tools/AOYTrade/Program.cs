@@ -6057,6 +6057,24 @@ if (command == "bp-add-components")
             && (componentNativeEl.ValueKind == System.Text.Json.JsonValueKind.True
                 || componentNativeEl.ValueKind == System.Text.Json.JsonValueKind.False))
             componentParentNative = componentNativeEl.GetBoolean();
+        // A part that sits inside another added part, like a small spot
+        // inside a bigger one.
+        NormalExport? holder = null;
+        if (componentEl.TryGetProperty("inside", out var insideEl)
+            && insideEl.ValueKind == System.Text.Json.JsonValueKind.String)
+        {
+            string inside = insideEl.GetString() ?? "";
+            holder = asset.Exports.OfType<NormalExport>().FirstOrDefault(e =>
+                e.Data != null && e.Data.OfType<NamePropertyData>().Any(p =>
+                    p.Name.ToString() == "InternalVariableName"
+                    && p.Value.ToString() == inside));
+            if (holder == null)
+            {
+                Console.Error.WriteLine($"No part named {inside}.");
+                return 4;
+            }
+            componentParent = "";
+        }
         if (componentParent.Length > 0)
             asset.AddNameReference(new FString(componentParent));
         string baseName = System.Text.RegularExpressions.Regex.Replace(
@@ -6194,7 +6212,14 @@ if (command == "bp-add-components")
             new FPackageIndex(nodeIndex));
         rootNodes ??= GetOrAddObjectArray(asset, scs, "RootNodes");
         allNodes ??= GetOrAddObjectArray(asset, scs, "AllNodes");
-        rootNodes.Value = rootNodes.Value
+        var siblings = rootNodes;
+        if (holder != null)
+        {
+            siblings = GetOrAddObjectArray(asset, holder, "ChildNodes");
+            AddPreloadDep(holder.CreateBeforeSerializationDependencies,
+                new FPackageIndex(nodeIndex));
+        }
+        siblings.Value = siblings.Value
             .Append(new ObjectPropertyData(new FName(asset, "None"))
             {
                 Value = new FPackageIndex(nodeIndex),

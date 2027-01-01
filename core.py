@@ -5989,7 +5989,7 @@ def slot_fit_plan(entry: dict | None) -> dict | None:
                 if point is None:
                     leaf_names.append(None)
                     continue
-                name = f"AOYPos{len(components) + 1}"
+                name = f"Subslot{len(components) + 1}"
                 x, y = _slot_world(point, middle)
                 components.append({"name": name,
                                    "location": [x, y, SLOT_PAD_TOP]})
@@ -6002,7 +6002,7 @@ def slot_fit_plan(entry: dict | None) -> dict | None:
             node.slots = leaf_names
             node.subs = []
             if not is_root and node.point is not None:
-                name = f"AOYPos{len(components) + 1}"
+                name = f"Subslot{len(components) + 1}"
                 components.append({"name": name, "location": [
                     node.point[0], node.point[1], SLOT_PAD_TOP]})
                 node.comp = name
@@ -6017,7 +6017,7 @@ def slot_fit_plan(entry: dict | None) -> dict | None:
                        sum(p[1] for p in real) / len(real))
                       if real else None)
         if not is_root and node.point is not None:
-            name = f"AOYPos{len(components) + 1}"
+            name = f"Subslot{len(components) + 1}"
             components.append({"name": name, "location": [
                 node.point[0], node.point[1], SLOT_PAD_TOP]})
             node.comp = name
@@ -8838,6 +8838,35 @@ def _game_slot_triangles(io_type: str, root):
     return np.concatenate(shapes)
 
 
+def _slot_spot_parts(plan: dict) -> list[dict]:
+    """A slot's spots as parts inside each other, which is how the game reads
+    them: only parts whose name starts with "subslot" count, and each one is
+    a size smaller than the one it is in.
+    """
+    places = {spot["name"]: spot["location"] for spot in plan["components"]}
+    parts = []
+
+    def add(node: dict, inside: str | None, at) -> None:
+        subs = node["subs"] or [None] * len(node["slots"])
+        for name, below in zip(node["slots"], subs):
+            if name is None:
+                continue
+            place = places[name]
+            parts.append({
+                "name": name,
+                "class": "/Script/Engine/SceneComponent",
+                "variable": True,
+                **({"inside": inside} if inside
+                   else {"parent": "Root", "native": True}),
+                "props": [{"name": "RelativeLocation", "type": "vector",
+                           "value": [a - b for a, b in zip(place, at)]}]})
+            if below:
+                add(below, name, place)
+
+    add(plan["tree"], None, (0.0, 0.0, 0.0))
+    return parts
+
+
 def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
                      root: str | Path | None = None,
                      entry: dict | None = None) -> None:
@@ -8848,8 +8877,8 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
     parts = [{
         "name": "Visible Mesh",
         "class": "/Script/Engine/StaticMeshComponent",
-        "parent": "DefaultSceneRoot",
-        "native": False,
+        "parent": "Root",
+        "native": True,
         "props": [
             {"name": "StaticMesh", "type": "object", "class": "StaticMesh",
              "value": mesh_path},
@@ -8862,23 +8891,15 @@ def _add_slot_visual(workspace_path, blueprint_path, package: str, name: str,
         # every slot of the game has one: as wide as the slot, and this high.
         "name": "Collision",
         "class": "/Script/Engine/BoxComponent",
-        "parent": "DefaultSceneRoot",
-        "native": False,
+        "parent": "Root",
+        "native": True,
         "props": [
             {"name": "RelativeLocation", "type": "vector",
              "value": [0.0, 0.0, 28.0]},
             {"name": "RelativeScale3D", "type": "vector",
              "value": [*_slot_touch_scale(entry), 30.0 / 32]},
         ]}]
-    for spot in (plan or {}).get("components") or []:
-        parts.append({
-            "name": spot["name"],
-            "class": "/Script/Engine/SceneComponent",
-            "parent": "DefaultSceneRoot",
-            "native": False,
-            "variable": True,
-            "props": [{"name": "RelativeLocation", "type": "vector",
-                       "value": list(spot["location"])}]})
+    parts += _slot_spot_parts(plan) if plan else []
 
     def ask(command, data):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,

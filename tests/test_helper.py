@@ -446,8 +446,72 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual((cdo["SlotTier"], cdo["SlotTierCount"]), ("4", "1"))
         spots = {row["table"] for row in rows
                  if row["prop"]["name"] == "RelativeLocation"
-                 and row["table"].startswith("AOYPos")}
+                 and row["table"].startswith("Subslot")}
         self.assertEqual(len(spots), 7)
+
+    def spots(self, bp):
+        """The places items go, read the way the game does it.
+
+        The game walks through the parts inside each other and only counts
+        the ones whose name starts with "subslot". A spot's size is one
+        smaller than the size of the spot it is in.
+        """
+        parts, _links, exports = core._read_parts(bp.resolve())
+        names = [export["name"] for export in exports]
+        tier = int(next(part for name, part in parts.items() if name
+                        .startswith("Default__")).get("SlotTier", 1))
+        found = []
+
+        def walk(nodes, size, at):
+            for number in nodes:
+                node = parts[names[int(number) - 1]]
+                name = node["InternalVariableName"]
+                if not name.lower().startswith("subslot"):
+                    continue
+                place = parts[name + "_GEN_VARIABLE"]["RelativeLocation"]
+                here = tuple(a + float(b)
+                             for a, b in zip(at, place.split(",")))
+                found.append((size, here))
+                if size > 1:
+                    walk(node.get("ChildNodes") or [], size - 1, here)
+
+        tree = next(part for name, part in parts.items()
+                    if name.startswith("SimpleConstructionScript"))
+        walk(tree["RootNodes"], tier - 1, (0, 0, 0))
+        for number in tree["RootNodes"]:
+            node = parts[names[int(number) - 1]]
+            self.assertEqual((node["ParentComponentOrVariableName"],
+                              node["bIsParentComponentNative"]),
+                             ("Root", "True"))
+        return sorted(found)
+
+    def test_the_game_finds_every_spot_at_the_right_size(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        bp = self.build({"t1": [[point] for point in points]}, points)
+        small = [place for size, place in self.spots(bp) if size == 1]
+        self.assertEqual(small, [(x, y, 3.0) for x in (-25.5, 25.5)
+                                 for y in (-25.5, 25.5)])
+
+    def test_bigger_spots_are_found_around_the_small_ones(self):
+        points = [[1, 1], [7, 1], [1, 7], [7, 7]]
+        bp = self.build({"t1": [[p] for p in points],
+                         "t2": [[[1, 1], [7, 1]], [[1, 7], [7, 7]]],
+                         "t3": [points]}, points)
+        spots = self.spots(bp)
+        self.assertEqual([place for size, place in spots if size == 2],
+                         [(0.0, -25.5, 3.0), (0.0, 25.5, 3.0)])
+        self.assertEqual([place for size, place in spots if size == 3],
+                         [(0.0, 0.0, 3.0)])
+        self.assertEqual(len([1 for size, _place in spots if size == 1]), 4)
+
+    def test_the_games_own_slot_reads_the_same_way(self):
+        game = core.get_extracted_game_path()
+        slot = Path(game) / ("Astro/Content/Slots/ChassisSlots/"
+                             "LargeChassisSlot.uasset")
+        if not slot.is_file():
+            self.skipTest("the game's files aren't here")
+        sizes = [size for size, _place in self.spots(slot)]
+        self.assertEqual(sizes, [1, 1, 1, 1, 2, 2])
 
     def test_the_cursor_can_hit_a_drawn_slot(self):
         bp = self.build({"t1": [[[1, 1]], [[7, 1]]]}, [[1, 1], [7, 1]])
@@ -547,7 +611,7 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         spot_parts = [row for row in core._aoytrade_json("dump", bp)["rows"]
                       if row["prop"]["name"] == "RelativeLocation"
-                      and row["table"].startswith("AOYPos")]
+                      and row["table"].startswith("Subslot")]
         self.assertEqual(spot_parts, [])
 
     def test_extra_large_spots_get_their_own_middle(self):
@@ -568,7 +632,7 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual(cdo["SlotTier"], "5")
         spots = [row for row in rows
                  if row["prop"]["name"] == "RelativeLocation"
-                 and row["table"].startswith("AOYPos")]
+                 and row["table"].startswith("Subslot")]
         self.assertEqual(len(spots), 15)
         # One of the spots sits in the middle of the eight Extra Large
         # slotlets: grid middle row y=4 is game y=0.
@@ -596,7 +660,7 @@ class SlotTreeTests(unittest.TestCase):
         self.assertEqual(cdo["SlotTier"], "5")
         spots = [row for row in rows
                  if row["prop"]["name"] == "RelativeLocation"
-                 and row["table"].startswith("AOYPos")]
+                 and row["table"].startswith("Subslot")]
         self.assertEqual(len(spots), 30)
 
 

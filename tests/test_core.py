@@ -1018,7 +1018,7 @@ class KitBuildTests(WorkspaceCase):
         self.assertEqual((part["name"], part["class"], part["parent"],
                           part["native"]),
                          ("Visible Mesh", "/Script/Engine/StaticMeshComponent",
-                          "DefaultSceneRoot", False))
+                          "Root", True))
         props = {p["name"]: p for p in part["props"]}
         self.assertEqual(props["StaticMesh"]["value"],
                          "/Game/Mods/AOY/Mod/AOYSlot_twinMesh/"
@@ -2336,8 +2336,8 @@ class SlotTypeTests(WorkspaceCase):
         plan = core.slot_fit_plan(entry)
         spots = {c["name"]: c["location"] for c in plan["components"]}
         # Measured from the middle of the drawing, 8.5 for each square.
-        self.assertEqual(spots["AOYPos1"], [93.5, 68.0, 3.0])
-        self.assertEqual(spots["AOYPos2"], [-127.5, -68.0, 3.0])
+        self.assertEqual(spots["Subslot1"], [93.5, 68.0, 3.0])
+        self.assertEqual(spots["Subslot2"], [-127.5, -68.0, 3.0])
         obj = core.slot_mesh_obj(entry)
         xs = [float(line.split()[1]) for line in obj.splitlines()
               if line.startswith("v ")]
@@ -2539,18 +2539,18 @@ class SlotTypeTests(WorkspaceCase):
         self.assertEqual(len(spots), 7)
         # Leaves sit on the drawn slotlets; each spot's middle is between
         # the slotlets it holds.
-        self.assertEqual(spots["AOYPos1"], [-25.5, -25.5, 3.0])
-        self.assertEqual(spots["AOYPos3"], [0.0, -25.5, 3.0])
-        self.assertEqual(spots["AOYPos7"], [0.0, 0.0, 3.0])
+        self.assertEqual(spots["Subslot1"], [-25.5, -25.5, 3.0])
+        self.assertEqual(spots["Subslot3"], [0.0, -25.5, 3.0])
+        self.assertEqual(spots["Subslot7"], [0.0, 0.0, 3.0])
         tree = plan["tree"]
-        self.assertEqual(tree["slots"], ["AOYPos7", None])
+        self.assertEqual(tree["slots"], ["Subslot7", None])
         large, empty = tree["subs"]
         self.assertEqual(len(empty["slots"]), 2)
         self.assertEqual(empty["slots"], [None, None])
-        self.assertEqual(large["slots"], ["AOYPos3", "AOYPos6"])
+        self.assertEqual(large["slots"], ["Subslot3", "Subslot6"])
         below, above = large["subs"]
-        self.assertEqual(below["slots"], ["AOYPos1", "AOYPos2"])
-        self.assertEqual(above["slots"], ["AOYPos4", "AOYPos5"])
+        self.assertEqual(below["slots"], ["Subslot1", "Subslot2"])
+        self.assertEqual(above["slots"], ["Subslot4", "Subslot5"])
         self.assertEqual((below["subs"], above["subs"]), ([], []))
 
     def test_fit_spots_can_be_left_off_or_block_every_size(self):
@@ -2566,9 +2566,9 @@ class SlotTypeTests(WorkspaceCase):
             "slotlets": points, "fits": {"t2": [[[1, 1], [7, 1]]]}})
         plan = core.slot_fit_plan(pair)
         self.assertEqual((plan["slot_tier"], plan["allowed"]), (3, [2]))
-        self.assertEqual(plan["tree"]["slots"], ["AOYPos3", None])
+        self.assertEqual(plan["tree"]["slots"], ["Subslot3", None])
         self.assertEqual(plan["tree"]["subs"][0]["slots"],
-                         ["AOYPos1", "AOYPos2"])
+                         ["Subslot1", "Subslot2"])
         self.assertEqual(plan["components"][2]["location"],
                          [0.0, 0.0, 3.0])
 
@@ -2618,7 +2618,7 @@ class SlotTypeTests(WorkspaceCase):
                             for part in spot_parts.values()))
         tree = asked[1][1]
         self.assertEqual((tree["slot_tier"], tree["allowed"]), (4, [2, 3]))
-        self.assertEqual(tree["tree"]["slots"], ["AOYPos7", None])
+        self.assertEqual(tree["tree"]["slots"], ["Subslot7", None])
 
     def test_a_built_slot_gets_its_fit_spots(self):
         workspace = core.create_mod_workspace("Mod", self.root)
