@@ -7365,6 +7365,183 @@ if (command == "bp-add-function")
         }
     }
 
+    // The game looks at creative mode once, when its mission manager starts:
+    // in creative that loads no missions at all, and the backpack puts its
+    // mission log away. So a new manager is started while the game thinks it
+    // isn't in creative, with everything the old one had saved.
+    void StartMissionsInCreative()
+    {
+        const string astro = "/Script/Astro";
+        UAssetAPI.Kismet.Bytecode.KismetExpression Self()
+            => new UAssetAPI.Kismet.Bytecode.Expressions.EX_Self();
+        UAssetAPI.Kismet.Bytecode.KismetExpression Yes(bool yes) => yes
+            ? new UAssetAPI.Kismet.Bytecode.Expressions.EX_True()
+            : new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
+        FPackageIndex Type(string package, string name) => EnsureAssetImport(
+            asset, package + "/" + name, "Class", "/Script/CoreUObject");
+        UAssetAPI.Kismet.Bytecode.KismetExpression Manager() => PureCall(
+            astro, "AstroStatics", "GetAstroMissionsManager", Self());
+        UAssetAPI.Kismet.Bytecode.KismetExpression Valid(
+            UAssetAPI.Kismet.Bytecode.KismetExpression what)
+            => PureCall("/Script/Engine", "KismetSystemLibrary", "IsValid", what);
+        UAssetAPI.Kismet.Bytecode.Expressions.EX_Context Of(
+            UAssetAPI.Kismet.Bytecode.KismetExpression owner, string package,
+            string type, string name)
+        {
+            var read = new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+            {
+                Variable = Pointer(Type(package, type).Index, name),
+            };
+            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+            {
+                ObjectExpression = owner, Offset = (uint)SizeOf(asset, read),
+                RValuePointer = read.Variable, ContextExpression = read,
+            };
+        }
+        // A call on something that hands nothing back.
+        void Do(UAssetAPI.Kismet.Bytecode.KismetExpression owner, string package,
+                string type, string name,
+                params UAssetAPI.Kismet.Bytecode.KismetExpression[] values)
+        {
+            var call = new UAssetAPI.Kismet.Bytecode.Expressions.EX_FinalFunction
+            {
+                StackNode = new FPackageIndex(
+                    EnsureFunctionImport(package, type, name)),
+                Parameters = values,
+            };
+            body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Context
+            {
+                ObjectExpression = owner, Offset = (uint)SizeOf(asset, call),
+                RValuePointer = new KismetPropertyPointer(new FFieldPath(
+                    Array.Empty<FName>(), new FPackageIndex(0),
+                    asset.Exports.Count)),
+                ContextExpression = call,
+            });
+        }
+        void Set(UAssetAPI.Kismet.Bytecode.KismetExpression to, bool yes)
+            => body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
+            {
+                VariableExpression = to, AssignmentExpression = Yes(yes),
+            });
+        void Point(UAssetAPI.Kismet.Bytecode.KismetExpression to,
+                   UAssetAPI.Kismet.Bytecode.KismetExpression what)
+            => body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetObj
+            {
+                VariableExpression = to, AssignmentExpression = what,
+            });
+        UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot Unless(
+            UAssetAPI.Kismet.Bytecode.KismetExpression condition)
+        {
+            var jump = new UAssetAPI.Kismet.Bytecode.Expressions.EX_JumpIfNot
+            {
+                BooleanExpression = condition,
+            };
+            body.Add(jump);
+            return jump;
+        }
+        UAssetAPI.Kismet.Bytecode.KismetExpression Kept(string name)
+        {
+            var type = Type(astro, "AstroMissionsManager");
+            var known = classExport.LoadedProperties
+                ?? Array.Empty<UAssetAPI.FieldTypes.FProperty>();
+            if (known.All(p => p.Name.ToString() != name))
+            {
+                classExport.LoadedProperties = known.Append(MakeObjectVariable(
+                    asset, name, type, EPropertyFlags.CPF_BlueprintVisible
+                    | EPropertyFlags.CPF_Transient)).ToArray();
+                AddPreloadDep(classExport.CreateBeforeSerializationDependencies,
+                    type);
+            }
+            return new UAssetAPI.Kismet.Bytecode.Expressions.EX_InstanceVariable
+            {
+                Variable = Pointer(classIndex, name),
+            };
+        }
+        UAssetAPI.Kismet.Bytecode.KismetExpression Old() => Kept("AOYOldMissions");
+        UAssetAPI.Kismet.Bytecode.KismetExpression New() => Kept("AOYNewMissions");
+        UAssetAPI.Kismet.Bytecode.Expressions.EX_Context Mission(
+            UAssetAPI.Kismet.Bytecode.KismetExpression owner, string name)
+            => Of(owner, astro, "AstroMissionsManager", name);
+        UAssetAPI.Kismet.Bytecode.KismetExpression World() => PureCall(
+            "/Script/Engine", "GameplayStatics", "GetGameState", Self());
+        UAssetAPI.Kismet.Bytecode.Expressions.EX_Context State(string name)
+            => Of(World(), astro, "AstroGameState", name);
+        UAssetAPI.Kismet.Bytecode.KismetExpression Nowhere()
+            => new UAssetAPI.Kismet.Bytecode.Expressions.EX_TransformConst
+            {
+                Value = new FTransform
+                {
+                    Rotation = new FQuat(0, 0, 0, 1),
+                    Translation = new FVector(0, 0, 0),
+                    Scale3D = new FVector(1, 1, 1),
+                },
+            };
+
+        var survival = Unless(PureCall(astro, "AstroStatics", "IsCreativeMode",
+            Self()));
+        var on = Unless(Mission(Manager(), "bMissionsDisabled"));
+        var loaded = Unless(MathCall("Not_PreBool",
+            Mission(Manager(), "bMissionsIntitialized")));
+        Point(Old(), Manager());
+        Set(State("bCreativeModeActive"), false);
+        Point(New(), PureCall("/Script/Engine", "GameplayStatics",
+            "BeginDeferredActorSpawnFromClass", Self(),
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_ObjectConst
+            {
+                Value = Type(astro, "AstroMissionsManager"),
+            },
+            Nowhere(),
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_ByteConst { Value = 1 },
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_NoObject()));
+        var failed = Unless(Valid(New()));
+        foreach (var saved in new[] { "CompletedMissions", "ActiveMissions",
+                                      "CompletedCustomTags",
+                                      "ReclaimableRewards" })
+        {
+            var to = Mission(New(), saved);
+            body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_Let
+            {
+                Value = to.RValuePointer, Variable = to,
+                Expression = Mission(Old(), saved),
+            });
+        }
+        // The game asks for its manager while that starts.
+        Point(State("MissionsManager"), New());
+        body.Add(PureCall("/Script/Engine", "GameplayStatics",
+            "FinishSpawningActor", New(), Nowhere()));
+        jumps.Add((failed, body.Count));
+        Set(State("bCreativeModeActive"), true);
+        var none = Unless(Valid(New()));
+        Do(World(), astro, "AstroGameState", "OnRep_MissionsManager",
+            new UAssetAPI.Kismet.Bytecode.Expressions.EX_NoObject());
+        Do(Old(), "/Script/Engine", "Actor", "K2_DestroyActor");
+        jumps.Add((none, body.Count));
+        jumps.Add((loaded, body.Count));
+        Set(Mission(Manager(), "bMissionsDisabled"), false);
+        jumps.Add((on, body.Count));
+
+        UAssetAPI.Kismet.Bytecode.KismetExpression Player() => PureCall(astro,
+            "AstroPlayStatics", "GetLocalPlayController", Self());
+        UAssetAPI.Kismet.Bytecode.KismetExpression Astronaut() => CallOn(
+            Player(), astro, "PlayController", "GetAstroCharacter");
+        UAssetAPI.Kismet.Bytecode.KismetExpression Pack() => CallOn(
+            Astronaut(), astro, "AstroCharacter", "GetBackpack");
+        UAssetAPI.Kismet.Bytecode.KismetExpression Log()
+            => Of(Pack(), astro, "Backpack", "MissionLogActor");
+        UAssetAPI.Kismet.Bytecode.KismetExpression LogRoot() => CallOn(Log(),
+            "/Script/Engine", "Actor", "K2_GetRootComponent");
+        var stops = new[] { Unless(Valid(Player())), Unless(Valid(Astronaut())),
+            Unless(Valid(Pack())), Unless(Valid(Log())),
+            Unless(MathCall("Not_PreBool", Of(LogRoot(), "/Script/Engine",
+                "SceneComponent", "bVisible"))) };
+        Do(LogRoot(), "/Script/Engine", "SceneComponent", "SetVisibility",
+            Yes(true), Yes(true));
+        Do(Log(), "/Script/Engine", "Actor", "SetActorEnableCollision",
+            Yes(true));
+        foreach (var stop in stops.Append(survival))
+            jumps.Add((stop, body.Count));
+    }
+
     void EmitOps(System.Text.Json.JsonElement ops)
     {
         foreach (var op in ops.EnumerateArray())
@@ -7682,6 +7859,12 @@ if (command == "bp-add-function")
                         "KismetSystemLibrary", "IsValid", Manager()),
                 };
                 body.Add(noManager);
+                if (missionsOn && inCreative)
+                {
+                    StartMissionsInCreative();
+                    jumps.Add((noManager, body.Count));
+                    continue;
+                }
                 int managerClass = EnsureAssetImport(asset,
                     "/Script/Astro/AstroMissionsManager", "Class",
                     "/Script/CoreUObject").Index;
@@ -7700,8 +7883,6 @@ if (command == "bp-add-function")
                 UAssetAPI.Kismet.Bytecode.KismetExpression wanted;
                 if (!missionsOn)
                     wanted = new UAssetAPI.Kismet.Bytecode.Expressions.EX_True();
-                else if (inCreative)
-                    wanted = new UAssetAPI.Kismet.Bytecode.Expressions.EX_False();
                 else
                     wanted = PureCall("/Script/Astro", "AstroStatics",
                         "IsCreativeMode",

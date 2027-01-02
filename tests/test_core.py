@@ -641,7 +641,7 @@ class RebuildAllTests(WorkspaceCase):
     GAME_ITEM = "Astro/Content/Items/ItemTypes/Components/Shelter_T2_IT.uasset"
 
     def rebuild(self, *names, fail="", spot=None, broken_recipe="", uses=None,
-                missions=()):
+                missions=(), ready_made=""):
         workspace = core.create_mod_workspace("Mod", self.root)
         self.add_items(workspace, "Mod", *names)
         changed = core.mod_game_asset(workspace, self.GAME_ITEM, self.root)
@@ -653,6 +653,11 @@ class RebuildAllTests(WorkspaceCase):
         if spot:
             plan = core.read_item_plan(workspace, self.root)
             plan["items"][0]["spot"] = spot
+            core.write_item_plan(workspace, plan, self.root)
+        if ready_made:
+            plan = core.read_item_plan(workspace, self.root)
+            for item in plan["items"]:
+                item["ready_made"] = item["id"] == ready_made
             core.write_item_plan(workspace, plan, self.root)
         if uses:
             plan = core.read_item_plan(workspace, self.root)
@@ -735,6 +740,18 @@ class RebuildAllTests(WorkspaceCase):
         self.assertEqual(self.saved["Lamp_IT"], wanted)
         self.assertEqual(self.entries[0]["recipe"], wanted)
 
+    def test_a_ready_made_item_is_left_as_it_is(self):
+        # It was made outside AOY, which would build a plain item over it.
+        self.assertEqual(self.rebuild("Aero", "Rock", ready_made="Aero"), [])
+        self.assertEqual(list(self.specs), ["Rock"])
+        self.assertIn("Rock (1 of 1)", self.said[0])
+        self.assertIn("Aero_IT.uasset", self.item_files(self.workspace, "Mod"))
+        with mock.patch.object(core, "build_kit_item") as build, \
+                self.assertRaisesRegex(ValueError, "ready-made"):
+            core.update_custom_item(self.workspace, "Aero", {"name": "B"},
+                                    self.root)
+        build.assert_not_called()
+
     def test_an_item_another_one_uses_is_built_first(self):
         self.assertEqual(self.rebuild(
             "Lamp", "LampBig", "Rock",
@@ -761,6 +778,29 @@ class RebuildAllTests(WorkspaceCase):
                 lambda *_: self.steps.append("game slots"))):
             self.rebuild("Lamp")
         self.assertEqual(self.steps[:2], ["game slots", "build Lamp"])
+
+    def test_mission_gamerules_are_made_again(self):
+        rules = {"MissionsInCreative": True}
+
+        def rebuild():
+            with mock.patch.object(core, "apply_mission_gamerules") as apply:
+                self.assertEqual(self.rebuild(), [])
+            return apply
+
+        self.assertFalse(rebuild().called)       # This mod has no such rules.
+        create = core.create_mod_workspace
+
+        def create_with_rules(*args):
+            workspace = create(*args)
+            (workspace / ".aoy_gamerules.json").write_text(json.dumps(rules))
+            return workspace
+
+        self.root = self.root / "again"
+        self.root.mkdir()
+        with mock.patch.object(core, "create_mod_workspace",
+                               create_with_rules):
+            rebuild().assert_called_once_with(
+                self.workspace, True, True, self.root)
 
     def test_a_mod_without_items_is_rebuilt_too(self):
         self.assertEqual(self.rebuild(), [])

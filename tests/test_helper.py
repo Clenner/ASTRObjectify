@@ -1232,6 +1232,58 @@ class CondenserSim:
 
 
 @unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+class CreativeMissionTests(unittest.TestCase):
+    """The game only loads its missions while a world that isn't in creative
+    mode starts, so switching them on later needs all of that again."""
+    def test_the_game_loads_its_missions_again_in_creative(self):
+        game = core.get_extracted_game_path(None)
+        for rel in core.MISSION_GAMERULE_TARGETS:
+            if not (game / rel).is_file():
+                self.skipTest("the game's files aren't here")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = core.create_mod_workspace("Mod", root)
+            with mock.patch.object(core, "get_extracted_game_path",
+                                   return_value=game):
+                made = core.apply_mission_gamerules(workspace, True, True, root)
+            self.assertEqual(made, list(core.MISSION_GAMERULE_TARGETS))
+            for rel in made:
+                with self.subTest(rel):
+                    self.check(core._aoytrade_json(
+                        "bytecode", core.mod_game_asset(workspace, rel, root),
+                        "ReceiveTick")["functions"][0]["script"])
+
+    def check(self, script):
+        steps = [json.dumps(step) for step in script]
+
+        def step(*words):
+            found = [i for i, text in enumerate(steps)
+                     if all(word in text for word in words)]
+            self.assertTrue(found, words)
+            return found[0]
+
+        kept = [step('"Let"', name) for name in (
+            "CompletedMissions", "ActiveMissions", "CompletedCustomTags",
+            "ReclaimableRewards")]
+        order = [
+            step("JumpIfNot", "IsCreativeMode"),
+            step("JumpIfNot", "bMissionsIntitialized"),
+            step("LetBool", "bCreativeModeActive", '"False"'),
+            step("BeginDeferredActorSpawnFromClass", "AstroMissionsManager"),
+            *kept,                      # What was done in this world before.
+            step("FinishSpawningActor"),
+            step("LetBool", "bCreativeModeActive", '"True"'),
+            step("OnRep_MissionsManager"),
+            step("K2_DestroyActor"),
+            # Also when creative was switched on later. It ends the repeating.
+            step("LetBool", "bMissionsDisabled", '"False"'),
+            step("SetVisibility", "MissionLogActor"),
+            step("SetActorEnableCollision", "MissionLogActor"),
+        ]
+        self.assertEqual(order, sorted(order))
+
+
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
 class OtherComputerTests(unittest.TestCase):
     def test_messages_keep_letters_from_every_language(self):
         with self.assertRaisesRegex((OSError, ValueError), "maçã-日本-ёж"):

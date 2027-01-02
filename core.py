@@ -6387,6 +6387,11 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
                   if str(item.get("id")) == item_id), None)
     if entry is None:
         raise ValueError(f"No custom item named {item_id}.")
+    if entry.get("ready_made"):
+        raise ValueError(
+            f"{entry.get('display_name') or item_id} is a ready-made item. "
+            "AOY can't build it again, so it stays as it is. Its recipe and "
+            "printers can still be changed.")
     merged = {
         "name": changes.get("name", entry.get("display_name")),
         "description": changes.get("description", entry.get("description")),
@@ -6612,12 +6617,21 @@ def rebuild_all_assets(workspace_path, say=lambda _text: None,
     last the lists that tell the game about all of it.
     """
     workspace = _resolve_workspace(workspace_path, root)
-    items = _items_in_build_order(read_item_plan(workspace, root)["items"])
+    items = [item for item in _items_in_build_order(
+        read_item_plan(workspace, root)["items"])
+        if not item.get("ready_made")]
     failed, recipes = [], {}
     try:
         rebuild_game_slots(workspace, root)
     except (ValueError, OSError) as error:
         failed.append(f"Game slots: {error}")
+    from tools.aoyui import gamerules
+    if gamerules.read_rule_state(workspace):
+        try:
+            apply_mission_gamerules(
+                workspace, *gamerules.mission_switches(workspace), root)
+        except (ValueError, OSError) as error:
+            failed.append(f"Mission gamerules: {error}")
     for number, entry in enumerate(items, 1):
         name = str(entry.get("display_name") or entry.get("id"))
         say(f"Rebuilding {name} ({number} of {len(items)}).\n"
