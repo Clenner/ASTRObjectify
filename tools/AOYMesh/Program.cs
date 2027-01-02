@@ -15,6 +15,12 @@ using CUE4Parse_Conversion.Meshes.PSK;
 using CUE4Parse_Conversion.UEFormat;
 using CUE4Parse.UE4.Versions;
 
+// Always UTF-8, so names keep their letters whatever language Windows is in.
+Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),
+    new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+Console.SetError(new StreamWriter(Console.OpenStandardError(),
+    new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+
 string? contentDir = null;
 string? objectPath = null;
 string? outDir = null;

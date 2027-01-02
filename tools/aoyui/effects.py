@@ -149,6 +149,21 @@ def crossfade(target: QWidget) -> None:
     animate(cover, cover.fade, 220, done=cover.deleteLater)
 
 
+def fit_screen(window: QWidget, room=None) -> None:
+    """Keep a window, and its buttons, inside a small or zoomed-in screen."""
+    room = room or window.screen().availableGeometry()
+    widest, tallest = room.width() - 16, room.height() - 48     # Its frame.
+    least = window.minimumSize()
+    if least.width() > widest or least.height() > tallest:
+        window.setMinimumSize(min(least.width(), widest),
+                              min(least.height(), tallest))
+    if window.width() > widest or window.height() > tallest:
+        window.resize(min(window.width(), widest),
+                      min(window.height(), tallest))
+        window.move(room.x() + (room.width() - window.width()) // 2,
+                    room.y() + 36)
+
+
 class _Watcher(QObject):
     """Adds sounds to every button and an entrance to every dialog."""
 
@@ -165,6 +180,8 @@ class _Watcher(QObject):
             if isinstance(target, QAbstractButton) and target.isEnabled():
                 play("click")
         elif kind == QEvent.Show and isinstance(target, QDialog):
+            if target.isWindow() and not event.spontaneous():
+                fit_screen(target)
             if (target.isWindow() and not event.spontaneous()
                     and not getattr(target, "QUIET", False)):
                 sound = "open"

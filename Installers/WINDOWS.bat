@@ -12,9 +12,8 @@ echo.
 
 where winget >nul 2>&1
 if errorlevel 1 (
-    echo ERROR: winget is required to install Python and .NET.
-    pause
-    exit /b 1
+    echo NOTE: winget was not found. That is fine if Python 3.10+ and the .NET 8 SDK
+    echo are already installed. If not, get "App Installer" from the Microsoft Store.
 )
 
 set "PYTHON_CMD="
@@ -75,14 +74,15 @@ exit /b 0
 
 "%PYTHON_CMD%" -m ensurepip --upgrade >nul 2>&1
 "%PYTHON_CMD%" -m pip install --upgrade pip --quiet
-"%PYTHON_CMD%" -m pip install PySide6
+"%PYTHON_CMD%" -m pip install PySide6 numpy
 if errorlevel 1 (
-    echo ERROR: PySide6 installation failed.
+    echo ERROR: PySide6 and numpy installation failed.
     pause
     exit /b 1
 )
 rem Preview helpers: decode cooked textures, render model previews.
-"%PYTHON_CMD%" -m pip install pillow numpy texture2ddecoder
+"%PYTHON_CMD%" -m pip install pillow
+"%PYTHON_CMD%" -m pip install texture2ddecoder
 if errorlevel 1 echo WARNING: Preview helpers failed to install; item and model previews may be limited.
 
 if not exist "%ROOT%Workspaces" mkdir "%ROOT%Workspaces"
@@ -118,11 +118,9 @@ if not exist "%ROOT%local\AOYAssetProject" if exist "%ROOT%Workspaces\AOYAssetPr
 
 if not exist "%ROOT%local\CAS" (
     echo Installing CAS release files...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base='%ROOT%local'; $dest=Join-Path $base 'CAS'; $release=Invoke-RestMethod 'https://api.github.com/repos/LongerWarrior/UEAssetToolkitGenerator/releases/latest'; $asset=$release.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No ZIP asset was found on the latest CAS release.' }; $zip=Join-Path $base $asset.name; Invoke-WebRequest $asset.browser_download_url -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest); Remove-Item -LiteralPath $zip -Force"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base=($env:ROOT + 'local'); $dest=Join-Path $base 'CAS'; $release=Invoke-RestMethod 'https://api.github.com/repos/LongerWarrior/UEAssetToolkitGenerator/releases/latest'; $asset=$release.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No ZIP asset was found on the latest CAS release.' }; $zip=Join-Path $base $asset.name; Invoke-WebRequest $asset.browser_download_url -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest); Remove-Item -LiteralPath $zip -Force"
     if errorlevel 1 (
-        echo ERROR: CAS download or extraction failed.
-        pause
-        exit /b 1
+        echo WARNING: CAS download or extraction failed. AOY works without it.
     )
 )
 
@@ -134,9 +132,7 @@ if errorlevel 1 (
     echo Installing the .NET 6 Desktop Runtime required by CAS...
     winget install --exact --id Microsoft.DotNet.DesktopRuntime.6 --silent --accept-package-agreements --accept-source-agreements
     if errorlevel 1 (
-        echo ERROR: .NET 6 Desktop Runtime installation failed.
-        pause
-        exit /b 1
+        echo WARNING: .NET 6 Desktop Runtime installation failed. Only CAS needs it.
     )
     if exist "%ProgramFiles%\dotnet\dotnet.exe" set "DOTNET_CMD=%ProgramFiles%\dotnet\dotnet.exe"
 )
@@ -147,34 +143,31 @@ if exist "%ROOT%tools\AOYTrade\AOYTrade.csproj" (
         echo Installing the .NET 8 SDK required to build AOYTrade...
         winget install --exact --id Microsoft.DotNet.SDK.8 --silent --accept-package-agreements --accept-source-agreements
         if errorlevel 1 (
-            echo ERROR: .NET 8 SDK installation failed.
-            pause
-            exit /b 1
+            echo WARNING: .NET 8 SDK installation failed. Most editors need it.
         )
         if exist "%ProgramFiles%\dotnet\dotnet.exe" set "DOTNET_CMD=%ProgramFiles%\dotnet\dotnet.exe"
     )
+    rem A full output folder breaks the build when its name has an apostrophe.
     echo Building AOYTrade UAssetAPI helper...
-    "%DOTNET_CMD%" publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -o "%ROOT%local\AOYTrade" --nologo -v q
+    "%DOTNET_CMD%" publish "%ROOT%tools\AOYTrade\AOYTrade.csproj" -c Release -p:PublishDir=../../local/AOYTrade/ --nologo -v q
     if errorlevel 1 echo WARNING: AOYTrade build failed; trade editing will be unavailable.
     echo Building AOYMesh exporter ^(CUE4Parse^)...
-    "%DOTNET_CMD%" publish "%ROOT%tools\AOYMesh\AOYMesh.csproj" -c Release -o "%ROOT%local\AOYMesh" --nologo -v q
+    "%DOTNET_CMD%" publish "%ROOT%tools\AOYMesh\AOYMesh.csproj" -c Release -p:PublishDir=../../local/AOYMesh/ --nologo -v q
     if errorlevel 1 echo WARNING: AOYMesh build failed; model previews may be limited.
 )
 
 if not exist "%ROOT%local\UEAssetToolkit-Fixes" (
     echo Downloading the Astroneer community UEAssetToolkit plugins...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base='%ROOT%local'; $dest=Join-Path $base 'UEAssetToolkit-Fixes'; $temp=Join-Path $base 'UEAssetToolkit-temp'; $zip=Join-Path $base 'UEAssetToolkit.zip'; Invoke-WebRequest 'https://api.github.com/repos/AstroTechies/UEAssetToolkit-Fixes/zipball' -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp); $root=Get-ChildItem -LiteralPath $temp -Directory | Select-Object -First 1; if (-not $root) { throw 'Toolkit archive was empty.' }; Move-Item -LiteralPath $root.FullName -Destination $dest; Remove-Item -LiteralPath $temp -Recurse -Force; Remove-Item -LiteralPath $zip -Force"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base=($env:ROOT + 'local'); $dest=Join-Path $base 'UEAssetToolkit-Fixes'; $temp=Join-Path $base 'UEAssetToolkit-temp'; $zip=Join-Path $base 'UEAssetToolkit.zip'; Invoke-WebRequest 'https://api.github.com/repos/AstroTechies/UEAssetToolkit-Fixes/zipball' -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp); $root=Get-ChildItem -LiteralPath $temp -Directory | Select-Object -First 1; if (-not $root) { throw 'Toolkit archive was empty.' }; Move-Item -LiteralPath $root.FullName -Destination $dest; Remove-Item -LiteralPath $temp -Recurse -Force; Remove-Item -LiteralPath $zip -Force"
     if errorlevel 1 (
-        echo ERROR: UEAssetToolkit download or extraction failed.
-        pause
-        exit /b 1
+        echo WARNING: UEAssetToolkit download or extraction failed. Only custom icons and models need it.
     )
 )
 
 
 if not exist "%ROOT%local\repak.exe" (
     echo Downloading portable repak into local\...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base='%ROOT%local'; $temp=Join-Path $base 'repak-temp'; $zip=Join-Path $base 'repak.zip'; $release=Invoke-RestMethod 'https://api.github.com/repos/trumank/repak/releases/latest'; $asset=$release.assets | Where-Object { $_.name -eq 'repak_cli-x86_64-pc-windows-msvc.zip' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x64 repak release ZIP was found.' }; Invoke-WebRequest $asset.browser_download_url -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp); $exe=Get-ChildItem -LiteralPath $temp -Filter 'repak.exe' -File -Recurse | Select-Object -First 1; if (-not $exe) { throw 'repak.exe was not found in the release ZIP.' }; Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $base 'repak.exe') -Force; Remove-Item -LiteralPath $temp -Recurse -Force; Remove-Item -LiteralPath $zip -Force"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base=($env:ROOT + 'local'); $temp=Join-Path $base 'repak-temp'; $zip=Join-Path $base 'repak.zip'; $release=Invoke-RestMethod 'https://api.github.com/repos/trumank/repak/releases/latest'; $asset=$release.assets | Where-Object { $_.name -eq 'repak_cli-x86_64-pc-windows-msvc.zip' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x64 repak release ZIP was found.' }; Invoke-WebRequest $asset.browser_download_url -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp); $exe=Get-ChildItem -LiteralPath $temp -Filter 'repak.exe' -File -Recurse | Select-Object -First 1; if (-not $exe) { throw 'repak.exe was not found in the release ZIP.' }; Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $base 'repak.exe') -Force; Remove-Item -LiteralPath $temp -Recurse -Force; Remove-Item -LiteralPath $zip -Force"
     if errorlevel 1 (
         echo ERROR: repak download or extraction failed.
         pause
@@ -183,7 +176,7 @@ if not exist "%ROOT%local\repak.exe" (
 )
 
 echo Creating repak wrappers in local\...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [IO.File]::WriteAllText('%ROOT%local\unpak.bat',[Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('QGVjaG8gb2ZmCnNldGxvY2FsCnNldCAiUkVQQUs9JX5kcDByZXBhay5leGUiCmlmIG5vdCBleGlzdCAiJVJFUEFLJSIgKAogICAgZWNobyBFUlJPUjogcmVwYWsuZXhlIGlzIG1pc3NpbmcgZnJvbSBsb2NhbFwuCiAgICBleGl0IC9iIDEKKQppZiAiJX4xIj09IiIgZ290byB1c2FnZQppZiAiJX4yIj09IiIgZ290byBkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgdW5wYWNrICIlfjEiIC0tb3V0cHV0ICIlfjIiCmV4aXQgL2IgJUVSUk9STEVWRUwlCjpkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgdW5wYWNrICIlfjEiCmV4aXQgL2IgJUVSUk9STEVWRUwlCjp1c2FnZQplY2hvIFVzYWdlOiB1bnBhay5iYXQgaW5wdXQucGFrIFtvdXRwdXQtZGlyZWN0b3J5XQpleGl0IC9iIDI='))); [IO.File]::WriteAllText('%ROOT%local\repack.bat',[Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('QGVjaG8gb2ZmCnNldGxvY2FsCnNldCAiUkVQQUs9JX5kcDByZXBhay5leGUiCmlmIG5vdCBleGlzdCAiJVJFUEFLJSIgKAogICAgZWNobyBFUlJPUjogcmVwYWsuZXhlIGlzIG1pc3NpbmcgZnJvbSBsb2NhbFwuCiAgICBleGl0IC9iIDEKKQppZiAiJX4xIj09IiIgZ290byB1c2FnZQppZiAiJX4yIj09IiIgZ290byBkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgcGFjayAiJX4xIiAiJX4yIiAtLXZlcnNpb24gVjQgLS1jb21wcmVzc2lvbiBabGliCmV4aXQgL2IgJUVSUk9STEVWRUwlCjpkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgcGFjayAiJX4xIiAtLXZlcnNpb24gVjQgLS1jb21wcmVzc2lvbiBabGliCmV4aXQgL2IgJUVSUk9STEVWRUwlCjp1c2FnZQplY2hvIFVzYWdlOiByZXBhY2suYmF0IGlucHV0LWRpcmVjdG9yeSBbb3V0cHV0LnBha10KZXhpdCAvYiAy')))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [IO.File]::WriteAllText(($env:ROOT + 'local\unpak.bat'),[Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('QGVjaG8gb2ZmCnNldGxvY2FsCnNldCAiUkVQQUs9JX5kcDByZXBhay5leGUiCmlmIG5vdCBleGlzdCAiJVJFUEFLJSIgKAogICAgZWNobyBFUlJPUjogcmVwYWsuZXhlIGlzIG1pc3NpbmcgZnJvbSBsb2NhbFwuCiAgICBleGl0IC9iIDEKKQppZiAiJX4xIj09IiIgZ290byB1c2FnZQppZiAiJX4yIj09IiIgZ290byBkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgdW5wYWNrICIlfjEiIC0tb3V0cHV0ICIlfjIiCmV4aXQgL2IgJUVSUk9STEVWRUwlCjpkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgdW5wYWNrICIlfjEiCmV4aXQgL2IgJUVSUk9STEVWRUwlCjp1c2FnZQplY2hvIFVzYWdlOiB1bnBhay5iYXQgaW5wdXQucGFrIFtvdXRwdXQtZGlyZWN0b3J5XQpleGl0IC9iIDI='))); [IO.File]::WriteAllText(($env:ROOT + 'local\repack.bat'),[Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('QGVjaG8gb2ZmCnNldGxvY2FsCnNldCAiUkVQQUs9JX5kcDByZXBhay5leGUiCmlmIG5vdCBleGlzdCAiJVJFUEFLJSIgKAogICAgZWNobyBFUlJPUjogcmVwYWsuZXhlIGlzIG1pc3NpbmcgZnJvbSBsb2NhbFwuCiAgICBleGl0IC9iIDEKKQppZiAiJX4xIj09IiIgZ290byB1c2FnZQppZiAiJX4yIj09IiIgZ290byBkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgcGFjayAiJX4xIiAiJX4yIiAtLXZlcnNpb24gVjQgLS1jb21wcmVzc2lvbiBabGliCmV4aXQgL2IgJUVSUk9STEVWRUwlCjpkZWZhdWx0X291dHB1dAoiJVJFUEFLJSIgcGFjayAiJX4xIiAtLXZlcnNpb24gVjQgLS1jb21wcmVzc2lvbiBabGliCmV4aXQgL2IgJUVSUk9STEVWRUwlCjp1c2FnZQplY2hvIFVzYWdlOiByZXBhY2suYmF0IGlucHV0LWRpcmVjdG9yeSBbb3V0cHV0LnBha10KZXhpdCAvYiAy')))"
 if errorlevel 1 (
     echo ERROR: Could not create the repak wrapper scripts.
     pause
@@ -191,16 +184,14 @@ if errorlevel 1 (
 )
 if exist "%ROOT%local\UEAssetToolkit-Fixes\AssetGenerator\AssetGenerator.uplugin" if exist "%ROOT%local\UEAssetToolkit-Fixes\AssetDumper\AssetDumper.uplugin" (
     echo Configuring AOY's Unreal project with the AssetGenerator plugins...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $toolRoot='%ROOT%local'; $source=Join-Path $toolRoot 'UEAssetToolkit-Fixes'; $project=Join-Path $toolRoot 'AOYAssetProject'; $plugins=Join-Path $project 'Plugins'; New-Item -ItemType Directory -Force -Path $plugins | Out-Null; Copy-Item -LiteralPath (Join-Path $source 'AssetGenerator') -Destination (Join-Path $plugins 'AssetGenerator') -Recurse -Force; Copy-Item -LiteralPath (Join-Path $source 'AssetDumper') -Destination (Join-Path $plugins 'AssetDumper') -Recurse -Force; $uproject=Join-Path $project 'AOYAssetProject.uproject'; $data=[ordered]@{FileVersion=3; EngineAssociation='4.27'; Category=''; Description='AOY Asset Toolkit host project'; Modules=@(); Plugins=@(@{Name='AssetGenerator';Enabled=$true},@{Name='AssetDumper';Enabled=$true})}; $json=$data | ConvertTo-Json -Depth 5; [IO.File]::WriteAllText($uproject,$json,[Text.UTF8Encoding]::new($false))"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $toolRoot=($env:ROOT + 'local'); $source=Join-Path $toolRoot 'UEAssetToolkit-Fixes'; $project=Join-Path $toolRoot 'AOYAssetProject'; $plugins=Join-Path $project 'Plugins'; New-Item -ItemType Directory -Force -Path $plugins | Out-Null; Copy-Item -LiteralPath (Join-Path $source 'AssetGenerator') -Destination (Join-Path $plugins 'AssetGenerator') -Recurse -Force; Copy-Item -LiteralPath (Join-Path $source 'AssetDumper') -Destination (Join-Path $plugins 'AssetDumper') -Recurse -Force; $uproject=Join-Path $project 'AOYAssetProject.uproject'; $data=[ordered]@{FileVersion=3; EngineAssociation='4.27'; Category=''; Description='AOY Asset Toolkit host project'; Modules=@(); Plugins=@(@{Name='AssetGenerator';Enabled=$true},@{Name='AssetDumper';Enabled=$true})}; $json=$data | ConvertTo-Json -Depth 5; [IO.File]::WriteAllText($uproject,$json,[Text.UTF8Encoding]::new($false))"
     if errorlevel 1 (
         echo ERROR: AOY Unreal project plugin setup failed.
         pause
         exit /b 1
     )
 ) else (
-    echo ERROR: Toolkit plugin source files are missing; cannot configure AOYAssetProject.
-    pause
-    exit /b 1
+    echo WARNING: Toolkit plugin source files are missing; cannot configure AOYAssetProject.
 )
 set "UE_CMD=%ProgramFiles%\Epic Games\UE_4.27\Engine\Binaries\Win64\UE4Editor-Cmd.exe"
 if not exist "%UE_CMD%" set "UE_CMD=%ProgramFiles(x86)%\Epic Games\UE_4.27\Engine\Binaries\Win64\UE4Editor-Cmd.exe"
@@ -250,9 +241,9 @@ if exist "%ROOT%local\AOYAssetProject\AOYAssetProject.uproject" if exist "%ROOT%
     echo [MISSING] AOYAssetProject or its enabled toolkit plugins are not configured.
     set "CHECK_FAIL=1"
 )
-"%PYTHON_CMD%" -c "import PySide6" >nul 2>&1
+"%PYTHON_CMD%" -c "import PySide6, numpy" >nul 2>&1
 if errorlevel 1 (
-    echo [MISSING] PySide6 is not available for "%PYTHON_CMD%".
+    echo [MISSING] PySide6 or numpy is not available for "%PYTHON_CMD%".
     set "CHECK_FAIL=1"
 ) else (
     echo [OK] Python and PySide6 are available.

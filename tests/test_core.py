@@ -3495,6 +3495,10 @@ class ToolLookupTests(WorkspaceCase):
                                   return_value=self.root / "local")
         local.start()
         self.addCleanup(local.stop)
+        steam = mock.patch.object(core, "_steam_registry_folder",
+                                  return_value=None, create=True)
+        steam.start()
+        self.addCleanup(steam.stop)
         env = mock.patch.dict(core.os.environ, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -3514,6 +3518,30 @@ class ToolLookupTests(WorkspaceCase):
         self.make_game(library / "steamapps/common/ASTRONEER")
         self.assertIn(library / "steamapps/common/ASTRONEER",
                       core._steam_game_dirs())
+
+    def test_steam_says_where_it_is_installed(self):
+        steam = self.root / "Jogos/Steam"
+        pak = self.make_game(steam / "steamapps/common/ASTRONEER")
+        with mock.patch.object(core, "_steam_registry_folder",
+                               return_value=steam):
+            self.assertEqual(core.find_game_pak(), pak)
+
+    def test_epic_says_where_unreal_is_installed(self):
+        for rel in ("Win64/UE4Editor-Cmd.exe", "Linux/UE4Editor-Cmd"):
+            exe = self.root / "Motor/Engine/Binaries" / rel
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"x")
+        listed = self.root / "Epic/UnrealEngineLauncher/LauncherInstalled.dat"
+        listed.parent.mkdir(parents=True)
+        listed.write_text(json.dumps({"InstallationList": [
+            {"AppName": "UE_5.5", "InstallLocation": "C:/Other"},
+            {"AppName": "UE_4.27",
+             "InstallLocation": str(self.root / "Motor")}]}),
+            encoding="utf-8")
+        with mock.patch.dict(core.os.environ, ProgramData=str(self.root)):
+            self.assertEqual(core._epic_unreal_folder(), self.root / "Motor")
+            listed.write_text("{broken", encoding="utf-8")
+            self.assertIsNone(core._epic_unreal_folder())
 
     def test_saved_game_folder_is_used_first(self):
         pak = self.make_game(self.root / "My Games/ASTRONEER")

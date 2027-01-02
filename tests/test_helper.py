@@ -1231,6 +1231,25 @@ class CondenserSim:
     def f_Conv_ByteToInt(self, a): return a
 
 
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+class OtherComputerTests(unittest.TestCase):
+    def test_messages_keep_letters_from_every_language(self):
+        with self.assertRaisesRegex((OSError, ValueError), "maçã-日本-ёж"):
+            core._aoytrade_json("dump", "C:/nowhere/maçã-日本-ёж.uasset")
+
+    def test_numbers_and_newer_dotnet_work_everywhere(self):
+        # Many countries write 0,5 for 0.5, which must not reach the files.
+        settings = json.loads(core._find_aoytrade().with_name(
+            "AOYTrade.runtimeconfig.json").read_text(
+                encoding="utf-8"))["runtimeOptions"]
+        self.assertTrue(settings["configProperties"][
+            "System.Globalization.Invariant"])
+        self.assertEqual(settings["rollForward"], "Major")
+
+
+@unittest.skipIf(core._find_aoytrade() is None, "the helper isn't built")
+@unittest.skipUnless((SNAILS / "ShellSnail_Atrox_IT.uasset").is_file(),
+                     "the game isn't extracted")
 class InheritedIconTests(unittest.TestCase):
     def test_an_item_without_its_own_icon_inherits_its_parents(self):
         with tempfile.TemporaryDirectory() as tmp:

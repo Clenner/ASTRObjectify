@@ -42,6 +42,12 @@ using UAssetAPI.UnrealTypes;
 using Kismet = UAssetAPI.Kismet.Bytecode.Expressions;
 using Kx = UAssetAPI.Kismet.Bytecode.KismetExpression;
 
+// Always UTF-8, so names keep their letters whatever language Windows is in.
+Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),
+    new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+Console.SetError(new StreamWriter(Console.OpenStandardError(),
+    new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+
 if (args.Length < 2)
 {
     Console.Error.WriteLine("Usage: AOYTrade <verify|dump> <file.uasset>");

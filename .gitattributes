@@ -2,3 +2,7 @@
 * text=auto
 *.uasset binary
 *.uexp binary
+# Windows needs its own line endings in .bat files, Linux needs its own in .sh files,
+# also in the ZIP that GitHub makes.
+*.bat text eol=crlf
+*.sh text eol=lf

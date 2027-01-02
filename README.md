@@ -185,7 +185,7 @@ and the AOYMesh exporter, so item icons decode and catalog models preview
 straight from the game files.
 
 ## Run
-Run `py interface.py` from the project folder.
+Run `py interface.py` from the project folder (on Linux: `python3 interface.py`).
 
 > WARNING: features will not work if install/setup fails. If something breaks, re-run the installer.
 

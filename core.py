@@ -43,9 +43,22 @@ def _save_folder(filename: str, folder: Path) -> None:
     (target / filename).write_text(str(folder) + "\n", encoding="utf-8")
 
 
+def _steam_registry_folder() -> Path | None:
+    """Where Windows says Steam is installed."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Valve\Steam") as key:
+            folder = str(winreg.QueryValueEx(key, "SteamPath")[0]).strip()
+    except (ImportError, OSError):
+        return None
+    return Path(folder) if folder else None
+
+
 def _steam_libraries() -> list[Path]:
     """Every Steam library: the default folders plus those Steam lists."""
-    roots: list[Path] = []
+    installed = _steam_registry_folder()
+    roots: list[Path] = [installed] if installed else []
     for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
         base = os.environ.get(env_name)
         if base:
@@ -2461,7 +2474,8 @@ def _uassetapi_mutate(op: str, uasset_path: str | Path, *op_args: str | int | fl
     asset = Path(uasset_path).expanduser().resolve()
     cmd = [_dotnet(), str(tool), op, str(asset), *(str(a) for a in op_args)]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=180)
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"AOYTrade helper failed: {exc}") from exc
     if result.returncode == 0:
@@ -2565,7 +2579,8 @@ def _resolve_item_ref(item: str | int, uasset_path: str | Path) -> int:
         )
     try:
         result = subprocess.run([_dotnet(), str(tool), "resolve", str(asset), item],
-                                capture_output=True, text=True, timeout=180)
+                                capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=180)
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"AOYTrade helper failed: {exc}") from exc
     if result.returncode == 0:
@@ -3179,7 +3194,8 @@ def _run_aoytrade_json(op: str, *op_args: str | int | float | Path,
         )
     cmd = [_dotnet(), str(tool), op, *(str(a) for a in op_args)]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"AOYTrade helper failed: {exc}") from exc
     if result.returncode != 0:
@@ -7798,6 +7814,19 @@ def save_unreal_folder(folder: str | Path) -> Path:
     return path
 
 
+def _epic_unreal_folder() -> Path | None:
+    """Where the Epic Games Launcher installed Unreal 4.27."""
+    listed = (Path(os.environ.get("ProgramData") or "C:/ProgramData")
+              / "Epic/UnrealEngineLauncher/LauncherInstalled.dat")
+    try:
+        entries = json.loads(
+            listed.read_text(encoding="utf-8-sig"))["InstallationList"]
+        return next((Path(entry["InstallLocation"]) for entry in entries
+                     if entry.get("AppName") == "UE_4.27"), None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def find_unreal_cmd() -> Path | None:
     override = os.environ.get("AOY_UE_CMD")
     if override and Path(override).expanduser().is_file():
@@ -7807,6 +7836,9 @@ def find_unreal_cmd() -> Path | None:
     if saved is not None:
         folders.append(saved)
     if sys.platform.startswith("win"):
+        listed = _epic_unreal_folder()
+        if listed is not None:
+            folders.append(listed)
         for env_name in ("ProgramFiles", "ProgramFiles(x86)"):
             base = os.environ.get(env_name)
             if base:

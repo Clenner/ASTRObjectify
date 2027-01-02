@@ -91,22 +91,38 @@ fi
 "$PYTHON_BIN" -m pip install --upgrade pip --quiet 2>/dev/null || \
     "$PYTHON_BIN" -m pip install --upgrade pip --user --quiet 2>/dev/null || true
 
-echo "Installing preview helpers (pillow, numpy, texture2ddecoder)..."
-"$PYTHON_BIN" -m pip install pillow numpy texture2ddecoder --quiet 2>/dev/null || \
-    "$PYTHON_BIN" -m pip install --user pillow numpy texture2ddecoder --quiet 2>/dev/null || \
-    "$PYTHON_BIN" -m pip install pillow numpy texture2ddecoder --break-system-packages --quiet || true
+pip_install() {
+    "$PYTHON_BIN" -m pip install "$@" --quiet 2>/dev/null || \
+        "$PYTHON_BIN" -m pip install --user "$@" --quiet 2>/dev/null || \
+        "$PYTHON_BIN" -m pip install "$@" --break-system-packages --quiet
+}
 
-if ! "$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1; then
-    echo "Installing PySide6..."
-    if ! "$PYTHON_BIN" -m pip install PySide6 --quiet 2>/dev/null; then
-        if ! "$PYTHON_BIN" -m pip install --user PySide6 --quiet 2>/dev/null; then
-            "$PYTHON_BIN" -m pip install PySide6 --break-system-packages --quiet || {
-                echo "ERROR: PySide6 installation failed." >&2
-                echo "Try installing manually: pip install PySide6 (or via virtualenv)" >&2
-                exit 1
-            }
-        fi
-    fi
+echo "Installing preview helpers (pillow, texture2ddecoder)..."
+for helper in pillow texture2ddecoder; do
+    pip_install "$helper" || echo "WARNING: $helper failed to install; previews may be limited."
+done
+
+if ! "$PYTHON_BIN" -c "import PySide6, numpy" >/dev/null 2>&1; then
+    echo "Installing PySide6 and numpy..."
+    pip_install PySide6 numpy || {
+        echo "ERROR: PySide6 and numpy installation failed." >&2
+        echo "Try installing manually: pip install PySide6 numpy (or via virtualenv)" >&2
+        exit 1
+    }
+fi
+
+# Qt can't open a window under X11 without this small system library.
+if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libxcb-cursor'; then
+    echo "Installing the xcb-cursor library that AOY's window needs..."
+    if command -v apt-get >/dev/null 2>&1; then
+        sudo apt-get install -y libxcb-cursor0
+    elif command -v dnf >/dev/null 2>&1; then
+        sudo dnf install -y xcb-util-cursor
+    elif command -v pacman >/dev/null 2>&1; then
+        sudo pacman -S --noconfirm xcb-util-cursor
+    elif command -v zypper >/dev/null 2>&1; then
+        sudo zypper install -y libxcb-cursor0
+    fi || echo "WARNING: xcb-cursor was not installed. If AOY won't open, install it with your package manager."
 fi
 
 mkdir -p "$ROOT_DIR/Workspaces"
@@ -130,7 +146,6 @@ fi
 if [ ! -d "$ROOT_DIR/local/CAS" ]; then
     echo "Installing CAS release files..."
     CAS_DEST="$ROOT_DIR/local/CAS"
-    mkdir -p "$CAS_DEST"
     CAS_URL=$(curl -sL -H "User-Agent: AOY-Installer" "https://api.github.com/repos/LongerWarrior/UEAssetToolkitGenerator/releases/latest" | "$PYTHON_BIN" -c "
 import sys, json
 try:
@@ -143,13 +158,15 @@ except Exception:
     pass
 ")
     if [ -z "$CAS_URL" ]; then
-        echo "ERROR: No ZIP asset was found on the latest CAS release." >&2
-        exit 1
+        echo "WARNING: CAS could not be downloaded. AOY works without it." >&2
+    else
+        CAS_ZIP="$ROOT_DIR/local/CAS_release.zip"
+        if ! { curl -fL "$CAS_URL" -o "$CAS_ZIP" && unzip -q -o "$CAS_ZIP" -d "$CAS_DEST"; }; then
+            echo "WARNING: CAS download or extraction failed. AOY works without it." >&2
+            rm -rf "$CAS_DEST"
+        fi
+        rm -f "$CAS_ZIP"
     fi
-    CAS_ZIP="$ROOT_DIR/local/CAS_release.zip"
-    curl -L "$CAS_URL" -o "$CAS_ZIP"
-    unzip -q -o "$CAS_ZIP" -d "$CAS_DEST"
-    rm -f "$CAS_ZIP"
 fi
 
 DOTNET_DIR="$HOME/.dotnet"
@@ -199,12 +216,13 @@ if [ -f "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" ]; then
         export DOTNET_ROOT="$DOTNET_DIR"
     fi
     if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks 2>/dev/null | grep -q '^8\.'; then
+        # A full output folder breaks the build when its name has an apostrophe.
         echo "Building AOYTrade UAssetAPI helper..."
-        dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -o "$ROOT_DIR/local/AOYTrade" --nologo -v q || \
+        dotnet publish "$ROOT_DIR/tools/AOYTrade/AOYTrade.csproj" -c Release -p:PublishDir=../../local/AOYTrade/ --nologo -v q || \
             echo "WARNING: AOYTrade build failed; trade editing will be unavailable."
         if [ -f "$ROOT_DIR/tools/AOYMesh/AOYMesh.csproj" ]; then
             echo "Building AOYMesh exporter (CUE4Parse)..."
-            dotnet publish "$ROOT_DIR/tools/AOYMesh/AOYMesh.csproj" -c Release -o "$ROOT_DIR/local/AOYMesh" --nologo -v q || \
+            dotnet publish "$ROOT_DIR/tools/AOYMesh/AOYMesh.csproj" -c Release -p:PublishDir=../../local/AOYMesh/ --nologo -v q || \
                 echo "WARNING: AOYMesh build failed; model previews may be limited."
         fi
     else
@@ -221,11 +239,10 @@ if [ ! -d "$ROOT_DIR/local/UEAssetToolkit-Fixes" ]; then
     unzip -q -o "$ZIP_FILE" -d "$TEMP_DIR"
     EXTRACTED_ROOT=$(find "$TEMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
     if [ -z "$EXTRACTED_ROOT" ]; then
-        echo "ERROR: Toolkit archive was empty." >&2
-        rm -rf "$TEMP_DIR" "$ZIP_FILE"
-        exit 1
+        echo "WARNING: UEAssetToolkit could not be downloaded. Only custom icons and models need it." >&2
+    else
+        mv "$EXTRACTED_ROOT" "$ROOT_DIR/local/UEAssetToolkit-Fixes"
     fi
-    mv "$EXTRACTED_ROOT" "$ROOT_DIR/local/UEAssetToolkit-Fixes"
     rm -rf "$TEMP_DIR" "$ZIP_FILE"
 fi
 
@@ -249,7 +266,7 @@ except Exception:
     fi
 
     REPAK_ARCHIVE="$ROOT_DIR/local/repak_dl"
-    curl -L "$REPAK_URL" -o "$REPAK_ARCHIVE"
+    curl -fL "$REPAK_URL" -o "$REPAK_ARCHIVE"
     REPAK_TEMP="$ROOT_DIR/local/repak-temp"
     mkdir -p "$REPAK_TEMP"
 
@@ -330,9 +347,9 @@ if [ -f "$ROOT_DIR/local/UEAssetToolkit-Fixes/AssetGenerator/AssetGenerator.uplu
     cp -r "$ROOT_DIR/local/UEAssetToolkit-Fixes/AssetDumper" "$PLUGINS_DIR/"
 
     "$PYTHON_BIN" -c "
-import json
+import json, sys
 from pathlib import Path
-project = Path('$PROJECT_DIR')
+project = Path(sys.argv[1])
 uproject = project / 'AOYAssetProject.uproject'
 data = {
     'FileVersion': 3,
@@ -346,10 +363,9 @@ data = {
     ]
 }
 uproject.write_text(json.dumps(data, indent=4) + '\n', encoding='utf-8')
-"
+" "$PROJECT_DIR"
 else
-    echo "ERROR: Toolkit plugin source files are missing; cannot configure AOYAssetProject." >&2
-    exit 1
+    echo "WARNING: Toolkit plugin source files are missing; cannot configure AOYAssetProject." >&2
 fi
 
 UE_CMD="${AOY_UE_CMD:-}"
@@ -400,7 +416,7 @@ else
     CHECK_FAIL=1
 fi
 
-if "$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1; then
+if "$PYTHON_BIN" -c "import PySide6, numpy" >/dev/null 2>&1; then
     echo "[OK] Python and PySide6 are available."
     if "$PYTHON_BIN" -c "import texture2ddecoder, PIL, numpy" >/dev/null 2>&1; then
         echo "[OK] Texture and model preview helpers are available."
@@ -409,7 +425,7 @@ if "$PYTHON_BIN" -c "import PySide6" >/dev/null 2>&1; then
         echo "          Run: pip install pillow numpy texture2ddecoder"
     fi
 else
-    echo "[MISSING] PySide6 is not available."
+    echo "[MISSING] PySide6 or numpy is not available."
     CHECK_FAIL=1
 fi
 

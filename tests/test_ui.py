@@ -1836,6 +1836,21 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(watcher.eventFilter(box, event))
         self.assertFalse(event.isAccepted())
 
+    def test_windows_fit_on_a_small_screen(self):
+        from PySide6.QtCore import QRect
+        dialog = QDialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog.setMinimumSize(1040, 720)
+        interface.effects.fit_screen(dialog, QRect(0, 0, 1000, 600))
+        self.assertLessEqual(dialog.width(), 1000)
+        self.assertLess(dialog.height(), 600)
+        self.assertGreaterEqual(dialog.y(), 0)
+        # A window that fits is left alone.
+        dialog.setMinimumSize(300, 200)
+        dialog.resize(400, 300)
+        interface.effects.fit_screen(dialog, QRect(0, 0, 1000, 600))
+        self.assertEqual((dialog.width(), dialog.height()), (400, 300))
+
     def test_safe_launch_does_every_step_in_order(self):
         self.assertIn("Safe Launch...", self.labels(self.window.file_menu))
         self.assertEqual(self.safe_launch(), [
