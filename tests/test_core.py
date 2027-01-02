@@ -147,12 +147,30 @@ class CustomItemOutputTests(WorkspaceCase):
         self.assertEqual(prep["custom_refs"],
                          {self.LAMP + "_BP", "/Game/Mods/AOY/Mod/Rock_BP"})
 
+    def test_the_catalog_page_follows_the_printer(self):
+        def pick(name):
+            with mock.patch.object(core, "_write_spot") as write:
+                core.set_custom_item_printers(
+                    self.workspace, {name: [self.LAMP + "_BP"]}, self.root)
+            return [(c.args[1]["id"], c.args[2]["category"].rsplit("_", 1)[-1])
+                    for c in write.call_args_list]
+
+        self.assertEqual(pick("Small Printer (T1)"), [("Lamp", "SmFab")])
+        self.assertEqual(pick("Small Printer (T1)"), [])     # Already there.
+        plan = core.read_item_plan(self.workspace, self.root)
+        next(i for i in plan["items"] if i["id"] == "Lamp")["category"] = \
+            "/Game/Page/Page"
+        core.write_item_plan(self.workspace, plan, self.root)
+        self.assertEqual(pick("Medium Printer (T2)"), [])    # Picked by hand.
+
     def test_a_custom_item_stays_in_the_printers_you_pick(self):
         ref = self.LAMP + "_BP"
         self.assertEqual(self.printers_with(ref), ["Backpack Printer"])
-        core.set_custom_item_printers(self.workspace, {
-            "Backpack Printer": ["/Game/Mods/AOY/Mod/Rock_BP"],
-            "Small Printer (T1)": [ref, "/Game/A_BP"]}, self.root)
+        with mock.patch.object(core, "_write_spot", side_effect=OSError), \
+                self.assertRaises(OSError):      # A file that can't be read.
+            core.set_custom_item_printers(self.workspace, {
+                "Backpack Printer": ["/Game/Mods/AOY/Mod/Rock_BP"],
+                "Small Printer (T1)": [ref, "/Game/A_BP"]}, self.root)
         self.assertEqual(self.printers_with(ref), ["Small Printer (T1)"])
         # Only the mod's own items are handled here.
         self.assertEqual(self.printers_with("/Game/A_BP"), [])
@@ -166,12 +184,16 @@ class CustomItemOutputTests(WorkspaceCase):
 
     def test_reverting_the_printers_keeps_custom_items_in_the_backpack(self):
         ref = self.LAMP + "_BP"
-        core.set_custom_item_printers(
-            self.workspace, {"Medium Printer (T2)": [ref]}, self.root)
-        core.mark_workspace_editor(self.workspace, "printers", {"x"},
-                                   self.root)
-        core.revert_workspace_editor(self.workspace, "printers", self.root)
+        with mock.patch.object(core, "_write_spot") as write:
+            core.set_custom_item_printers(
+                self.workspace, {"Medium Printer (T2)": [ref]}, self.root)
+            core.mark_workspace_editor(self.workspace, "printers", {"x"},
+                                       self.root)
+            core.revert_workspace_editor(self.workspace, "printers", self.root)
         self.assertEqual(self.printers_with(ref), ["Backpack Printer"])
+        # Its catalog page goes there and back with it.
+        self.assertEqual([c.args[2]["category"].rsplit("_", 1)[-1]
+                          for c in write.call_args_list], ["MedFab", "Backpack"])
 
     def test_reverting_the_printers_never_deletes_a_custom_item(self):
         entry = {"item_path": self.LAMP + "_IT/Lamp_IT",
@@ -1532,6 +1554,13 @@ class KitBuildTests(WorkspaceCase):
             # behind another.
             self.assertGreater(spot["category_sequence"], 20)
             self.assertEqual(spot["variation_sequence"], 0)
+        # The catalog's pages are printers, so the picked printer decides.
+        small = {"size": 1, "printers": ["Small Printer (T1)"]}
+        self.assertIn("ItemCategory_SmFab", core.catalog_spot(small)["category"])
+        both = {"size": 2, "printers": ["Backpack Printer",
+                                        "Small Printer (T1)"]}
+        self.assertIn("ItemCategory_Backpack",
+                      core.catalog_spot(both)["category"])
         picked = {"category": "/Game/Page/Page", "category_sequence": 4,
                   "variation_sequence": 2}
         self.assertEqual(core.catalog_spot(picked), picked)

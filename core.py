@@ -1145,6 +1145,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
         plan = read_item_plan(workspace, root)
         if plan["items"]:
             for item in plan["items"]:
+                was = catalog_spot(item)
                 if editor == "printers":
                     item.pop("printers", None)
                 elif item.pop("unlock_cost", 0):
@@ -1152,7 +1153,7 @@ def revert_workspace_editor(workspace_path: str | Path, editor: str,
                         "file": str(mod_game_asset(
                             workspace, item["asset_rel"], root)),
                         "export": "*", "prop": "UnlockCost", "value": 0}])
-                if item.pop("spot", None):
+                if item.pop("spot", None) or catalog_spot(item) != was:
                     _write_spot(workspace, item, {
                         "base_item": None,
                         **catalog_spot({**item, "category_sequence": 0,
@@ -4408,11 +4409,18 @@ def set_custom_item_printers(workspace_path, printers: dict,
     each item, so later item saves don't put it back in the backpack.
     """
     plan = read_item_plan(workspace_path, root)
+    moved = []
     for item in plan["items"]:
+        was = catalog_spot(item)
         item["printers"] = [name for name in PRINTER_TARGETS
                             if item.get("bp_ref") in (printers.get(name) or ())]
+        spot = catalog_spot(item)
+        if spot != was and not item.get("spot"):
+            moved.append((item, spot))
     sync_custom_item_integrator(workspace_path, plan, root)
     write_item_plan(workspace_path, plan, root)
+    for item, spot in moved:
+        _write_spot(workspace_path, item, spot, root)
 
 
 def move_item_trades(workspace_path, old_ref: str, new_ref: str = "",
@@ -5084,7 +5092,12 @@ def catalog_spot(item: dict) -> dict:
         return {"category": item["category"],
                 "category_sequence": item.get("category_sequence") or 0,
                 "variation_sequence": item.get("variation_sequence") or 0}
-    page = f"ItemCategory_{CATALOG_PAGES[max(0, _item_size(item.get('size')))]}"
+    printers = [name for name in PRINTER_TARGETS
+                if name in (item.get("printers") or ())]
+    # The pages are the printers, so an item sits with the first one it's in.
+    place = (list(PRINTER_TARGETS).index(printers[0]) + 1 if printers
+             else max(0, _item_size(item.get("size"))))
+    page = f"ItemCategory_{CATALOG_PAGES[place]}"
     return {"category": f"/Game/Items/ItemTypes/CatalogCategories/{page}/{page}",
             "category_sequence": CATALOG_END, "variation_sequence": 0}
 
@@ -6422,6 +6435,7 @@ def update_custom_item(workspace_path, item_id: str, changes: dict,
     }
     class_name = str(entry.get("class_name") or item_id)
     spec = _kit_spec_from_changes(merged, class_name)
+    spec["printers"] = entry.get("printers")
     spec["slot_types"] = _slot_types_for_workspace(workspace, root)
     old_baked = _paint_baked_path(workspace, class_name)
     requested_surface = str(merged.get("surface_source") or "").strip()
@@ -7258,7 +7272,9 @@ def read_catalog(workspace_path, root: str | Path | None = None) -> list[dict]:
         if entry["custom"] and was["base"] not in entries \
                 and not was["category"]:
             # An older build has no page at all; saving gives it one.
-            was.update(catalog_spot({"size": plan.get(package, {}).get("size")}),
+            was.update(catalog_spot({
+                key: plan.get(package, {}).get(key)
+                for key in ("size", "printers")}),
                        base="", new=True)
         if was["base"] in entries or not was["category"]:
             continue

@@ -1249,6 +1249,15 @@ class CreativeMissionTests(unittest.TestCase):
             self.assertEqual(made, list(core.MISSION_GAMERULE_TARGETS))
             for rel in made:
                 with self.subTest(rel):
+                    signals = {
+                        found["item_name"]: found["class_name"]
+                        for found in core._aoytrade_json(
+                            "imports", core.mod_game_asset(
+                                workspace, rel, root))["imports"]
+                        if found["item_name"].endswith("DelegateSignature")}
+                    for name in ("Signal", "EnableSignal"):
+                        self.assertEqual(signals.get(
+                            name + "__DelegateSignature"), "DelegateFunction")
                     self.check(core._aoytrade_json(
                         "bytecode", core.mod_game_asset(workspace, rel, root),
                         "ReceiveTick")["functions"][0]["script"])
@@ -1274,9 +1283,14 @@ class CreativeMissionTests(unittest.TestCase):
             step("FinishSpawningActor"),
             step("LetBool", "bCreativeModeActive", '"True"'),
             step("OnRep_MissionsManager"),
+            # The mission log waits for the old manager to say it is ready.
+            step("CallMulticastDelegate", "OnMissionsInitialized",
+                 "AOYOldMissions"),
             step("K2_DestroyActor"),
             # Also when creative was switched on later. It ends the repeating.
             step("LetBool", "bMissionsDisabled", '"False"'),
+            # Its screen only looks again when it's told about creative mode.
+            step("CallMulticastDelegate", "OnCreativeModeEnabledChanged"),
             step("SetVisibility", "MissionLogActor"),
             step("SetActorEnableCollision", "MissionLogActor"),
         ]

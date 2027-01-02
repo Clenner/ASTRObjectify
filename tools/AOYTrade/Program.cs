@@ -7418,6 +7418,17 @@ if (command == "bp-add-function")
                 ContextExpression = call,
             });
         }
+        // Tells everything that listens for it.
+        void Announce(UAssetAPI.Kismet.Bytecode.Expressions.EX_Context signal,
+                      string signature,
+                      params UAssetAPI.Kismet.Bytecode.KismetExpression[] values)
+            => body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_CallMulticastDelegate
+            {
+                StackNode = EnsureAssetImport(asset,
+                    astro + "/" + signature + "__DelegateSignature",
+                    "DelegateFunction", "/Script/CoreUObject"),
+                Delegate = signal, Parameters = values,
+            });
         void Set(UAssetAPI.Kismet.Bytecode.KismetExpression to, bool yes)
             => body.Add(new UAssetAPI.Kismet.Bytecode.Expressions.EX_LetBool
             {
@@ -7514,10 +7525,15 @@ if (command == "bp-add-function")
         var none = Unless(Valid(New()));
         Do(World(), astro, "AstroGameState", "OnRep_MissionsManager",
             new UAssetAPI.Kismet.Bytecode.Expressions.EX_NoObject());
+        // The mission log waits for the old one to say its missions are ready.
+        Announce(Mission(Old(), "OnMissionsInitialized"), "Signal");
         Do(Old(), "/Script/Engine", "Actor", "K2_DestroyActor");
         jumps.Add((none, body.Count));
         jumps.Add((loaded, body.Count));
         Set(Mission(Manager(), "bMissionsDisabled"), false);
+        // The log's screen says missions are off until this makes it look again.
+        // The game also switches them off once more when the play starts.
+        Announce(State("OnCreativeModeEnabledChanged"), "EnableSignal", Yes(true));
         jumps.Add((on, body.Count));
 
         UAssetAPI.Kismet.Bytecode.KismetExpression Player() => PureCall(astro,
