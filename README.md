@@ -84,7 +84,8 @@
 - **Item IO and logic** &mdash; in **Paint, Power and Logic**, paint faces (hold and drag
   to paint many, Ctrl+Z to undo a stroke), place power cable sockets (IOs)
   with numeric IDs, and build logic in a Blueprint-style node editor. Click
-  **Edit IO** to change a socket's number. Logic runs
+  **Edit IO** to change a socket's number, what it is, or how far a cable pulled
+  out of it can reach (normally 12 m). Logic runs
   from **On Use** (when the player uses the item; plug in a **Text** or a **Key**
   to change what the prompt says and which button it waits for), **On Tick** (every
   frame; its **dt** pin is the seconds since the last frame) and/or **Timer** (runs

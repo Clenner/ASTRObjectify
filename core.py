@@ -5709,6 +5709,23 @@ KIT_STAND_INS = {"/Game/Slots/ChassisSlots/XLChassis_BodySlot":
                  "/Game/Slots/ChassisSlots/XLChassis_BodySlot_Extended"}
 
 
+# How far a cable pulled from a plug reaches, in metres (100 Unreal units).
+# It snaps a metre after that, as the game's own cable does.
+CABLE_NORMAL = 12
+CABLE_METERS = (2, 100)
+CABLE_GAME = "/Game/Connectors/PowerCable_Streaming"
+CABLE_STAND_IN = "AOYCableStandIn"
+
+
+def cable_meters(value) -> int:
+    """A cable length that can be used; the normal one when there is none."""
+    try:
+        meters = round(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return CABLE_NORMAL
+    return max(CABLE_METERS[0], min(CABLE_METERS[1], meters))
+
+
 def _slot_list_name(slot_name: str) -> str:
     """The list of items that may not go in a custom slot type."""
     return slot_name + "List"
@@ -5725,7 +5742,8 @@ def slot_part_names(slot_types, names) -> set[str]:
     """Which of these files AOY made for slots, so they're no loose files."""
     known = {stem for slot in slot_types for stem in _slot_stems(slot["id"])}
     return {name for name in names
-            if name in known or name.startswith("AOYOff_")}
+            if name in known
+            or name.startswith(("AOYOff_", "AOYPlug_", "AOYCable_"))}
 
 
 def refresh_slot_lists(workspace_path, plan: dict, root=None) -> None:
@@ -6229,14 +6247,15 @@ def _connector_slot_specs(
         mesh_hint: str,
         connectors, slot_types=None) -> list[tuple[tuple[float, float, float],
                                                    tuple[float, float, float],
-                                                   str, str]]:
+                                                   str, str, int]]:
     """IO points/rotations converted into the imported mesh's local space.
 
     The preview reads an .obj file verbatim, but Unreal's OBJ importer mirrors
     it into the mesh (x, -y, z). FBX previews are already the kit's re-export of
     the imported mesh, and /Game/ meshes come straight from the cooked asset, so
     both already match the mesh's local space. Older saves store only a point;
-    newer ones append pitch/yaw/roll, an IO ID and a slot type.
+    newer ones append pitch/yaw/roll, an IO ID, a slot type and, for a plug
+    that isn't normal, how many metres its cable reaches.
     """
     is_obj = str(mesh_hint or "").strip().lower().endswith(".obj")
     result = []
@@ -6264,7 +6283,9 @@ def _connector_slot_specs(
         if is_obj:
             y = -y
             rotation = (rotation[0], -rotation[1], -rotation[2])
-        result.append(((x, y, z), rotation, io_id, io_type))
+        cable = (cable_meters(item[8]) if len(item) > 8
+                 and io_type == "cable_plug" else CABLE_NORMAL)
+        result.append(((x, y, z), rotation, io_id, io_type, cable))
     return result
 
 
@@ -8575,6 +8596,40 @@ def _kit_item_script(package: str, class_name: str, spec: dict,
             "    unreal.EditorLoadingAndSavingUtils.save_packages("
             "[off_bp.get_outermost()], False)",
         ]
+    if spec.get("cables"):
+        # The kit lacks the game's cable, so an empty one stands in for it
+        # until the plugs' own cables are cooked.
+        lines += [
+            "    def child(name, parent, **values):",
+            "        path = PKG + '/' + name",
+            "        if unreal.EditorAssetLibrary.does_asset_exist(path):",
+            "            unreal.EditorAssetLibrary.delete_asset(path)",
+            "        made_by = unreal.BlueprintFactory()",
+            "        made_by.set_editor_property('parent_class', parent)",
+            "        made = at.create_asset(name, PKG, unreal.Blueprint, "
+            "made_by)",
+            "        made_class = unreal.load_object(None, "
+            "path + '.' + name + '_C')",
+            "        made_cdo = unreal.get_default_object(made_class)",
+            "        for key, value in values.items():",
+            "            made_cdo.set_editor_property(key, value)",
+            "        unreal.EditorLoadingAndSavingUtils.save_packages("
+            "[made.get_outermost()], False)",
+            "        return made_class",
+            f"    cable_parent = child({CABLE_STAND_IN!r}, "
+            "unreal.SlotConnection, DragDistance=1.0, BreakDistance=1.0)",
+            "    plug_parent = unreal.load_object(None, "
+            "'/Game/Slots/PowerSlot_StreamingCable."
+            "PowerSlot_StreamingCable_C')",
+        ]
+        for meters in spec["cables"]:
+            lines += [
+                f"    cable = child('AOYCable_{meters}', cable_parent, **{{"
+                f"'DragDistance': {meters * 100.0}, "
+                f"'BreakDistance': {meters * 100.0 + 100}}})",
+                f"    child('AOYPlug_{meters}', plug_parent, "
+                "ConnectionClass=cable)",
+            ]
     lines += [
         "    fac = unreal.BlueprintFactory()",
         "    fac.set_editor_property('parent_class', unreal.PhysicalItem)",
@@ -9190,14 +9245,16 @@ def _item_slots(package: str, spec: dict) -> list[dict]:
     own = {str(slot["slot_class"]): str(slot.get("id"))
            for slot in spec.get("slot_types") or [] if slot.get("slot_class")}
     wanted = [(ITEM_SIZES[_item_size(spec.get("size"))][2],
-               not connectors or POWER_BASE in linked)]
-    for _point, _rotation, io_id, io_type in connectors:
+               not connectors or POWER_BASE in linked, CABLE_NORMAL)]
+    for _point, _rotation, io_id, io_type, cable in connectors:
         wanted.append((io_slot_class(io_type, spec.get("slot_types")),
-                       io_type == CABLE_PLUG or io_id in linked))
+                       io_type == CABLE_PLUG or io_id in linked, cable))
     return [{"game": game, "drawn": own.get(game), "powered": powered,
-             "class": game if powered
+             "cable": cable,
+             "class": f"{package}/AOYPlug_{cable}" if cable != CABLE_NORMAL
+             else game if powered
              else _off_slot_class(package, game, game in own)}
-            for game, powered in wanted]
+            for game, powered, cable in wanted]
 
 
 def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
@@ -9252,7 +9309,7 @@ def _add_item_body(blueprint: Path, package: str, class_name: str, spec: dict,
               "location": [0, 0, 0], "rotation": [0, 0, 180],
               "variable": True, "hidden": size == NO_SIZE}]
     slot_types = spec.get("slot_types") or []
-    for index, (point, rotation, io_id, io_type) in enumerate(
+    for index, (point, rotation, io_id, _type, _cable) in enumerate(
             _connector_slot_specs(
                 spec.get("mesh_source") or mesh, spec.get("connectors"),
                 slot_types)):
@@ -9309,7 +9366,9 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
     slot_builds: list[dict] = []
     slot_entries: dict[str, dict] = {}
     off_slots: dict[str, str] = {}
-    for made in _item_slots(package, spec):
+    made_slots = _item_slots(package, spec)
+    cables = sorted({made["cable"] for made in made_slots} - {CABLE_NORMAL})
+    for made in made_slots:
         slot_name = made["class"].rsplit("/", 1)[-1]
         if made["drawn"] is None:
             if not made["powered"]:
@@ -9324,7 +9383,8 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
                             "mesh_source": slot_mesh.as_posix()})
     spec = {**spec, "slot_builds": slot_builds, "off_slots": [
         {"name": name, "parent": KIT_STAND_INS.get(game, game)}
-        for name, game in off_slots.items()]}
+        for name, game in off_slots.items()],
+        "cables": cables}
     try:
         script.write_text(_kit_item_script(package, class_name, spec,
                                            result_file.as_posix()),
@@ -9346,6 +9406,8 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
                       for name in (build["name"], build["name"] + "Mesh",
                                    _slot_list_name(build["name"]))]
         slot_names += off_slots
+        slot_names += [f"{kind}_{meters}" for meters in cables
+                       for kind in ("AOYPlug", "AOYCable")]
         cooked_root = _cook_kit_item(
             project, package, class_name,
             [str(entry.get("class_name") or entry.get("id") or "")
@@ -9361,6 +9423,11 @@ def build_kit_item(workspace_path, class_name: str, spec: dict,
                 _aoytrade_json("rename-refs", cooked_root / f"{name}.uasset",
                                KIT_STAND_INS[game].rsplit("/", 1)[-1],
                                game.rsplit("/", 1)[-1])
+        for meters in cables:
+            _aoytrade_json("rename-refs",
+                           cooked_root / f"AOYCable_{meters}.uasset",
+                           CABLE_STAND_IN, CABLE_GAME.rsplit("/", 1)[-1],
+                           CABLE_GAME.rsplit("/", 1)[0] + "/")
         _apply_item_look(cooked_root / f"{class_name}_IT.uasset", spec)
         _add_item_body(cooked_root / f"{class_name}_BP.uasset", package,
                        class_name, spec, root)
@@ -10374,7 +10441,7 @@ def apply_item_logic(workspace_path, class_name: str, graph: dict,
         ios = _item_ios(connectors)
         kinds = {io["id"]: io["type"] for io in ios}
         linked = power_links(graph, ios)
-        for index, (_point, _rotation, io_id, _io_type) in enumerate(
+        for index, (_point, _rotation, io_id, *_rest) in enumerate(
                 _connector_slot_specs("", connectors)):
             if io_id:
                 io_slots[io_id] = _io_slot_name(io_id, index)

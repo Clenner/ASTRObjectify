@@ -948,6 +948,30 @@ class KitBuildTests(WorkspaceCase):
             self.assertAlmostEqual(got, wanted)
         self.assertEqual(plug["rotation"], [90, 0, 0])
 
+    def test_a_plug_can_have_a_longer_or_shorter_cable(self):
+        asked = self.bodied({**self.LOOK, "size": 1, "connectors": [
+            [0, 0, 0, 0, 0, 0, "1", "cable_plug", "20"],
+            [0, 0, 0, 0, 0, 0, "2", "cable_plug", "12"],
+            [0, 0, 0, 0, 0, 0, "3", "cable_plug", "power_io"],
+            [0, 0, 0, 0, 0, 0, "4", "cable_plug", "99999"],
+            [0, 0, 0, 0, 0, 0, "5", "t2", "20"]]})
+        game = "/Game/Slots/PowerSlot_StreamingCable"
+        self.assertEqual(
+            [slot["slot_class"] for slot in
+             asked["bp-add-child-slots"]["slots"][1:]],
+            ["/Game/Mods/AOY/Mod/AOYPlug_20", game, game,
+             f"/Game/Mods/AOY/Mod/AOYPlug_{core.CABLE_METERS[1]}",
+             "/Game/Mods/AOY/Mod/AOYOff_ChassisSlot"])
+
+    def test_a_cable_is_dragged_as_far_as_asked_and_snaps_later(self):
+        script = core._kit_item_script("/Game/Mods/AOY/Mod", "Lamp", {
+            "cables": [20, 5]}, "result.json")
+        compile(script, "build_item.py", "exec")
+        for words in ("'AOYCable_20'", "'AOYPlug_20'", "'AOYCable_5'",
+                      "'DragDistance': 2000.0", "'BreakDistance': 2100.0",
+                      "'DragDistance': 500.0", "'BreakDistance': 600.0"):
+            self.assertIn(words, script)
+
     def test_an_io_slot_type_picks_its_game_slot_class(self):
         asked = self.bodied({**self.LOOK, "size": 1, "connectors": [
             [70, 0, 10, 0, 0, 0, "1", "t2"],
@@ -1102,10 +1126,10 @@ class KitBuildTests(WorkspaceCase):
 
     def test_plugs_on_your_own_model_go_where_unreal_puts_the_model(self):
         # Unreal mirrors .obj files: (x, y, z) becomes (x, -y, z).
-        (point, rotation, _id, _type), = core._connector_slot_specs(
+        (point, rotation, *_rest), = core._connector_slot_specs(
             "C:/m.obj", [[1, 2, 3, 10, 20, 30, "1"]])
         self.assertEqual((point, rotation), ((1, -2, 3), (10, -20, -30)))
-        (point, rotation, _id, _type), = core._connector_slot_specs(
+        (point, rotation, _id, _type, _cable), = core._connector_slot_specs(
             "C:/m.fbx", [[1, 2, 3, 10, 20, 30, "1", "t2"]])
         self.assertEqual((point, rotation, _type), ((1, 2, 3), (10, 20, 30),
                                                     "t2"))
@@ -1241,10 +1265,10 @@ class KitBuildTests(WorkspaceCase):
         made = core.slot_part_names([{"id": "1"}], [
             "AOYSlot_1", "AOYSlot_1Mesh", "AOYSlot_1List", "AOYSlot_1_Off",
             "AOYSlot_1_OffMesh", "AOYSlot_1_OffList", "AOYOff_ChassisSlot",
-            "Lamp", "AOYSlot_7"])
+            "AOYPlug_20", "AOYCable_20", "Lamp", "AOYSlot_7"])
         self.assertNotIn("Lamp", made)
         self.assertNotIn("AOYSlot_7", made)
-        self.assertEqual(len(made), 7)
+        self.assertEqual(len(made), 9)
 
     def test_an_item_without_a_size_fits_slots_of_any_size(self):
         pair = {"slotlets": [[1, 1], [7, 1]],

@@ -192,6 +192,13 @@ class BuiltItemTests(unittest.TestCase):
         self.assertEqual(
             links[str(parts["BodySlot_GEN_VARIABLE"]["ChildSlotClass"])],
             "/Game/Slots/ChassisSlots/XLChassis_BodySlot/XLChassis_BodySlot")
+        # It can be in another folder too.
+        core._aoytrade_json("rename-refs", lamp, "XLChassis_BodySlot",
+                            "PowerSlot_Body", "/Game/Slots/")
+        parts, links, _exports = core._read_parts(lamp)
+        self.assertEqual(
+            links[str(parts["BodySlot_GEN_VARIABLE"]["ChildSlotClass"])],
+            "/Game/Slots/PowerSlot_Body/PowerSlot_Body")
         audit = core._aoytrade_json("audit-assets", self.folder)
         self.assertEqual((audit["failures"], audit["value_issues"]), ([], []))
 

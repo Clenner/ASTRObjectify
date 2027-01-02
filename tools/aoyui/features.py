@@ -21,7 +21,7 @@ from PySide6.QtGui import (QColor, QFont, QIntValidator, QKeySequence, QPainter,
 from PySide6.QtWidgets import (
     QButtonGroup, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget,
+    QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 BASE_GREY = core.MESH_GRAY
@@ -59,15 +59,17 @@ def _segment_distance(point, start, end) -> float:
 class IOPoint:
     """One IO connector: a point on the mesh plus its cable orientation."""
 
-    __slots__ = ("point", "matrix", "id", "type")
+    __slots__ = ("point", "matrix", "id", "type", "cable")
 
     def __init__(self, point, rotation=(0.0, 0.0, 0.0), matrix=None,
-                 io_id="", io_type=CABLE_PLUG):
+                 io_id="", io_type=CABLE_PLUG, cable=None):
         values = [float(value) for value in point]
         self.point = np.asarray(values[:3], dtype=np.float64)
         self.id = str(io_id or "")
         # Older saves have a power direction here; those were all cable plugs.
         self.type = str(io_type or "").strip().lower() or CABLE_PLUG
+        # How many metres a cable pulled from this plug reaches.
+        self.cable = core.cable_meters(cable)
         if matrix is not None:
             self.matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
         else:
@@ -141,10 +143,15 @@ class ModelCanvas(ModelView):
         return self._tri is not None and len(self._tri) > 0
 
     def connectors(self):
-        """Saved form: [x, y, z, pitch, yaw, roll, id, type]."""
+        """Saved form: [x, y, z, pitch, yaw, roll, id, type].
+
+        A plug whose cable doesn't have the normal length adds its metres.
+        """
         return [[float(io.point[0]), float(io.point[1]), float(io.point[2]),
                  float(io.rotation[0]), float(io.rotation[1]),
-                 float(io.rotation[2]), io.id, io.type]
+                 float(io.rotation[2]), io.id, io.type,
+                 *([str(io.cable)] if io.type == CABLE_PLUG
+                   and io.cable != core.CABLE_NORMAL else [])]
                 for io in self._ios]
 
     def io_summaries(self):
@@ -164,6 +171,7 @@ class ModelCanvas(ModelView):
         for index, item in enumerate(connectors or []):
             io_id = str(index + 1)
             io_type = CABLE_PLUG
+            cable = None
             if isinstance(item, dict):
                 point = item.get("point") or item.get("location") or (0, 0, 0)
                 rotation = item.get("rotation") or (0, 0, 0)
@@ -177,9 +185,12 @@ class ModelCanvas(ModelView):
                     io_id = str(values[6])
                 if len(values) > 7 and isinstance(values[7], str):
                     io_type = values[7]
+                if len(values) > 8:
+                    cable = values[8]
             try:
                 entry = IOPoint(
-                    point, rotation, io_id=io_id, io_type=io_type)
+                    point, rotation, io_id=io_id, io_type=io_type,
+                    cable=cable)
                 entry.type = self._known_type(entry.type)
                 self._ios.append(entry)
             except (TypeError, ValueError, IndexError):
@@ -890,6 +901,22 @@ class FeaturesDialog(QDialog):
         slot_combo.setToolTip(
             "What this IO is: a power cable plug, or an item slot of a size.")
         form.addRow("Slot Type", slot_combo)
+        cable_spin = dialog.cable_spin = QSpinBox()
+        cable_spin.setRange(*core.CABLE_METERS)
+        cable_spin.setSuffix(" m")
+        cable_spin.setValue(io.cable)
+        cable_spin.setToolTip(
+            "How far a cable can reach when you pull it out of this plug. "
+            f"Normal is {core.CABLE_NORMAL} m.")
+        form.addRow("Max Cable Distance", cable_spin)
+
+        def show_cable():
+            plug = slot_combo.currentData() == CABLE_PLUG
+            cable_spin.setVisible(plug)
+            form.labelForField(cable_spin).setVisible(plug)
+
+        slot_combo.currentIndexChanged.connect(show_cable)
+        show_cable()
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Save
                                    | QDialogButtonBox.Cancel)
@@ -931,6 +958,7 @@ class FeaturesDialog(QDialog):
             return
         io.id = id_edit.text().strip() or str(index + 1)
         io.type = str(slot_combo.currentData() or CABLE_PLUG)
+        io.cable = dialog.cable_spin.value()
         self.canvas._render()
         self.node_editor.set_ios(self.canvas.io_summaries())
 

@@ -800,7 +800,8 @@ or use <b>Add Note...</b> and <b>Remove</b>.</p>
       every few seconds; type how many seconds in its box). Plug a <b>Text</b>
       into <b>On Use</b> to change the word USE, and a <b>Key</b> to change
       which key or mouse button it waits for. In the Model tab, <b>Edit IO</b>
-      chooses what each IO is: a <b>Cable Plug</b>, a <b>T1–T4</b> item
+      chooses what each IO is: a <b>Cable Plug</b> (with its <b>Max Cable
+      Distance</b>, normally 12 m), a <b>T1–T4</b> item
       slot, or one of your own slot types made with <b>Advanced &rarr; Add
       Slot...</b> (each gets a number; drag to draw straight or curved lines, right-click a
       dead end to add a slotlet, and the preview shows how it repeats). The

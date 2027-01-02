@@ -89,6 +89,35 @@ class FeatureEditorTests(unittest.TestCase):
                          [{"id": "1", "type": "t2"},
                           {"id": "2", "type": "cable_plug"}])
 
+    def test_edit_io_sets_how_far_a_cable_reaches(self):
+        dialog = features.FeaturesDialog(connectors=[
+            [1, 2, 3, 0, 0, 0, "1", "cable_plug"],
+            [1, 2, 3, 0, 0, 0, "2", "t1"],
+            [1, 2, 3, 0, 0, 0, "3", "cable_plug", "30"]])
+
+        def edit(index, meters=None, kind=None):
+            def run(window):
+                if kind:
+                    box = window.findChild(QComboBox)
+                    box.setCurrentIndex(box.findData(kind))
+                if meters:
+                    window.cable_spin.setValue(meters)
+                self.seen = (window.cable_spin.value(),
+                             window.cable_spin.isHidden())
+                return QDialog.Accepted
+            with mock.patch.object(QDialog, "exec", run):
+                dialog._open_edit_io(index)
+            return dialog.canvas.connectors()[index][6:]
+
+        # A normal plug is saved like before.
+        self.assertEqual(edit(0), ["1", "cable_plug"])
+        self.assertEqual(self.seen, (core.CABLE_NORMAL, False))
+        self.assertEqual(edit(0, 20), ["1", "cable_plug", "20"])
+        self.assertEqual(edit(1), ["2", "t1"])
+        self.assertTrue(self.seen[1])
+        self.assertEqual(edit(2), ["3", "cable_plug", "30"])
+        self.assertEqual(edit(2, kind="t1"), ["3", "t1"])
+
     def test_slot_ios_are_drawn_differently_on_the_model(self):
         canvas = features.ModelCanvas()
         canvas.set_connectors([[0, 0, 0, 0, 0, 0, "1", "cable_plug"],

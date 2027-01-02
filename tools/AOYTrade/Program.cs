@@ -8697,7 +8697,7 @@ if (command == "rename-refs")
     if (args.Length < 4)
     {
         Console.Error.WriteLine(
-            "Usage: AOYTrade rename-refs <file.uasset> <OldName> <NewName>");
+            "Usage: AOYTrade rename-refs <file.uasset> <OldName> <NewName> [NewFolder/]");
         return 2;
     }
     var names = asset.GetNameMapIndexList();
@@ -8710,8 +8710,10 @@ if (command == "rename-refs")
             : leaf == args[2] + "_C" ? args[3] + "_C"
             : leaf == $"Default__{args[2]}_C" ? $"Default__{args[3]}_C" : leaf;
         if (now == leaf) continue;
+        string folder = was[..(was.Length - leaf.Length)];
+        // Given a folder, it also moves there.
         asset.SetNameReference(i, new FString(
-            was[..(was.Length - leaf.Length)] + now));
+            (folder != "" && args.Length > 4 ? args[4] : folder) + now));
         renamed++;
     }
     SaveAsset(asset, path);
